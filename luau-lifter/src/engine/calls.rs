@@ -913,14 +913,15 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
-            return made(side, named).is_some_and(|made| side.dominates(made, op));
+            return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
         }
         let mut inner = caller;
         loop {
             let Some(&site) = self.site(inner) else { return false };
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
-                return made(home, named).zip(made(home, site.pc)).is_some_and(|(made, site)| home.dominates(made, site));
+                return made(home, named).zip(made(home, site.pc))
+                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site));
             }
             inner = site.home;
         }

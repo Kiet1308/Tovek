@@ -74,7 +74,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                 None => ssa::build(&program, ProtoId(id), of, &mut values),
             };
             let ir = match built {
-                Ok(ir) => Ir { called: restored.made_in(ProtoId(id)), ..ir },
+                Ok(ir) => Ir { called: restored.made_in(ProtoId(id)), asked: restored.asked_in(ProtoId(id)), ..ir },
                 Err(fault) => {
                     note(format!("ssa: {}", fault.reason), || place(fault));
                     continue;

@@ -342,3 +342,14 @@ fn a_result_nothing_reads_stands_before_one_that_is_an_argument() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.ends_with("fn(nil, nil, v) -- inferred equivalent call"), "{source}");
 }
+
+/// A function made in a loop has no name behind it, though it is made on every
+/// way there.
+#[test]
+fn code_like_a_function_of_a_loop_is_no_call_behind_the_loop() {
+    let bytecode = include_bytes!("fixtures/helper_of_a_loop.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert_eq!(source.matches("-- inferred equivalent call").count(), 4, "{source}");
+    assert!(source.contains("local v = x * 2 + Offset.Size\n") && source.contains("local v = x / 2 + Offset.Size\n"), "{source}");
+    assert!(source.contains("local v = count * 2 + Offset.Size\n"), "{source}");
+}

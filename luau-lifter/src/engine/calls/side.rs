@@ -422,6 +422,17 @@ impl<'a> Side<'a> {
         (start..end).contains(&below[then_block.index()].0)
     }
 
+    /// Whether the scope of what an operation makes may reach to another one: a
+    /// variable of a loop is not there behind it.
+    pub fn reaches(&self, made: OpId, to: OpId) -> bool {
+        let around = self.around();
+        let block = self.ir.op(made).block;
+        let head = |block: BlockId| self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
+        let lasting = if head(block) { block.0 } else { around[block.index()] };
+        let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
+        lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+    }
+
     /// How the closures of the function have a value.
     pub fn captured(&self, value: ValueId) -> Taken {
         self.captured.get_or_init(|| {
