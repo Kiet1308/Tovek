@@ -691,8 +691,7 @@ impl Tree {
         let mut added = added.iter().peekable();
         for (at, (stmt, line)) in stmts.into_iter().zip(lines).enumerate() {
             while let Some(&(_, new)) = added.next_if(|new| new.0 == at) {
-                self.stmts.push(new);
-                self.stmt_lines.push(Row::default());
+                self.say(new, Lines::default());
             }
             self.stmts.push(stmt);
             self.stmt_lines.push(line);
