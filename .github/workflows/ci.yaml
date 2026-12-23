@@ -260,7 +260,8 @@ jobs:
       - name: Gate per-file output size
         run: |
           set -euo pipefail
-          python3 -m unittest discover -s scripts -p 'test_*.py'
+          LUAU_BUILD="$RUNNER_TEMP/luau-build" BENCHMARK_VM="$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            python3 -m unittest discover -s scripts -p 'test_*.py'
           python3 scripts/output_size.py \
             --root "residual=$RUNNER_TEMP/residual-control-strict" \
             --root "semantic=$RUNNER_TEMP/semantic-roundtrip/out" \

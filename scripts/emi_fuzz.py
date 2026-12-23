@@ -293,8 +293,8 @@ class Program:
         return result
 
 
-def decompile(tool, chunk, output, timeout):
-    """Run a decompiler command on one chunk: (status, seconds)."""
+def decompile(tool, chunk, output, timeout, folder=None):
+    """Run a decompiler command on one chunk, in `folder`: (status, seconds)."""
     command = [part.replace("{input}", str(chunk)).replace("{output}", str(output)) for part in tool]
     if not any("{input}" in part for part in tool):
         command.append(str(chunk))
@@ -302,7 +302,7 @@ def decompile(tool, chunk, output, timeout):
     env["RAYON_NUM_THREADS"] = "1"
     start = time.perf_counter()
     try:
-        result = subprocess.run(command, capture_output=True, timeout=timeout, env=env)
+        result = subprocess.run(command, capture_output=True, timeout=timeout, env=env, cwd=folder)
     except subprocess.TimeoutExpired:
         return "timeout", time.perf_counter() - start
     seconds = time.perf_counter() - start
