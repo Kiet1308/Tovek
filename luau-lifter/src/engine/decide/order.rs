@@ -670,7 +670,7 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Whether a value says what it is.
     pub(super) fn has_name(&self, value: ValueId) -> bool {
-        names::meaningful(self.program, self.ir, value, &|_| None).is_some()
+        names::has_name(self.program, self.ir, value)
     }
 
     // ---- statements

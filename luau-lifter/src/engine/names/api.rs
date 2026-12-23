@@ -2,347 +2,404 @@
 //! results of a call are called. A script can hide any of these functions, so
 //! the words only name; nothing is concluded from them.
 
+use super::{
+    pool::Word,
+    vocabulary::{self as w, KNOWN},
+};
+
 /// What an event passes to the function connected to it; `""` where the word
 /// would say too much. Overloaded events (`Changed`, `OnClientEvent`) are not here.
-pub(super) fn event_parameters(event: &str) -> &'static [&'static str] {
+pub(super) fn event_parameters(event: Word) -> &'static [Word] {
     match event {
-        "Heartbeat" | "RenderStepped" | "PreSimulation" | "PostSimulation" | "PreRender"
-        | "PreAnimation" => &["dt"],
-        "Stepped" => &["time", "dt"],
-        "InputBegan" | "InputEnded" | "InputChanged" => &["input", "gameProcessed"],
-        "ChildAdded" | "ChildRemoved" => &["child"],
-        "DescendantAdded" | "DescendantRemoving" => &["descendant"],
-        "AncestryChanged" => &["", "parent"],
-        "CharacterAdded" | "CharacterRemoving" | "CharacterAppearanceLoaded" => &["character"],
-        "PlayerAdded" | "PlayerRemoving" => &["player"],
-        "Triggered" => &["player"],
-        "PromptTriggered" => &["prompt", "player"],
-        "Touched" | "TouchEnded" => &["otherPart"],
+        w::Heartbeat | w::RenderStepped | w::PreSimulation | w::PostSimulation | w::PreRender
+        | w::PreAnimation => &[w::dt],
+        w::Stepped => &[w::time, w::dt],
+        w::InputBegan | w::InputEnded | w::InputChanged => &[w::input, w::gameProcessed],
+        w::ChildAdded | w::ChildRemoved => &[w::child],
+        w::DescendantAdded | w::DescendantRemoving => &[w::descendant],
+        w::AncestryChanged => &[w::NOTHING, w::parent],
+        w::CharacterAdded | w::CharacterRemoving | w::CharacterAppearanceLoaded => &[w::character],
+        w::PlayerAdded | w::PlayerRemoving => &[w::player],
+        w::Triggered => &[w::player],
+        w::PromptTriggered => &[w::prompt, w::player],
+        w::Touched | w::TouchEnded => &[w::otherPart],
         // A remote's first argument on the server is who fired it.
-        "OnServerEvent" => &["player"],
-        "Seated" => &["active", "seatPart"],
-        "Jumping" | "FreeFalling" | "GettingUp" | "Ragdoll" | "PlatformStanding" | "FallingDown" => &["active"],
-        "Running" | "Climbing" | "Swimming" => &["speed"],
-        "StateChanged" => &["oldState", "newState"],
-        "HealthChanged" => &["health"],
-        "MoveToFinished" => &["reached"],
-        "AnimationPlayed" => &["animationTrack"],
-        "KeyframeReached" => &["keyframeName"],
-        "GamepadConnected" | "GamepadDisconnected" => &["gamepad"],
-        "LastInputTypeChanged" => &["lastInputType"],
-        "FocusLost" => &["enterPressed", "inputObject"],
-        "TouchPinch" => &["touchPositions", "scale", "velocity", "state", "gameProcessed"],
-        "TouchPan" => &["touchPositions", "totalTranslation", "velocity", "state", "gameProcessed"],
-        "TouchTap" => &["touchPositions", "gameProcessed"],
-        "MessageOut" => &["message", "messageType"],
-        "AttributeChanged" => &["attribute"],
-        "Chatted" => &["message", "recipient"],
-        "MouseEnter" | "MouseLeave" | "MouseMoved" | "MouseButton1Down" | "MouseButton1Up" | "MouseButton2Down"
-        | "MouseButton2Up" | "MouseWheelForward" | "MouseWheelBackward" => &["x", "y"],
-        "Activated" => &["inputObject", "clickCount"],
-        "TextBoxFocused" | "TextBoxFocusReleased" => &["textBox"],
-        "PromptPurchaseFinished" => &["player", "assetId", "isPurchased"],
-        "PromptGamePassPurchaseFinished" => &["player", "gamePassId", "wasPurchased"],
-        "PromptProductPurchaseFinished" => &["userId", "productId", "isPurchased"],
-        "Equipped" => &["mouse"],
-        "PlayerMembershipChanged" => &["player"],
+        w::OnServerEvent => &[w::player],
+        w::Seated => &[w::active, w::seatPart],
+        w::Jumping | w::FreeFalling | w::GettingUp | w::Ragdoll | w::PlatformStanding | w::FallingDown => &[w::active],
+        w::Running | w::Climbing | w::Swimming => &[w::speed],
+        w::StateChanged => &[w::oldState, w::newState],
+        w::HealthChanged => &[w::health],
+        w::MoveToFinished => &[w::reached],
+        w::AnimationPlayed => &[w::animationTrack],
+        w::KeyframeReached => &[w::keyframeName],
+        w::GamepadConnected | w::GamepadDisconnected => &[w::gamepad],
+        w::LastInputTypeChanged => &[w::lastInputType],
+        w::FocusLost => &[w::enterPressed, w::inputObject],
+        w::TouchPinch => &[w::touchPositions, w::scale, w::velocity, w::state, w::gameProcessed],
+        w::TouchPan => &[w::touchPositions, w::totalTranslation, w::velocity, w::state, w::gameProcessed],
+        w::TouchTap => &[w::touchPositions, w::gameProcessed],
+        w::MessageOut => &[w::message, w::messageType],
+        w::AttributeChanged => &[w::attribute],
+        w::Chatted => &[w::message, w::recipient],
+        w::MouseEnter | w::MouseLeave | w::MouseMoved | w::MouseButton1Down | w::MouseButton1Up | w::MouseButton2Down
+        | w::MouseButton2Up | w::MouseWheelForward | w::MouseWheelBackward => &[w::x, w::y],
+        w::Activated => &[w::inputObject, w::clickCount],
+        w::TextBoxFocused | w::TextBoxFocusReleased => &[w::textBox],
+        w::PromptPurchaseFinished => &[w::player, w::assetId, w::isPurchased],
+        w::PromptGamePassPurchaseFinished => &[w::player, w::gamePassId, w::wasPurchased],
+        w::PromptProductPurchaseFinished => &[w::userId, w::productId, w::isPurchased],
+        w::Equipped => &[w::mouse],
+        w::PlayerMembershipChanged => &[w::player],
         _ => &[],
     }
 }
 
 /// The same for a signal a method gives.
-pub(super) fn signal_parameters(method: &str) -> &'static [&'static str] {
+pub(super) fn signal_parameters(method: Word) -> &'static [Word] {
     match method {
-        "GetInstanceAddedSignal" | "GetInstanceRemovedSignal" => &["instance"],
+        w::GetInstanceAddedSignal | w::GetInstanceRemovedSignal => &[w::instance],
         _ => &[],
     }
 }
 
 /// The role of each argument of a method, by its name and how many arguments
 /// the call passes. Names other classes use for something else are left out.
-pub(super) fn method_arguments(method: &str, count: usize) -> &'static [&'static str] {
+pub(super) fn method_arguments(method: Word, count: usize) -> &'static [Word] {
     match (method, count) {
-        ("FindFirstChild", 1) | ("WaitForChild", 1) => &["childName"],
-        ("GetAttribute", 1) => &["attributeName"],
-        ("FireClient" | "InvokeClient", _) => &["player"],
-        ("GetPlayerFromCharacter", _) => &["character"],
-        ("IsDescendantOf", _) => &["ancestor"],
-        ("IsAncestorOf", _) => &["descendant"],
-        ("LoadAnimation", _) => &["animation"],
-        ("PivotTo" | "SetPrimaryPartCFrame", _) => &["cframe"],
-        ("MoveTo", _) => &["position"],
-        ("IsA" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestorOfClass"
-            | "FindFirstAncestorWhichIsA", _) => &["className"],
-        ("GetPropertyChangedSignal", _) => &["propertyName"],
-        ("FindFirstAncestor", _) => &["ancestorName"],
-        ("GetService", _) => &["serviceName"],
-        ("JSONDecode", _) => &["json"],
-        ("HasTag" | "AddTag" | "RemoveTag", 1) => &["tag"],
+        (w::FindFirstChild, 1) | (w::WaitForChild, 1) => &[w::childName],
+        (w::GetAttribute, 1) => &[w::attributeName],
+        (w::FireClient | w::InvokeClient, _) => &[w::player],
+        (w::GetPlayerFromCharacter, _) => &[w::character],
+        (w::IsDescendantOf, _) => &[w::ancestor],
+        (w::IsAncestorOf, _) => &[w::descendant],
+        (w::LoadAnimation, _) => &[w::animation],
+        (w::PivotTo | w::SetPrimaryPartCFrame, _) => &[w::cframe],
+        (w::MoveTo, _) => &[w::position],
+        (w::IsA | w::FindFirstChildOfClass | w::FindFirstChildWhichIsA | w::FindFirstAncestorOfClass
+            | w::FindFirstAncestorWhichIsA, _) => &[w::className],
+        (w::GetPropertyChangedSignal, _) => &[w::propertyName],
+        (w::FindFirstAncestor, _) => &[w::ancestorName],
+        (w::GetService, _) => &[w::serviceName],
+        (w::JSONDecode, _) => &[w::json],
+        (w::HasTag | w::AddTag | w::RemoveTag, 1) => &[w::tag],
         // The method of an instance, and the one of CollectionService.
-        ("HasTag" | "AddTag" | "RemoveTag", 2) => &["instance", "tag"],
-        ("GetTagged", _) => &["tag"],
-        ("Raycast", _) => &["origin", "direction", "raycastParams"],
-        ("BulkMoveTo", _) => &["parts", "cframes"],
-        ("Lerp" | "lerp", 2) => &["", "alpha"],
-        ("TakeDamage", 1) => &["amount"],
-        ("rep", 1) => &["count"],
-        ("Kick", 1) => &["message"],
-        ("AdjustSpeed", 1) => &["speed"],
-        ("AdjustWeight", _) => &["weight", "fadeTime"],
-        ("WaitForChild", 2) => &["childName", "timeout"],
-        ("FindFirstChild", 2) => &["childName", "recursive"],
-        ("SetAttribute", 2) => &["attributeName", ""],
-        ("AddItem", 2) => &["", "lifetime"],
-        ("ApplyImpulse" | "ApplyAngularImpulse", 1) => &["impulse"],
-        ("GetPlayerByUserId" | "GetNameFromUserIdAsync" | "GetHumanoidDescriptionFromUserId", 1) => &["userId"],
-        ("GetUserThumbnailAsync", 3) => &["userId", "thumbnailType", "thumbnailSize"],
-        ("UserOwnsGamePassAsync", 2) => &["userId", "gamePassId"],
-        ("PromptGamePassPurchase", 2) => &["player", "gamePassId"],
-        ("PromptProductPurchase", _) => &["player", "productId"],
-        ("PlayerOwnsAsset", 2) => &["player", "assetId"],
-        ("GetProductInfo", _) => &["assetId", "infoType"],
-        ("GetRankInGroup" | "GetRoleInGroup" | "IsInGroup", 1) => &["groupId"],
-        ("SetCore", 2) => &["coreName", ""],
-        ("SetCoreGuiEnabled", 2) => &["coreGuiType", "enabled"],
-        ("BindToRenderStep", 3) => &["name", "priority", "callback"],
-        ("UnbindFromRenderStep", 1) => &["name"],
-        ("BindAction", _) => &["actionName", "callback", "createTouchButton"],
-        ("UnbindAction", 1) => &["actionName"],
-        ("SetNetworkOwner", 1) => &["player"],
-        ("GetPartBoundsInBox", _) => &["cframe", "size", "overlapParams"],
-        ("GetPartBoundsInRadius", _) => &["position", "radius", "overlapParams"],
-        ("GetPartsInPart", _) => &["part", "overlapParams"],
-        ("Blockcast", _) => &["cframe", "size", "direction", "raycastParams"],
-        ("Spherecast", _) => &["position", "radius", "direction", "raycastParams"],
-        ("WorldToViewportPoint" | "WorldToScreenPoint", 1) => &["worldPoint"],
-        ("ViewportPointToRay" | "ScreenPointToRay", _) => &["x", "y", "depth"],
-        ("GetDataStore" | "GetOrderedDataStore", _) => &["name", "scope"],
-        ("SetAsync", _) => &["key", "value"],
-        ("UpdateAsync", 2) => &["key", "transform"],
-        ("RemoveAsync" | "GetAsync", 1) => &["key"],
-        ("IncrementAsync", _) => &["key", "delta"],
-        ("JSONEncode", 1) => &["value"],
-        ("Emit", 1) => &["count"],
-        ("ChangeState", 1) => &["state"],
-        ("SetStateEnabled", 2) => &["state", "enabled"],
-        ("EquipTool", 1) => &["tool"],
-        ("AddAccessory", 1) => &["accessory"],
-        ("ApplyDescription", 1) => &["description"],
-        ("GetTextSize", 4) => &["text", "fontSize", "font", "frameSize"],
-        ("FilterStringAsync", _) => &["text", "userId"],
-        ("PreloadAsync", _) => &["contentIds", "callback"],
-        ("FindPartOnRayWithIgnoreList", _) => &["ray", "ignoreList"],
-        ("FindPartOnRay", _) => &["ray", "ignoreDescendantsInstance"],
-        ("CreatePath", 1) => &["agentParameters"],
-        ("Teleport", _) => &["placeId", "player"],
-        ("TeleportAsync", _) => &["placeId", "players", "teleportOptions"],
+        (w::HasTag | w::AddTag | w::RemoveTag, 2) => &[w::instance, w::tag],
+        (w::GetTagged, _) => &[w::tag],
+        (w::Raycast, _) => &[w::origin, w::direction, w::raycastParams],
+        (w::BulkMoveTo, _) => &[w::parts, w::cframes],
+        (w::Lerp | w::lerp, 2) => &[w::NOTHING, w::alpha],
+        (w::TakeDamage, 1) => &[w::amount],
+        (w::rep, 1) => &[w::count],
+        (w::Kick, 1) => &[w::message],
+        (w::AdjustSpeed, 1) => &[w::speed],
+        (w::AdjustWeight, _) => &[w::weight, w::fadeTime],
+        (w::WaitForChild, 2) => &[w::childName, w::timeout],
+        (w::FindFirstChild, 2) => &[w::childName, w::recursive],
+        (w::SetAttribute, 2) => &[w::attributeName, w::NOTHING],
+        (w::AddItem, 2) => &[w::NOTHING, w::lifetime],
+        (w::ApplyImpulse | w::ApplyAngularImpulse, 1) => &[w::impulse],
+        (w::GetPlayerByUserId | w::GetNameFromUserIdAsync | w::GetHumanoidDescriptionFromUserId, 1) => &[w::userId],
+        (w::GetUserThumbnailAsync, 3) => &[w::userId, w::thumbnailType, w::thumbnailSize],
+        (w::UserOwnsGamePassAsync, 2) => &[w::userId, w::gamePassId],
+        (w::PromptGamePassPurchase, 2) => &[w::player, w::gamePassId],
+        (w::PromptProductPurchase, _) => &[w::player, w::productId],
+        (w::PlayerOwnsAsset, 2) => &[w::player, w::assetId],
+        (w::GetProductInfo, _) => &[w::assetId, w::infoType],
+        (w::GetRankInGroup | w::GetRoleInGroup | w::IsInGroup, 1) => &[w::groupId],
+        (w::SetCore, 2) => &[w::coreName, w::NOTHING],
+        (w::SetCoreGuiEnabled, 2) => &[w::coreGuiType, w::enabled],
+        (w::BindToRenderStep, 3) => &[w::name, w::priority, w::callback],
+        (w::UnbindFromRenderStep, 1) => &[w::name],
+        (w::BindAction, _) => &[w::actionName, w::callback, w::createTouchButton],
+        (w::UnbindAction, 1) => &[w::actionName],
+        (w::SetNetworkOwner, 1) => &[w::player],
+        (w::GetPartBoundsInBox, _) => &[w::cframe, w::size, w::overlapParams],
+        (w::GetPartBoundsInRadius, _) => &[w::position, w::radius, w::overlapParams],
+        (w::GetPartsInPart, _) => &[w::part, w::overlapParams],
+        (w::Blockcast, _) => &[w::cframe, w::size, w::direction, w::raycastParams],
+        (w::Spherecast, _) => &[w::position, w::radius, w::direction, w::raycastParams],
+        (w::WorldToViewportPoint | w::WorldToScreenPoint, 1) => &[w::worldPoint],
+        (w::ViewportPointToRay | w::ScreenPointToRay, _) => &[w::x, w::y, w::depth],
+        (w::GetDataStore | w::GetOrderedDataStore, _) => &[w::name, w::scope],
+        (w::SetAsync, _) => &[w::key, w::value],
+        (w::UpdateAsync, 2) => &[w::key, w::transform],
+        (w::RemoveAsync | w::GetAsync, 1) => &[w::key],
+        (w::IncrementAsync, _) => &[w::key, w::delta],
+        (w::JSONEncode, 1) => &[w::value],
+        (w::Emit, 1) => &[w::count],
+        (w::ChangeState, 1) => &[w::state],
+        (w::SetStateEnabled, 2) => &[w::state, w::enabled],
+        (w::EquipTool, 1) => &[w::tool],
+        (w::AddAccessory, 1) => &[w::accessory],
+        (w::ApplyDescription, 1) => &[w::description],
+        (w::GetTextSize, 4) => &[w::text, w::fontSize, w::font, w::frameSize],
+        (w::FilterStringAsync, _) => &[w::text, w::userId],
+        (w::PreloadAsync, _) => &[w::contentIds, w::callback],
+        (w::FindPartOnRayWithIgnoreList, _) => &[w::ray, w::ignoreList],
+        (w::FindPartOnRay, _) => &[w::ray, w::ignoreDescendantsInstance],
+        (w::CreatePath, 1) => &[w::agentParameters],
+        (w::Teleport, _) => &[w::placeId, w::player],
+        (w::TeleportAsync, _) => &[w::placeId, w::players, w::teleportOptions],
         _ => &[],
     }
 }
 
 /// The same for a library or a Roblox type; `""` is no library.
-pub(super) fn library_arguments(library: &str, member: &str, count: usize) -> &'static [&'static str] {
+pub(super) fn library_arguments(library: Word, member: Word, count: usize) -> &'static [Word] {
     match (library, member, count) {
-        ("buffer", ..) => buffer_arguments(member),
-        ("math", "clamp", _) => &["value", "min", "max"],
-        ("task", "wait", _) => &["duration"],
-        ("task", "delay", _) => &["duration", "callback"],
-        ("task", "spawn" | "defer", _) | ("coroutine", "wrap" | "create", _) => &["callback"],
-        ("string", "format", _) => &["formatString"],
-        ("Instance", "new", _) => &["className", "parent"],
-        ("CFrame", "new", 1) => &["position"],
-        ("", "unpack", 3) | ("table", "unpack", 3) => &["list", "first", "last"],
-        ("", "ipairs" | "unpack", _) => &["list"],
-        ("", "error", _) => &["message"],
-        ("", "require", _) => &["moduleScript"],
-        ("", "pcall" | "xpcall", _) => &["callback"],
-        ("math", "random", 2) => &["min", "max"],
-        ("math", "rad", 1) => &["degrees"],
-        ("math", "deg", 1) => &["radians"],
-        ("math", "sin" | "cos" | "tan", 1) => &["angle"],
-        ("math", "atan2", 2) => &["y", "x"],
-        ("math", "pow", 2) => &["base", "exponent"],
-        ("string", "rep", 2) => &["text", "count"],
-        ("string", "split", _) => &["text", "separator"],
-        ("string", "find" | "match" | "gmatch", _) => &["text", "pattern"],
-        ("string", "gsub", _) => &["text", "pattern", "replacement"],
-        ("string", "len" | "lower" | "upper" | "sub" | "byte" | "reverse", _) => &["text"],
-        ("table", "remove", 2) => &["list", "index"],
-        ("table", "concat", 2) => &["list", "separator"],
-        ("table", "sort", 2) => &["list", "comparator"],
-        ("table", "create", _) => &["count"],
-        ("coroutine", "resume" | "close" | "status", _) | ("task", "cancel", _) => &["thread"],
-        ("os", "date", 2) => &["format", "time"],
-        ("Vector3", "new", 3) | ("CFrame", "new", 3) => &["x", "y", "z"],
-        ("Vector2", "new", 2) => &["x", "y"],
-        ("UDim2", "new", 4) => &["xScale", "xOffset", "yScale", "yOffset"],
-        ("UDim2", "fromScale", 2) => &["xScale", "yScale"],
-        ("UDim2", "fromOffset", 2) => &["xOffset", "yOffset"],
-        ("UDim", "new", 2) => &["scale", "offset"],
-        ("Color3", "fromRGB", 3) => &["red", "green", "blue"],
-        ("Color3", "new", 3) => &["r", "g", "b"],
-        ("Color3", "fromHSV", 3) => &["hue", "saturation", "value"],
-        ("CFrame", "Angles" | "fromEulerAnglesXYZ" | "fromOrientation", 3) => &["rx", "ry", "rz"],
-        ("CFrame", "lookAt", _) => &["at", "lookAt"],
+        (w::buffer, ..) => buffer_arguments(member),
+        (w::math, w::clamp, _) => &[w::value, w::min, w::max],
+        (w::task, w::wait, _) => &[w::duration],
+        (w::task, w::delay, _) => &[w::duration, w::callback],
+        (w::task, w::spawn | w::defer, _) | (w::coroutine, w::wrap | w::create, _) => &[w::callback],
+        (w::string, w::format, _) => &[w::formatString],
+        (w::Instance, w::new, _) => &[w::className, w::parent],
+        (w::CFrame, w::new, 1) => &[w::position],
+        (w::NOTHING, w::unpack, 3) | (w::table, w::unpack, 3) => &[w::list, w::first, w::last],
+        (w::NOTHING, w::ipairs | w::unpack, _) => &[w::list],
+        (w::NOTHING, w::error, _) => &[w::message],
+        (w::NOTHING, w::require, _) => &[w::moduleScript],
+        (w::NOTHING, w::pcall | w::xpcall, _) => &[w::callback],
+        (w::math, w::random, 2) => &[w::min, w::max],
+        (w::math, w::rad, 1) => &[w::degrees],
+        (w::math, w::deg, 1) => &[w::radians],
+        (w::math, w::sin | w::cos | w::tan, 1) => &[w::angle],
+        (w::math, w::atan2, 2) => &[w::y, w::x],
+        (w::math, w::pow, 2) => &[w::base, w::exponent],
+        (w::string, w::rep, 2) => &[w::text, w::count],
+        (w::string, w::split, _) => &[w::text, w::separator],
+        (w::string, w::find | w::r#match | w::gmatch, _) => &[w::text, w::pattern],
+        (w::string, w::gsub, _) => &[w::text, w::pattern, w::replacement],
+        (w::string, w::len | w::lower | w::upper | w::sub | w::byte | w::reverse, _) => &[w::text],
+        (w::table, w::remove, 2) => &[w::list, w::index],
+        (w::table, w::concat, 2) => &[w::list, w::separator],
+        (w::table, w::sort, 2) => &[w::list, w::comparator],
+        (w::table, w::create, _) => &[w::count],
+        (w::coroutine, w::resume | w::close | w::status, _) | (w::task, w::cancel, _) => &[w::thread],
+        (w::os, w::date, 2) => &[w::format, w::time],
+        (w::Vector3, w::new, 3) | (w::CFrame, w::new, 3) => &[w::x, w::y, w::z],
+        (w::Vector2, w::new, 2) => &[w::x, w::y],
+        (w::UDim2, w::new, 4) => &[w::xScale, w::xOffset, w::yScale, w::yOffset],
+        (w::UDim2, w::fromScale, 2) => &[w::xScale, w::yScale],
+        (w::UDim2, w::fromOffset, 2) => &[w::xOffset, w::yOffset],
+        (w::UDim, w::new, 2) => &[w::scale, w::offset],
+        (w::Color3, w::fromRGB, 3) => &[w::red, w::green, w::blue],
+        (w::Color3, w::new, 3) => &[w::r, w::g, w::b],
+        (w::Color3, w::fromHSV, 3) => &[w::hue, w::saturation, w::value],
+        (w::CFrame, w::Angles | w::fromEulerAnglesXYZ | w::fromOrientation, 3) => &[w::rx, w::ry, w::rz],
+        (w::CFrame, w::lookAt, _) => &[w::at, w::lookAt],
         // `table.clear` and `table.freeze` take a dictionary just as well.
-        ("table", "insert" | "remove" | "sort" | "concat" | "unpack" | "find" | "maxn", _) => &["list"],
-        ("TweenInfo", "new", _) => {
-            &["duration", "easingStyle", "easingDirection", "repeatCount", "reverses", "delayTime"]
+        (w::table, w::insert | w::remove | w::sort | w::concat | w::unpack | w::find | w::maxn, _) => &[w::list],
+        (w::TweenInfo, w::new, _) => {
+            &[w::duration, w::easingStyle, w::easingDirection, w::repeatCount, w::reverses, w::delayTime]
         }
-        ("NumberRange", "new", 2) => &["min", "max"],
-        ("Ray", "new", 2) => &["origin", "direction"],
-        ("Random", "new", 1) => &["seed"],
-        ("NumberSequenceKeypoint", "new", _) => &["time", "value", "envelope"],
-        ("ColorSequenceKeypoint", "new", 2) => &["time", "color"],
+        (w::NumberRange, w::new, 2) => &[w::min, w::max],
+        (w::Ray, w::new, 2) => &[w::origin, w::direction],
+        (w::Random, w::new, 1) => &[w::seed],
+        (w::NumberSequenceKeypoint, w::new, _) => &[w::time, w::value, w::envelope],
+        (w::ColorSequenceKeypoint, w::new, 2) => &[w::time, w::color],
         _ => &[],
     }
 }
 
-fn buffer_arguments(member: &str) -> &'static [&'static str] {
+fn buffer_arguments(member: Word) -> &'static [Word] {
     match member {
-        "create" => &["size"],
-        "fromstring" => &["str"],
-        "len" | "tostring" => &["buf"],
-        "readi8" | "readu8" | "readi16" | "readu16" | "readi32" | "readu32"
-        | "readf32" | "readf64" | "readinteger" => &["buf", "offset"],
-        "writei8" | "writeu8" | "writei16" | "writeu16" | "writei32" | "writeu32"
-        | "writef32" | "writef64" | "writeinteger" => &["buf", "offset", "value"],
-        "readstring" => &["buf", "offset", "count"],
-        "writestring" => &["buf", "offset", "str", "count"],
-        "readbits" => &["buf", "bitOffset", "bitCount"],
-        "writebits" => &["buf", "bitOffset", "bitCount", "value"],
-        "fill" => &["buf", "offset", "value", "count"],
-        "copy" => &["target", "targetOffset", "source", "sourceOffset", "count"],
+        w::create => &[w::size],
+        w::fromstring => &[w::str],
+        w::len | w::tostring => &[w::buf],
+        w::readi8 | w::readu8 | w::readi16 | w::readu16 | w::readi32 | w::readu32
+        | w::readf32 | w::readf64 | w::readinteger => &[w::buf, w::offset],
+        w::writei8 | w::writeu8 | w::writei16 | w::writeu16 | w::writei32 | w::writeu32
+        | w::writef32 | w::writef64 | w::writeinteger => &[w::buf, w::offset, w::value],
+        w::readstring => &[w::buf, w::offset, w::count],
+        w::writestring => &[w::buf, w::offset, w::str, w::count],
+        w::readbits => &[w::buf, w::bitOffset, w::bitCount],
+        w::writebits => &[w::buf, w::bitOffset, w::bitCount, w::value],
+        w::fill => &[w::buf, w::offset, w::value, w::count],
+        w::copy => &[w::target, w::targetOffset, w::source, w::sourceOffset, w::count],
         _ => &[],
     }
 }
 
 /// What a method with several results gives.
-pub(super) fn method_results(method: &str) -> &'static [&'static str] {
+pub(super) fn method_results(method: Word) -> &'static [Word] {
     match method {
-        "ToOrientation" | "ToEulerAnglesYXZ" | "ToEulerAnglesXYZ" | "ToEulerAngles" => &["rx", "ry", "rz"],
-        "ToHSV" => &["hue", "saturation", "value"],
-        "ToAxisAngle" => &["axis", "angle"],
-        "GetComponents" | "components" => {
-            &["x", "y", "z", "r00", "r01", "r02", "r10", "r11", "r12", "r20", "r21", "r22"]
+        w::ToOrientation | w::ToEulerAnglesYXZ | w::ToEulerAnglesXYZ | w::ToEulerAngles => &[w::rx, w::ry, w::rz],
+        w::ToHSV => &[w::hue, w::saturation, w::value],
+        w::ToAxisAngle => &[w::axis, w::angle],
+        w::GetComponents | w::components => {
+            &[w::x, w::y, w::z, w::r00, w::r01, w::r02, w::r10, w::r11, w::r12, w::r20, w::r21, w::r22]
         }
-        "GetBoundingBox" => &["cframe", "size"],
-        "WorldToViewportPoint" => &["viewportPoint", "onScreen"],
-        "WorldToScreenPoint" => &["screenPoint", "onScreen"],
-        "FindPartOnRay" | "FindPartOnRayWithIgnoreList" | "FindPartOnRayWithWhitelist" => {
-            &["part", "position", "normal", "material"]
+        w::GetBoundingBox => &[w::cframe, w::size],
+        w::WorldToViewportPoint => &[w::viewportPoint, w::onScreen],
+        w::WorldToScreenPoint => &[w::screenPoint, w::onScreen],
+        w::FindPartOnRay | w::FindPartOnRayWithIgnoreList | w::FindPartOnRayWithWhitelist => {
+            &[w::part, w::position, w::normal, w::material]
         }
-        "GetGuiInset" => &["topLeftInset", "bottomRightInset"],
-        "GetUserThumbnailAsync" => &["thumbnail", "isReady"],
-        "find" => &["start", "finish", "match", "match", "match"],
+        w::GetGuiInset => &[w::topLeftInset, w::bottomRightInset],
+        w::GetUserThumbnailAsync => &[w::thumbnail, w::isReady],
+        w::find => &[w::start, w::finish, w::r#match, w::r#match, w::r#match],
         // One for each part of the pattern in parentheses.
-        "match" => &["match", "match", "match", "match", "match", "match"],
-        "gsub" => &["replaced", "count"],
+        w::r#match => &[w::r#match, w::r#match, w::r#match, w::r#match, w::r#match, w::r#match],
+        w::gsub => &[w::replaced, w::count],
         _ => &[],
     }
 }
 
 /// What a function with several results gives; `""` is no library.
-pub(super) fn library_results(library: &str, member: &str) -> &'static [&'static str] {
+pub(super) fn library_results(library: Word, member: Word) -> &'static [Word] {
     match (library, member) {
-        ("string", "find") => &["start", "finish", "match", "match", "match"],
-        ("string", "match") => &["match", "match", "match", "match", "match", "match"],
-        ("string", "gsub") => &["replaced", "count"],
-        ("math", "modf") => &["whole", "fraction"],
-        ("math", "frexp") => &["mantissa", "exponent"],
-        ("coroutine", "resume") => &["success", "result"],
-        ("Color3", "toHSV") => &["hue", "saturation", "value"],
-        ("", "next") => &["key", "value"],
+        (w::string, w::find) => &[w::start, w::finish, w::r#match, w::r#match, w::r#match],
+        (w::string, w::r#match) => &[w::r#match, w::r#match, w::r#match, w::r#match, w::r#match, w::r#match],
+        (w::string, w::gsub) => &[w::replaced, w::count],
+        (w::math, w::modf) => &[w::whole, w::fraction],
+        (w::math, w::frexp) => &[w::mantissa, w::exponent],
+        (w::coroutine, w::resume) => &[w::success, w::result],
+        (w::Color3, w::toHSV) => &[w::hue, w::saturation, w::value],
+        (w::NOTHING, w::next) => &[w::key, w::value],
         // The old `wait` gives the time waited, then the time it is.
-        ("", "wait") => &["elapsed", "now"],
+        (w::NOTHING, w::wait) => &[w::elapsed, w::now],
         _ => &[],
     }
 }
 
+/// What a member says of what has it, for every word of the vocabulary: it is
+/// asked at every use.
+#[derive(Clone, Copy)]
+struct Member {
+    owner: Option<Word>,
+    kinds: u8,
+}
+
+/// Methods every Instance has.
+pub(super) const OF_INSTANCE: u8 = 1;
+/// Methods of strings.
+pub(super) const OF_STRING: u8 = 2;
+/// Methods of the value types of Roblox: what has them is a value, no object.
+const OF_VALUE: u8 = 4;
+/// Properties and events only things drawn on a screen have.
+const ON_SCREEN: u8 = 8;
+
+static MEMBERS: [Member; KNOWN.len()] = {
+    let mut members = [Member { owner: None, kinds: 0 }; KNOWN.len()];
+    let mut at = 0;
+    while at < members.len() {
+        let word = Word(at as u32);
+        members[at] = Member {
+            owner: owned_by(word),
+            kinds: has_instance(word) as u8 * OF_INSTANCE
+                | has_string(word) as u8 * OF_STRING
+                | has_value(word) as u8 * OF_VALUE
+                | is_drawn(word) as u8 * ON_SCREEN,
+        };
+        at += 1;
+    }
+    members
+};
+
+/// Of whom a method is, as bits; none if no value of Luau or Roblox has it.
+pub(super) fn kinds(method: Word) -> u8 {
+    MEMBERS.get(method.0 as usize).map_or(0, |member| member.kinds & !ON_SCREEN)
+}
+
+pub(super) fn of_instance(method: Word) -> bool {
+    kinds(method) & OF_INSTANCE != 0
+}
+
+pub(super) fn of_string(method: Word) -> bool {
+    kinds(method) & OF_STRING != 0
+}
+
+pub(super) fn on_screen(field: Word) -> bool {
+    MEMBERS.get(field.0 as usize).is_some_and(|member| member.kinds & ON_SCREEN != 0)
+}
+
 /// What only one class of Roblox has: what everybody calls one of these.
-pub(super) fn owner(member: &str) -> Option<&'static str> {
+pub(super) fn owner(member: Word) -> Option<Word> {
+    MEMBERS.get(member.0 as usize)?.owner
+}
+
+const fn owned_by(member: Word) -> Option<Word> {
     Some(match member {
-        "Equipped" | "Unequipped" | "RequiresHandle" | "GripPos" | "ToolTip" => "tool",
-        "Triggered" | "TriggerEnded" | "PromptShown" | "PromptHidden" | "ActionText" | "HoldDuration"
-        | "MaxActivationDistance" => "prompt",
-        "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "AutoButtonColor" => "button",
-        "FocusLost" | "PlaceholderText" | "CaptureFocus" | "ReleaseFocus" | "ClearTextOnFocus" => "textBox",
-        "WalkSpeed" | "HipHeight" | "JumpPower" | "JumpHeight" | "MoveDirection" | "FloorMaterial" | "MoveToFinished"
-        | "ChangeState" | "SetStateEnabled" | "EquipTool" | "UnequipTools" => "humanoid",
-        "HumanoidRootPart" => "character",
-        "CharacterAdded" | "CharacterRemoving" | "PlayerGui" | "PlayerScripts" | "leaderstats" => "player",
-        "AssemblyLinearVelocity" | "AssemblyAngularVelocity" | "AssemblyMass" | "TouchEnded" | "CanCollide" | "Anchored"
-        | "SetNetworkOwner" | "ApplyImpulse" | "BrickColor" => "part",
-        "PrimaryPart" | "SetPrimaryPartCFrame" | "GetExtentsSize" => "model",
-        "SoundId" | "PlaybackSpeed" | "TimeLength" | "PlaybackLoudness" => "sound",
-        "AnimationId" => "animation",
-        "KeyframeReached" | "AdjustSpeed" | "AdjustWeight" | "GetMarkerReachedSignal" | "GetTimeOfKeyframe" => "track",
-        "CanvasPosition" | "CanvasSize" | "AbsoluteCanvasSize" | "ScrollingEnabled" => "scrollingFrame",
-        "SpreadAngle" | "LockedToPart" | "FlipbookLayout" => "emitter",
-        "WorldPosition" | "WorldCFrame" | "WorldAxis" => "attachment",
-        "FilterType" | "FilterDescendantsInstances" => "raycastParams",
-        "FireServer" | "OnClientEvent" | "FireAllClients" | "FireClient" => "remoteEvent",
-        "InvokeServer" | "InvokeClient" => "remoteFunction",
-        "StudsOffset" | "StudsOffsetWorldSpace" | "Adornee" | "AlwaysOnTop" => "billboardGui",
+        w::Equipped | w::Unequipped | w::RequiresHandle | w::GripPos | w::ToolTip => w::tool,
+        w::Triggered | w::TriggerEnded | w::PromptShown | w::PromptHidden | w::ActionText | w::HoldDuration
+        | w::MaxActivationDistance => w::prompt,
+        w::MouseButton1Click | w::MouseButton1Down | w::MouseButton1Up | w::AutoButtonColor => w::button,
+        w::FocusLost | w::PlaceholderText | w::CaptureFocus | w::ReleaseFocus | w::ClearTextOnFocus => w::textBox,
+        w::WalkSpeed | w::HipHeight | w::JumpPower | w::JumpHeight | w::MoveDirection | w::FloorMaterial | w::MoveToFinished
+        | w::ChangeState | w::SetStateEnabled | w::EquipTool | w::UnequipTools => w::humanoid,
+        w::HumanoidRootPart => w::character,
+        w::CharacterAdded | w::CharacterRemoving | w::PlayerGui | w::PlayerScripts | w::leaderstats => w::player,
+        w::AssemblyLinearVelocity | w::AssemblyAngularVelocity | w::AssemblyMass | w::TouchEnded | w::CanCollide | w::Anchored
+        | w::SetNetworkOwner | w::ApplyImpulse | w::BrickColor => w::part,
+        w::PrimaryPart | w::SetPrimaryPartCFrame | w::GetExtentsSize => w::model,
+        w::SoundId | w::PlaybackSpeed | w::TimeLength | w::PlaybackLoudness => w::sound,
+        w::AnimationId => w::animation,
+        w::KeyframeReached | w::AdjustSpeed | w::AdjustWeight | w::GetMarkerReachedSignal | w::GetTimeOfKeyframe => w::track,
+        w::CanvasPosition | w::CanvasSize | w::AbsoluteCanvasSize | w::ScrollingEnabled => w::scrollingFrame,
+        w::SpreadAngle | w::LockedToPart | w::FlipbookLayout => w::emitter,
+        w::WorldPosition | w::WorldCFrame | w::WorldAxis => w::attachment,
+        w::FilterType | w::FilterDescendantsInstances => w::raycastParams,
+        w::FireServer | w::OnClientEvent | w::FireAllClients | w::FireClient => w::remoteEvent,
+        w::InvokeServer | w::InvokeClient => w::remoteFunction,
+        w::StudsOffset | w::StudsOffsetWorldSpace | w::Adornee | w::AlwaysOnTop => w::billboardGui,
         _ => return None,
     })
 }
 
 /// What only one kind of thing has a method for: its name, and how sure.
-pub(super) fn receiver(method: &str) -> Option<(&'static str, u8)> {
+pub(super) fn receiver(method: Word) -> Option<(Word, u8)> {
     Some(match method {
-        "ToObjectSpace" | "ToWorldSpace" | "PointToObjectSpace" | "PointToWorldSpace" | "VectorToObjectSpace"
-        | "VectorToWorldSpace" | "Inverse" | "GetComponents" | "ToEulerAnglesXYZ" | "ToEulerAnglesYXZ"
-        | "toEulerAnglesYXZ" | "ToAxisAngle" | "ToOrientation" | "Orthonormalize" => ("cframe", 45),
-        "Dot" | "Cross" | "FuzzyEq" | "Angle" => ("vector", 41),
-        "Disconnect" => ("connection", 45),
-        "LoadAnimation" => ("animator", 42),
-        "GiveTask" => ("maid", 41),
-        "Computed" | "ForPairs" | "ForValues" | "ForKeys" | "Observer" | "deriveScope" | "Hydrate" | "Spring"
-        | "Tween" => ("scope", 50),
-        "innerScope" => ("outerScope", 51),
-        "RegisterType" | "RegisterCommand" | "RegisterHook" | "RegisterTypePrefix" | "RegisterTypeAlias"
-        | "RegisterCommandsIn" | "RegisterTypesIn" => ("registry", 45),
+        w::ToObjectSpace | w::ToWorldSpace | w::PointToObjectSpace | w::PointToWorldSpace | w::VectorToObjectSpace
+        | w::VectorToWorldSpace | w::Inverse | w::GetComponents | w::ToEulerAnglesXYZ | w::ToEulerAnglesYXZ
+        | w::toEulerAnglesYXZ | w::ToAxisAngle | w::ToOrientation | w::Orthonormalize => (w::cframe, 45),
+        w::Dot | w::Cross | w::FuzzyEq | w::Angle => (w::vector, 41),
+        w::Disconnect => (w::connection, 45),
+        w::LoadAnimation => (w::animator, 42),
+        w::GiveTask => (w::maid, 41),
+        w::Computed | w::ForPairs | w::ForValues | w::ForKeys | w::Observer | w::deriveScope | w::Hydrate | w::Spring
+        | w::Tween => (w::scope, 50),
+        w::innerScope => (w::outerScope, 51),
+        w::RegisterType | w::RegisterCommand | w::RegisterHook | w::RegisterTypePrefix | w::RegisterTypeAlias
+        | w::RegisterCommandsIn | w::RegisterTypesIn => (w::registry, 45),
         _ => return None,
     })
 }
 
 /// Methods Roblox has on some class or other.
-pub(super) fn of_roblox(method: &str) -> bool {
+pub(super) fn of_roblox(method: Word) -> bool {
     of_instance(method)
-        || matches!(method, "Emit" | "Play" | "Stop" | "Pause" | "Cancel" | "Resume" | "Connect" | "Once" | "Wait"
-            | "Disconnect" | "Fire" | "FireServer" | "FireClient" | "FireAllClients" | "InvokeServer" | "Invoke"
-            | "MoveTo" | "TakeDamage" | "LoadAnimation" | "Create" | "Raycast" | "Kick" | "Remove" | "GetMass"
-            | "ClearAllChildren" | "Lerp" | "Dot" | "Cross" | "Inverse" | "GetPlayers" | "GetTagged")
+        || matches!(method, w::Emit | w::Play | w::Stop | w::Pause | w::Cancel | w::Resume | w::Connect | w::Once | w::Wait
+            | w::Disconnect | w::Fire | w::FireServer | w::FireClient | w::FireAllClients | w::InvokeServer | w::Invoke
+            | w::MoveTo | w::TakeDamage | w::LoadAnimation | w::Create | w::Raycast | w::Kick | w::Remove | w::GetMass
+            | w::ClearAllChildren | w::Lerp | w::Dot | w::Cross | w::Inverse | w::GetPlayers | w::GetTagged)
 }
 
-/// Methods every Instance has.
-pub(super) fn of_instance(method: &str) -> bool {
-    matches!(method, "FindFirstChild" | "FindFirstChildOfClass" | "FindFirstChildWhichIsA" | "FindFirstAncestor"
-        | "WaitForChild" | "GetChildren" | "GetDescendants" | "GetPivot" | "PivotTo" | "Clone" | "Destroy"
-        | "GetAttribute" | "SetAttribute" | "GetFullName" | "IsDescendantOf" | "ScaleTo" | "GetBoundingBox" | "IsA"
-        | "HasTag" | "AddTag" | "RemoveTag" | "GetTags" | "IsAncestorOf" | "GetPropertyChangedSignal"
-        | "FindFirstAncestorOfClass" | "FindFirstAncestorWhichIsA")
+const fn has_instance(method: Word) -> bool {
+    matches!(method, w::FindFirstChild | w::FindFirstChildOfClass | w::FindFirstChildWhichIsA | w::FindFirstAncestor
+        | w::WaitForChild | w::GetChildren | w::GetDescendants | w::GetPivot | w::PivotTo | w::Clone | w::Destroy
+        | w::GetAttribute | w::SetAttribute | w::GetFullName | w::IsDescendantOf | w::ScaleTo | w::GetBoundingBox | w::IsA
+        | w::HasTag | w::AddTag | w::RemoveTag | w::GetTags | w::IsAncestorOf | w::GetPropertyChangedSignal
+        | w::FindFirstAncestorOfClass | w::FindFirstAncestorWhichIsA)
 }
 
-/// Properties and events only things drawn on a screen have.
-pub(super) fn on_screen(field: &str) -> bool {
-    matches!(field, "Text" | "Image" | "TextColor3" | "ImageColor3" | "BackgroundColor3" | "BackgroundTransparency"
-        | "TextTransparency" | "ImageTransparency" | "ImageRectOffset" | "Visible" | "LayoutOrder" | "AbsoluteSize"
-        | "AbsolutePosition" | "CanvasPosition" | "CanvasSize" | "AutoButtonColor" | "GroupTransparency" | "AnchorPoint"
-        | "MouseButton1Click" | "MouseButton1Down" | "MouseButton1Up" | "Activated" | "ZIndex" | "PlaceholderText"
-        | "TextSize" | "TextStrokeTransparency" | "BorderSizePixel")
+pub(super) const fn is_drawn(field: Word) -> bool {
+    matches!(field, w::Text | w::Image | w::TextColor3 | w::ImageColor3 | w::BackgroundColor3 | w::BackgroundTransparency
+        | w::TextTransparency | w::ImageTransparency | w::ImageRectOffset | w::Visible | w::LayoutOrder | w::AbsoluteSize
+        | w::AbsolutePosition | w::CanvasPosition | w::CanvasSize | w::AutoButtonColor | w::GroupTransparency | w::AnchorPoint
+        | w::MouseButton1Click | w::MouseButton1Down | w::MouseButton1Up | w::Activated | w::ZIndex | w::PlaceholderText
+        | w::TextSize | w::TextStrokeTransparency | w::BorderSizePixel)
 }
 
-pub(super) fn of_string(method: &str) -> bool {
-    matches!(method, "sub" | "gsub" | "gmatch" | "match" | "find" | "lower" | "upper" | "split" | "rep" | "byte" | "len"
-        | "format")
+const fn has_string(method: Word) -> bool {
+    matches!(method, w::sub | w::gsub | w::gmatch | w::r#match | w::find | w::lower | w::upper | w::split | w::rep | w::byte | w::len
+        | w::format)
 }
 
-/// Methods of the value types of Roblox: what has them is a value, no object.
-pub(super) fn of_value(method: &str) -> bool {
-    matches!(method, "Lerp" | "Dot" | "Cross" | "Unit" | "FuzzyEq" | "Angle" | "Max" | "Min" | "Abs" | "Ceil" | "Floor"
-        | "Sign" | "ToObjectSpace" | "ToWorldSpace" | "PointToObjectSpace" | "PointToWorldSpace"
-        | "VectorToObjectSpace" | "VectorToWorldSpace" | "Inverse" | "GetComponents" | "ToEulerAnglesXYZ"
-        | "ToEulerAnglesYXZ" | "ToAxisAngle" | "ToOrientation" | "Orthonormalize" | "ToHSV" | "ToHex")
+const fn has_value(method: Word) -> bool {
+    matches!(method, w::Lerp | w::Dot | w::Cross | w::Unit | w::FuzzyEq | w::Angle | w::Max | w::Min | w::Abs | w::Ceil | w::Floor
+        | w::Sign | w::ToObjectSpace | w::ToWorldSpace | w::PointToObjectSpace | w::PointToWorldSpace
+        | w::VectorToObjectSpace | w::VectorToWorldSpace | w::Inverse | w::GetComponents | w::ToEulerAnglesXYZ
+        | w::ToEulerAnglesYXZ | w::ToAxisAngle | w::ToOrientation | w::Orthonormalize | w::ToHSV | w::ToHex)
 }

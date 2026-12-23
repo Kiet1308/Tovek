@@ -430,7 +430,7 @@ fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Re
             .map_err(|fault| format!("build: {}", fault.reason))?;
         at += 1;
     }
-    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false });
+    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false }, &mut names::Workspace::default());
     print::print(&tree, &names, &program.chunk.string_table, &print::Spelling::default(), usize::MAX)
         .ok_or("too long".into())
 }

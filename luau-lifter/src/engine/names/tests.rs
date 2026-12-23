@@ -6,7 +6,7 @@ mod parse;
 use std::time::{Duration, Instant};
 
 use self::parse::{Parsed, parse};
-use super::{Input, Names, assign, misread, words};
+use super::{Input, Names, Workspace, assign, misread, vocabulary as w, words};
 use crate::{
     deserializer::{chunk::Chunk, function::*},
     engine::tree::{FnId, Text},
@@ -36,7 +36,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         userdata_type_names: Vec::new(),
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique }, &mut Workspace::default());
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
@@ -579,7 +579,7 @@ fn every_line_of_the_table_is_found() {
     let table = std::str::from_utf8(super::learned::TABLE).unwrap();
     for line in table.lines() {
         let fields: Vec<_> = line.split('\t').collect();
-        let found = super::learned::found(super::learned::Usage::of(fields[0]));
+        let found = super::learned::found(fields[0]);
         assert_eq!(found, Some((fields[1], fields[2].parse().unwrap())), "{line}");
         assert!(words::legal(fields[1].as_bytes()));
     }
@@ -713,7 +713,7 @@ fn spellings() {
     ] {
         assert_eq!(words::element(many).as_deref(), one, "{many}");
     }
-    assert!(words::builtin("math") && !words::builtin("task"));
+    assert!(words::builtin(w::math) && !words::builtin(w::task));
     // Longer than any name.
     check(
         concat!(
