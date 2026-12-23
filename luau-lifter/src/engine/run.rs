@@ -65,8 +65,9 @@ thread_local! {
     static PLANNER: std::cell::RefCell<Planner> = std::cell::RefCell::default();
 }
 
-/// A function as far as it goes without the ones around it.
-type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
+/// A function as far as it goes without the ones around it. Both are large, so
+/// they stay where they are from here on.
+type Planned<'a> = Result<Box<(Ir<'a>, decide::Plan)>, Fault>;
 
 impl Planner {
     /// `built`: the function with its calls back, if it is there already.
@@ -95,7 +96,7 @@ impl Planner {
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
         let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
         match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
-            Ok(plan) => Ok((ir, plan)),
+            Ok(plan) => Ok(Box::new((ir, plan))),
             Err(fault) => {
                 self.values.recycle(ir);
                 Err(fault)
@@ -114,7 +115,8 @@ impl Planner {
         }
     }
 
-    fn recycle(&mut self, (ir, plan): (Ir<'_>, decide::Plan)) {
+    fn recycle(&mut self, planned: Box<(Ir<'_>, decide::Plan)>) {
+        let (ir, plan) = *planned;
         self.values.recycle(ir);
         self.plans.recycle(plan);
     }
@@ -295,21 +297,24 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
-        let (mut ir, mut plan) = planned.map_err(refused)?;
+        let mut planned = planned.map_err(refused)?;
         let first = Local(tree.locals.len() as u32);
-        if let Err(fault) = timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)) {
-            if ir.restored.is_empty() {
+        let mut write = |(ir, plan): &(Ir, decide::Plan), tree: &mut Tree| {
+            timed(Stage::Build, || build::function(program, ir, plan, FnId(at as u32), tree, build))
+        };
+        if let Err(fault) = write(&planned, &mut tree) {
+            if planned.0.restored.is_empty() {
                 return Err(refused(fault));
             }
-            planner.recycle((ir, plan));
-            (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
-            timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)).map_err(refused)?;
+            planner.recycle(planned);
+            planned = planner.plain(program, proto, &calls).map_err(refused)?;
+            write(&planned, &mut tree).map_err(refused)?;
         }
         if let Some(origins) = origins.as_deref_mut() {
             origins.functions.push((first, Local(tree.locals.len() as u32)));
-            trace(&ir, &plan, first, origins);
+            trace(&planned.0, &planned.1, first, origins);
         }
-        planner.recycle((ir, plan));
+        planner.recycle(planned);
         at += 1;
     }
     build.finish(program, &mut tree);
