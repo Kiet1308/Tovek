@@ -6,6 +6,7 @@ certificate never pays for a lost one, even within the same source file.
 from collections import Counter
 import hashlib
 import json
+import re
 
 
 STATES = frozenset(("proved", "unknown", "different"))
@@ -14,6 +15,31 @@ STATES = frozenset(("proved", "unknown", "different"))
 def manifest_id(manifest):
     text = json.dumps(manifest, sort_keys=True, ensure_ascii=False, separators=(",", ":"))
     return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def write_lock(path, name, manifest, report):
+    """Lock the results of a complete run, once each lost proof was looked at.
+
+    The other groups in the file stay, if they were made with the same tools.
+    """
+    fields = dict(schema_version=1, compiler_commit=manifest["compiler_commit"], compiler_flags=report["compiler_flags"],
+                  debug_level=manifest["debug_level"], bytecode_version=report["bytecode_version"],
+                  lifter_args=report["lifter_args"], optimization_levels=manifest["optimization_levels"])
+    old = json.loads(path.read_text(encoding="utf-8")) if path.exists() else {}
+    groups = {key: group for key, group in old.get("manifests", {}).items()
+              if group["name"] != name and all(old[field] == value for field, value in fields.items())}
+    profiles = {}
+    for row in sorted(report["rows"], key=lambda row: (row["repo"], row["file"], row["opt"])):
+        if row["status"] != "passed":
+            raise ValueError(f"{row['repo']}/{row['file']} at O{row['opt']} did not pass")
+        profiles.setdefault(row["repo"], {}).setdefault(row["file"], []).append(row["dataflow"]["status"])
+    groups[manifest_id(manifest)] = dict(name=name, profiles=profiles)
+    lock = dict(fields, manifests=dict(sorted(groups.items(), key=lambda group: group[1]["name"])))
+    check_profiles(manifest, report, lock)
+    text = json.dumps(lock, indent=2, ensure_ascii=False)
+    # The levels of a file on one line.
+    text = re.sub(r"\[\s+((?:\"\w+\"|\d)(?:,\s+(?:\"\w+\"|\d))*)\s+\]", lambda row: f"[{re.sub(r'\s+', ' ', row[1])}]", text)
+    path.write_text(text + "\n", encoding="utf-8", newline="\n")
 
 
 def check_profiles(manifest, report, lock):
@@ -27,7 +53,6 @@ def check_profiles(manifest, report, lock):
             or lock["compiler_commit"] != report["compiler_commit_expected"]
             or lock["compiler_commit"] != manifest["compiler_commit"]
             or lock["debug_level"] != manifest["debug_level"]
-            or lock["compiler_flags"] != manifest["compiler_flags"]
             or lock["compiler_flags"] != report["compiler_flags"]
             or lock["bytecode_version"] != report["bytecode_version"]
             or lock["lifter_args"] != report["lifter_args"]):

@@ -9,19 +9,17 @@
 //! No statement of the source can start while a template or a list waits. A run
 //! of keyed stores has no such proof, and ends at the first statement.
 
-use super::{Act, Literal, LiteralId, Operands, Plan, place::library};
+use super::{Act, Literal, LiteralId, Operands, Plan, operands::FRESH, place::library};
 use crate::{
     builtins,
     deserializer::constant::Constant,
     engine::{
-        program::{Ops, Program, is_name},
+        program::{Program, is_name},
         ssa::*,
     },
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::*,
 };
-
-pub(super) const TABLES: Ops = Ops::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
 
 /// More of them never come from a constructor of names alone.
 const TEMPLATE: usize = 32;
@@ -92,11 +90,11 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
         _ => StoreKey::Other,
     };
     match ir.word(store) {
-        Instruction::BC { op_code: LOP_SETTABLEN, c, .. } => StoreKey::Number(f64::from(c) + 1.0),
+        Word { code: LOP_SETTABLEN, c, .. } => StoreKey::Number(f64::from(c) + 1.0),
         _ if ir.op(store).code == LOP_SETTABLEKS => constant(ir.constant(store)),
         _ => match ir.maker(ir.operands(store)[1]) {
             Some(load) => match ir.word(load) {
-                Instruction::AD { op_code: LOP_LOADN, d, .. } => StoreKey::Number(f64::from(d)),
+                word if word.code == LOP_LOADN => StoreKey::Number(f64::from(word.d())),
                 _ if ir.op(load).code == LOP_LOADK => constant(ir.constant(load)),
                 _ => StoreKey::Other,
             },
@@ -108,7 +106,7 @@ pub(in crate::engine) fn store_key(ir: &Ir<'_>, store: OpId) -> StoreKey {
 impl Table {
     fn new(ir: &Ir<'_>, op: OpId) -> Self {
         let shape = match (ir.word(op), ir.constant(op)) {
-            (Instruction::BC { op_code: LOP_NEWTABLE, b, aux, .. }, _) => {
+            (Word { code: LOP_NEWTABLE, b, aux, .. }, _) => {
                 let hash = b.checked_sub(1).map_or(0, |log| 1u32.checked_shl(u32::from(log)).unwrap_or(u32::MAX));
                 Shape::Sized { hash, array: aux }
             }
@@ -194,7 +192,10 @@ impl Table {
         if owned != 0 {
             // Keyed entries can follow the last item.
             let before = stores[..owned].iter().filter(|store| ir.op(**store).code != LOP_SETLIST).count();
-            let room = if before > hash / 2 { 0 } else { hash - before };
+            // The hash part is explained: more may be statements, but not in
+            // `x or { ... }`.
+            let made = ir.value(ValueId(ir.op(self.op).writes.start));
+            let room = if before > hash / 2 && made.joined == 0 { 0 } else { hash - before.min(hash) };
             return owned.max(direct.min(owned + room));
         }
         if hash == 0 {
@@ -213,8 +214,10 @@ impl Table {
             return 0;
         }
         // Stores to names behind a `{}` size it as well, and the code is the
-        // same if no entry is another key.
-        if hashed > hash && program.optimized && self.sized_by_names(program, ir, stores, hash) {
+        // same if no entry is another key. Statements stand below the `{}`.
+        let line = ir.line(self.op);
+        let below = line == 0 || ir.line(stores[0]) != line;
+        if hashed > hash && below && program.optimized && self.sized_by_names(program, ir, stores, (hash, array)) {
             return 0;
         }
         let mut sizes = Sizes::default();
@@ -235,16 +238,29 @@ impl Table {
         // Of the two the literal reads better, unless functions stand in it, or
         // it needs a name in brackets to be the same table.
         let bracketed = unsure && sizes.listed == 0;
-        if !sizes.other && (!data || bracketed) && !inside && sizes.hashed() <= TEMPLATE && program.optimized { 0 } else { sizes.count }
+        let named = !sizes.other && (!data || bracketed) && !inside && sizes.hashed() <= TEMPLATE;
+        if named && below && program.optimized && names(program, ir, stores) <= hash { 0 } else { sizes.count }
     }
 
-    /// Whether the names stored to account for the size alone.
-    fn sized_by_names(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], hash: usize) -> bool {
-        let mut names: Vec<usize> = stores.iter().filter_map(|&store| name(program, store_key(ir, store))).collect();
-        names.sort_unstable();
-        names.dedup();
-        names.len() > hash / 2 && names.len() <= hash
+    /// Whether the names stored to account for the size alone, and `[1] = a`,
+    /// `[2] = b` for the array.
+    fn sized_by_names(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], (hash, array): (usize, f64)) -> bool {
+        let listed = stores.iter().fold(0.0, |listed, &store| {
+            listed + f64::from(u8::from(store_key(ir, store) == StoreKey::Number(listed + 1.0)))
+        });
+        if listed != array {
+            return false;
+        }
+        (hash / 2 + 1..=hash).contains(&names(program, ir, stores))
     }
+}
+
+/// How many names something is stored to.
+fn names(program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId]) -> usize {
+    let mut names: Vec<usize> = stores.iter().filter_map(|&store| name(program, store_key(ir, store))).collect();
+    names.sort_unstable();
+    names.dedup();
+    names.len()
 }
 
 /// Whether a value is never nil, as far as its kind tells or what makes it:
@@ -255,7 +271,7 @@ fn is_something(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> bool {
             _ if ir.op(maker).code == LOP_CALL && ir.op(maker).form == Form::Plain => ir
                 .maker(ir.operands(maker)[0])
                 .is_some_and(|callee| library(program, ir, callee).is_some_and(builtins::makes)),
-            Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } if path >> 30 == 3 => {
+            Word { code: LOP_GETIMPORT, aux: path, .. } if path >> 30 == 3 => {
                 matches!(ir.constants.get((path >> 20 & 1023) as usize), Some(&Constant::String(root)) if program.string(root) == Some(b"Enum"))
             }
             _ => false,
@@ -322,13 +338,13 @@ impl Tables {
             let stores = &self.sorted[self.starts[at] as usize..self.starts[at + 1] as usize];
             let direct = stores[..table.direct as usize].partition_point(|&store| store < statement);
             let value = ir.op(table.op).writes.start as usize;
-            let reader = operands.reader[value];
-            let inside = operands.uses[value] == direct as u32 + 1
-                && !operands.captured[value]
+            let reader = operands.of[value].reader;
+            let inside = operands.of[value].uses == direct as u32 + 1
+                && !operands.of[value].captured
                 && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETLIST)
                 && ir.operands(reader)[0] != ValueId(value as u32);
             table.owned = table.entries(program, ir, stores, direct, inside) as u32;
-            if operands.uses[value] > table.owned + 1 || operands.captured[value] {
+            if operands.of[value].uses > table.owned + 1 || operands.of[value].captured {
                 statement = table.op;
             }
         }
@@ -340,80 +356,102 @@ impl Tables {
             plan.entries.extend_from_slice(entries);
             plan.literals.push(Literal { table: table.op, last, entries: Span::between(start, plan.entries.len()) });
             for &entry in entries {
-                operands.entry[entry.index()] = id;
                 plan.acts[entry.index()] = Act::Entry(id);
             }
-            operands.entry[table.op.index()] = id;
             plan.acts[table.op.index()] = Act::Literal(id);
             operands.fill(ir, table.op, entries.len() as u32);
         }
     }
 
-    /// Every store into a table up to the first other use of it.
+    /// Every store into a table up to the first other use of it. Where no table
+    /// waits for one there is nothing to look at.
     fn collect(&mut self, ir: &Ir<'_>, operands: &Operands, plan: &Plan) {
         self.tables.clear();
         self.stores.clear();
         self.pending.clear();
-        // Only here, a table is known by its place in `tables`.
-        let of = |tables: &[Table], value: ValueId| {
-            let maker = ir.maker(value)?;
-            matches!(ir.op(maker).code, LOP_NEWTABLE | LOP_DUPTABLE)
-                .then(|| tables.binary_search_by_key(&maker, |table| table.op).ok())
-                .flatten()
-        };
-        let mut statement = OpId(0);
-        for (at, block) in ir.blocks.iter().enumerate() {
-            if !block.live {
-                continue;
-            }
-            for join in ir.joins(BlockId(at as u32)) {
-                let last = operands.reader[join.index()];
-                if last.known() && !self.tables.is_empty() {
-                    self.pending.push(Pending { made: OpId(block.ops.start), last });
+        let mut next = 0;
+        while let Some(&table) = operands.tables.get(next) {
+            let mut at = table.index();
+            let mut open = 0u32;
+            let mut statement = OpId(0);
+            self.pending.clear();
+            loop {
+                self.look(ir, operands, plan, OpId(at as u32), &mut open, &mut statement);
+                at += 1;
+                if open == 0 || at == ir.ops.len() {
+                    break;
                 }
-            }
-            for id in block.ops.range() {
-                let act = plan.acts[id];
-                let op = &ir.ops[id];
-                let id = OpId(id as u32);
-                let reads = ir.operands(id);
-                let store = matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
-                let mut entry = false;
-                if act == Act::Nothing && op.effect != Effect::Control && !matches!(op.form, Form::For { .. }) {
-                    continue;
-                }
-                for (index, &read) in reads.iter().enumerate() {
-                    let Some(found) = of(&self.tables, read) else { continue };
-                    let table = &mut self.tables[found];
-                    if table.closed {
-                        continue;
-                    }
-                    while self.pending.last().is_some_and(|value| value.last <= id) {
-                        self.pending.pop();
-                    }
-                    let direct =
-                        statement <= table.op && self.pending.last().is_none_or(|value| value.made <= table.op);
-                    let store = store && operands.closes.binary_search(&id).is_err();
-                    if store && index == 0 && !reads[1..].contains(&read) && table.store(ir, id, direct) {
-                        self.stores.push((LiteralId(found as u32), id));
-                        entry = true;
-                    } else {
-                        table.closed = true;
-                    }
-                }
-                if matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE) {
-                    self.tables.push(Table::new(ir, id));
-                } else if act == Act::Store || act == Act::Statement && !entry || op.form == Form::Step {
-                    statement = id;
-                }
-                if !self.tables.is_empty() {
-                    for value in op.writes.range() {
-                        let last = operands.reader[value];
+                // What is joined at the start of a block is made there.
+                let block = ir.ops[at].block;
+                if ir.block(block).ops.start as usize == at {
+                    for join in ir.joins(block) {
+                        let last = operands.of[join.index()].reader;
                         if last.known() {
-                            self.pending.push(Pending { made: id, last });
+                            self.pending.push(Pending { made: OpId(at as u32), last });
                         }
                     }
                 }
+            }
+            next += operands.tables[next..].partition_point(|table| table.index() < at);
+        }
+    }
+
+    /// One operation while `open` tables wait for stores. `statement`: the last one
+    /// before it.
+    fn look(
+        &mut self,
+        ir: &Ir<'_>,
+        operands: &Operands,
+        plan: &Plan,
+        id: OpId,
+        open: &mut u32,
+        statement: &mut OpId,
+    ) {
+        let (op, act) = (ir.op(id), plan.acts[id.index()]);
+        if act == Act::Nothing && op.effect != Effect::Control && !matches!(op.form, Form::For { .. } | Form::Step) {
+            return;
+        }
+        let reads = ir.operands(id);
+        let mut entry = false;
+        for (index, &read) in reads.iter().enumerate() {
+            if operands.of[read.index()].told & FRESH == 0 {
+                continue;
+            }
+            let maker = ir.maker(read).expect("an operation makes a table");
+            // Mostly the one made last.
+            let found = match self.tables.last() {
+                Some(table) if table.op == maker => Ok(self.tables.len() - 1),
+                _ => self.tables.binary_search_by_key(&maker, |table| table.op),
+            };
+            let Some(found) = found.ok().filter(|&found| !self.tables[found].closed) else { continue };
+            while self.pending.last().is_some_and(|value| value.last <= id) {
+                self.pending.pop();
+            }
+            let table = &mut self.tables[found];
+            let direct = *statement <= table.op && self.pending.last().is_none_or(|value| value.made <= table.op);
+            let stores = matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST)
+                && index == 0
+                && operands.closes.binary_search(&id).is_err()
+                && !reads[1..].contains(&read);
+            if stores && table.store(ir, id, direct) {
+                self.stores.push((LiteralId(found as u32), id));
+                entry = true;
+            } else {
+                table.closed = true;
+            }
+            *open -= u32::from(table.closed);
+        }
+        if matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE) {
+            let table = Table::new(ir, id);
+            *open += u32::from(!table.closed);
+            self.tables.push(table);
+        } else if act == Act::Store || act == Act::Statement && !entry || op.form == Form::Step {
+            *statement = id;
+        }
+        for value in op.writes.range() {
+            let last = operands.of[value].reader;
+            if last.known() {
+                self.pending.push(Pending { made: id, last });
             }
         }
     }

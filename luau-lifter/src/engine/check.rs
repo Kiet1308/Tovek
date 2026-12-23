@@ -119,6 +119,12 @@ pub(in crate::engine) struct Workspace {
     through: Vec<u32>,
 }
 
+/// The program does something else. [`Checker::wrong`] has what: every operation
+/// that runs gives a [`Proof`] back, so it has to fit into a register.
+struct Wrong;
+
+type Proof<T = ()> = Result<T, Wrong>;
+
 struct Checker<'x, 'a> {
     ir: &'x Ir<'a>,
     plan: &'x Plan,
@@ -141,6 +147,8 @@ struct Checker<'x, 'a> {
     /// The choice that is being stored in a variable.
     choosing: ChoiceId,
     next_before: usize,
+    /// The first operation above which something may begin or end.
+    next_begin: OpId,
     next_scope: usize,
     next_loop: usize,
     next_tail: usize,
@@ -152,12 +160,20 @@ struct Checker<'x, 'a> {
     /// Nodes of conditions that ran.
     nodes: usize,
     // ---- to compare at the end
-    /// Operations that do something: how many there are and how many ran.
+    /// Operations that do something: how many there are in the blocks the walk
+    /// was at, and how many ran.
     acting: u32,
     acted: u32,
+    /// Blocks that control gets to: how many there are, and how many of them the
+    /// walk was at.
+    live: u32,
+    met: u32,
+    /// Entries of tables among them that nobody can notice.
+    quiet: u32,
     /// Ways out of blocks: how many there are and how many led on.
     leaving: u32,
     led: u32,
+    wrong: std::cell::Cell<Fault>,
 }
 
 /// Accepts a plan if the program it describes does what the function does.
@@ -189,6 +205,7 @@ pub(in crate::engine) fn check(
         own: VarId::NONE,
         choosing: ChoiceId::NONE,
         next_before: 0,
+        next_begin: OpId(0),
         next_scope: 0,
         next_loop: 0,
         next_tail: 0,
@@ -198,23 +215,37 @@ pub(in crate::engine) fn check(
         nodes: 0,
         acting: 0,
         acted: 0,
+        live: 0,
+        met: 0,
+        quiet: 0,
         leaving: 0,
         led: 0,
+        wrong: std::cell::Cell::new(Pc(0).fault("")),
     };
-    checker.upvalues(program)?;
-    checker.prepare()?;
-    checker.walk()?;
-    checker.finish()
+    checker.proven(program).map_err(|Wrong| checker.wrong.get())
 }
 
 impl Checker<'_, '_> {
-    fn fault<T>(&self, op: OpId, reason: &'static str) -> Result<T, Fault> {
-        Err(self.ir.ops.get(op.index()).map_or(Pc(0), |op| op.pc).fault(reason))
+    fn proven(&mut self, program: &Program<'_>) -> Proof {
+        self.upvalues(program)?;
+        self.prepare()?;
+        self.walk()?;
+        self.finish()
+    }
+
+    fn fault<T>(&self, op: OpId, reason: &'static str) -> Proof<T> {
+        self.wrong(self.ir.ops.get(op.index()).map_or(Pc(0), |op| op.pc), reason)
+    }
+
+    #[cold]
+    fn wrong<T>(&self, pc: Pc, reason: &'static str) -> Proof<T> {
+        self.wrong.set(pc.fault(reason));
+        Err(Wrong)
     }
 
     /// A call put back names its function, which may be a variable further out
     /// that this function did not have before.
-    fn upvalues(&self, program: &Program<'_>) -> Result<(), Fault> {
+    fn upvalues(&self, program: &Program<'_>) -> Proof {
         if self.ir.restored.is_empty() {
             return Ok(());
         }
@@ -227,13 +258,13 @@ impl Checker<'_, '_> {
         outer.sort_unstable();
         outer.dedup();
         if program.slots(self.ir.proto()).len() + outer.len() > UPVALUES {
-            return Err(Pc(0).fault("more variables from outside than a function can have"));
+            return self.wrong(Pc(0), "more variables from outside than a function can have");
         }
         Ok(())
     }
 
     /// See through the copies, and count what each variable takes.
-    fn prepare(&mut self) -> Result<(), Fault> {
+    fn prepare(&mut self) -> Proof {
         let (ir, plan) = (self.ir, self.plan);
         let work = &mut *self.work;
         macro_rules! anew {
@@ -270,33 +301,31 @@ impl Checker<'_, '_> {
         for (at, block) in ir.blocks.iter().enumerate().rev() {
             work.alive[at] = if block.live { at as u32 } else { work.alive[at + 1] };
             self.leaving += if block.live { block.out.len() as u32 } else { 0 };
+            self.live += u32::from(block.live);
         }
-        for (at, op) in ir.ops.iter().enumerate() {
-            let reads = op.reads.range();
-            let same = ir.reads[reads.clone()]
-                .iter()
-                .zip(&plan.reads[reads])
-                .all(|(read, seen)| work.copies[read.index()].from == *seen);
-            if !same {
-                return Err(op.pc.fault("an operand that is another value"));
-            }
-            let live = ir.blocks[op.block.index()].live;
-            self.acting += u32::from(values::acts(op) && live);
-            if plan.acts[at] == Act::Forward && live && op.form != Form::Dead {
+        for (at, act) in plan.acts.iter().enumerate() {
+            let op = &ir.ops[at];
+            if *act == Act::Forward && op.form != Form::Dead && ir.block(op.block).live {
                 if op.code != LOP_MOVE {
-                    return Err(op.pc.fault("no copy to see through"));
+                    return self.wrong(op.pc, "no copy to see through");
                 }
                 let from = work.copies[ir.reads[op.reads.start as usize].index()];
                 work.copies[op.writes.start as usize] =
                     if from.at.known() { from } else { Copied { from: from.from, at: OpId(at as u32) } };
             }
         }
+        // Every copy stands above all that reads it.
+        let another = |(read, seen): (&ValueId, &ValueId)| work.copies[read.index()].from != *seen;
+        if let Some(read) = ir.reads.iter().zip(&plan.reads).position(another) {
+            let reader = ir.ops.iter().find(|op| op.reads.contains(read)).map_or(Pc(0), |op| op.pc);
+            return self.wrong(reader, "an operand that is another value");
+        }
         for (at, (value, &var)) in ir.values.iter().zip(&plan.variable).enumerate() {
             if !var.known() || work.copies[at].at.known() {
                 continue;
             }
             let Some(known) = work.vars.get_mut(var.index()) else {
-                return Err(Pc(0).fault("a variable the plan does not have"));
+                return self.wrong(Pc(0), "a variable the plan does not have");
             };
             let stored = match value.definition {
                 Definition::Parameter => 0,
@@ -337,10 +366,12 @@ impl Checker<'_, '_> {
         if !plan.choices.is_empty() {
             work.choices.resize(blocks, ChoiceId::NONE);
             for (at, choice) in plan.choices.iter().enumerate() {
-                let head = ir.ops.get(choice.head.index()).ok_or(Pc(0).fault("a choice without a test"))?;
+                let Some(head) = ir.ops.get(choice.head.index()) else {
+                    return self.wrong(Pc(0), "a choice without a test");
+                };
                 let there = &mut work.choices[head.block.index()];
                 if there.known() || ir.end(head.block) != choice.head {
-                    return Err(head.pc.fault("a choice that begins with no test of its own"));
+                    return self.wrong(head.pc, "a choice that begins with no test of its own");
                 }
                 *there = ChoiceId(at as u32);
             }
@@ -352,24 +383,25 @@ impl Checker<'_, '_> {
     }
 
     /// Everything that is there was said, once.
-    fn finish(&mut self) -> Result<(), Fault> {
+    fn finish(&mut self) -> Proof {
         let guarded = self.work.guards.iter().all(|guard| guard.begun);
         if self.next_loop != self.plan.loops.len()
             || self.next_tail != self.plan.tails.len()
             || !guarded
             || self.next_scope != self.plan.scopes.len()
         {
-            return Err(Pc(0).fault("a loop or a `do` that stands nowhere"));
+            return self.wrong(Pc(0), "a loop or a `do` that stands nowhere");
         }
-        if self.acted != self.acting {
-            for (at, op) in self.ir.ops.iter().enumerate() {
-                if values::acts(op) && self.ir.block(op.block).live && !self.work.seen[at] {
-                    return Err(op.pc.fault("an operation the program leaves out"));
-                }
-            }
+        if self.acted != self.acting || self.met != self.live {
+            let missing = |&at: &usize| {
+                let op = &self.ir.ops[at];
+                values::acts(op) && self.ir.block(op.block).live && !self.work.seen[at]
+            };
+            let first = (0..self.ir.ops.len()).find(missing).map_or(OpId::NONE, |at| OpId(at as u32));
+            return self.fault(first, "an operation the program leaves out");
         }
         if self.led != self.leaving {
-            return Err(Pc(0).fault("a jump the program leaves out"));
+            return self.wrong(Pc(0), "a jump the program leaves out");
         }
         Ok(())
     }

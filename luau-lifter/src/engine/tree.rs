@@ -85,8 +85,8 @@ pub(in crate::engine) enum Binary {
 /// What the printer has to know about a call beyond its operands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) struct CallMarks {
-    /// Put back where the compiler had copied the function: a hook on it
-    /// does not see this place, and the comment beside it says so.
+    /// Put back where the compiler or the VM had copied the function: a hook on
+    /// it does not see this place, and the comment beside it says so.
     pub restored: bool,
     /// `(math.abs)(x)`: compiled again it must stay a plain call.
     pub grouped: bool,
@@ -112,7 +112,8 @@ pub(in crate::engine) enum Expr {
     /// With a string for a key: brackets it has to keep.
     Index { base: Id, key: Id },
     Call { callee: Id, args: u32, count: u16, marks: CallMarks },
-    Method { object: Id, name: Text, args: u32, count: u16 },
+    /// `restored` as in [`CallMarks`].
+    Method { object: Id, name: Text, args: u32, count: u16, restored: bool },
     Function(FnId),
     /// A range of [`Tree::items`].
     Table { items: List },
@@ -191,18 +192,117 @@ impl Lines {
         Self { first: line, last: line }
     }
 
+    /// From the first to the last of some lines; one that is zero is not known.
+    pub fn of(lines: &[u32], range: std::ops::Range<usize>) -> Self {
+        let (mut above, mut last) = (u32::MAX, 0);
+        let mut see = |line: u32| {
+            above = above.min(line.wrapping_sub(1));
+            last = last.max(line);
+        };
+        // Most are few, and always looking at eight is cheaper than a loop that
+        // ends at another place each time.
+        let count = range.len();
+        match lines[..range.end].last_chunk::<8>() {
+            Some(eight) if count <= 8 => {
+                eight.iter().enumerate().for_each(|(at, &line)| see(if at + count >= 8 { line } else { 0 }));
+            }
+            _ => lines[range].iter().for_each(|&line| see(line)),
+        }
+        Self { first: above.wrapping_add(1), last }
+    }
+
     pub fn known(self) -> bool {
         self.first != 0
     }
 
+    /// Without what stands above `start`: a copy the compiler put into a
+    /// function keeps the lines of the function it comes from.
+    pub fn below(self, start: u32) -> Self {
+        if self.known() { Self { first: self.first.max(start), last: self.last.max(start) } } else { self }
+    }
+
     pub fn include(&mut self, other: Self) {
-        if !other.known() {
-        } else if !self.known() {
-            *self = other;
-        } else {
-            self.first = self.first.min(other.first);
-            self.last = self.last.max(other.last);
+        // One that is not known is above all.
+        self.first = self.first.wrapping_sub(1).min(other.first.wrapping_sub(1)).wrapping_add(1);
+        self.last = self.last.max(other.last);
+    }
+}
+
+/// The source lines of an expression and of all below it: also those its
+/// arguments and entries start on, and of a function those of its own code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(in crate::engine) struct Reach {
+    /// The largest number if no line is known, so that the least of two is
+    /// that of both.
+    first: u32,
+    last: u32,
+    /// Has brackets or a body that may close further below.
+    pub asks: bool,
+    /// A call with lines of its own in [`Tree::parts`].
+    pub parts: bool,
+}
+
+/// The lines of an expression by itself, and with all below it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Placed {
+    pub own: Lines,
+    pub reach: Reach,
+}
+
+impl Reach {
+    pub const NONE: Self = Self { first: u32::MAX, last: 0, asks: false, parts: false };
+
+    pub fn of(lines: Lines) -> Self {
+        Self { first: if lines.known() { lines.first } else { u32::MAX }, last: lines.last, ..Self::NONE }
+    }
+
+    pub fn with(self, other: Self) -> Self {
+        Self {
+            first: self.first.min(other.first),
+            last: self.last.max(other.last),
+            asks: self.asks | other.asks,
+            parts: self.parts,
         }
+    }
+
+    pub fn lines(self) -> Lines {
+        Lines { first: if self.last == 0 { 0 } else { self.first }, last: self.last }
+    }
+}
+
+/// What the printer has to know of a statement before it looks at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) enum Sort {
+    #[default]
+    Plain,
+    /// A declaration without a value. Luau compiles `local x = nil` to the same.
+    Bare,
+    /// A variable stored into another.
+    Copy,
+    /// It stores or returns the value of one `if` expression.
+    Chosen,
+    /// Has a body.
+    Block,
+}
+
+/// The lines of a statement.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) struct Row {
+    pub sort: Sort,
+    /// Those of the store, the `return` or the bare declaration itself.
+    pub own: Lines,
+    /// The line it starts on. A header without a line stands above its body.
+    pub first: u32,
+    /// The last line of what one without a body stores, returns or calls...
+    pub last: u32,
+    /// ...which may close further below.
+    pub asks: bool,
+}
+
+impl Row {
+    /// That of a statement which may still change, or whose body does.
+    pub fn later(own: Lines) -> Self {
+        Self { sort: Sort::Block, own, ..Self::default() }
     }
 }
 
@@ -221,6 +321,8 @@ pub(in crate::engine) struct Variable {
     pub captured: bool,
     /// Stored into after its declaration.
     pub assigned: bool,
+    /// All it ever holds is a constant.
+    pub constant: bool,
     /// Made up by the plan: the flag of a jump, a copy of a value.
     pub invented: bool,
     /// The register it lives in, [`u8::MAX`] if none.
@@ -258,13 +360,66 @@ pub(in crate::engine) struct Function {
 
 pub(in crate::engine) const RECEIVER: u32 = u32::MAX;
 
+/// Texts by number.
+#[derive(Debug, Default)]
+pub(in crate::engine) struct Texts {
+    all: String,
+    /// Where each starts and ends.
+    parts: Vec<(u32, u32)>,
+}
+
+impl Texts {
+    pub fn len(&self) -> usize {
+        self.parts.len()
+    }
+
+    pub fn push(&mut self, text: &str) {
+        let start = self.append(text);
+        self.push_part(start, text.len() as u32);
+    }
+
+    /// Text that is there for [`Self::push_part`]; where it starts.
+    pub fn append(&mut self, text: &str) -> u32 {
+        self.all.push_str(text);
+        (self.all.len() - text.len()) as u32
+    }
+
+    pub fn push_part(&mut self, start: u32, length: u32) {
+        self.parts.push((start, start + length));
+    }
+
+    pub fn get(&self, at: usize) -> &str {
+        &self.all[self.range(at)]
+    }
+
+    fn range(&self, at: usize) -> std::ops::Range<usize> {
+        let (start, end) = self.parts[at];
+        start as usize..end as usize
+    }
+
+    /// All of them.
+    pub fn bytes(&self) -> &[u8] {
+        self.all.as_bytes()
+    }
+
+    /// Keeps the first ones, if each was pushed as a whole.
+    pub fn truncate(&mut self, count: usize) {
+        self.parts.truncate(count);
+        self.all.truncate(self.parts.last().map_or(0, |part| part.1 as usize));
+    }
+
+    pub fn clear(&mut self) {
+        self.truncate(0);
+    }
+}
+
 #[derive(Default)]
 pub(in crate::engine) struct Tree {
     /// `--!native`.
     pub native: bool,
     pub exprs: Vec<Expr>,
     /// Beside [`Self::exprs`]; empty where the chunk has no lines.
-    pub expr_lines: Vec<Lines>,
+    pub expr_lines: Vec<Placed>,
     pub args: Vec<Id>,
     pub items: Vec<Item>,
     /// (call, argument, line) of the arguments that start a line of their own,
@@ -276,15 +431,18 @@ pub(in crate::engine) struct Tree {
     pub restored: Vec<(Id, FnId)>,
     pub arms: Vec<Arm>,
     pub stmts: Vec<Stmt>,
-    pub stmt_lines: Vec<Lines>,
+    pub stmt_lines: Vec<Row>,
     pub bindings: Vec<Local>,
     pub locals: Vec<Variable>,
     /// The function each variable belongs to is the last one starting at or
     /// before it.
     pub functions: Vec<Function>,
     pub vectors: Vec<[f64; 4]>,
+    /// The number constants that are not whole, as they come: what they have in
+    /// common tells how each is best written.
+    pub fractions: Vec<f64>,
     /// Names no string of the chunk spells.
-    pub texts: Vec<Box<str>>,
+    pub texts: Texts,
     /// The statements that hold functions no code makes, each a `do`.
     pub lost: std::ops::Range<usize>,
 }
@@ -299,15 +457,213 @@ impl Tree {
         }
         emptied!(
             exprs, expr_lines, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
-            functions, vectors
+            functions, vectors, fractions, texts
         )
+    }
+
+    /// Begins with an expression that nothing is made of. `lined`: they have
+    /// lines.
+    pub fn begin(&mut self, lined: bool) {
+        if lined {
+            self.expr_lines.push(Placed { own: Lines::default(), reach: Reach::NONE });
+        }
+        self.exprs.push(Expr::Nil);
+    }
+
+    /// Adds an expression, behind those it is made of.
+    pub fn push(&mut self, expr: Expr, lines: Lines) -> Id {
+        self.placed(expr, lines, |tree| tree.reach_of(expr, lines))
+    }
+
+    /// Adds one that is made of no others: a name or a literal, which has no
+    /// line.
+    #[inline(always)]
+    pub fn leaf(&mut self, expr: Expr) -> Id {
+        self.placed(expr, Lines::default(), |_| Reach::NONE)
+    }
+
+    /// Adds one that is made of `inner` alone.
+    #[inline(always)]
+    pub fn around(&mut self, expr: Expr, lines: Lines, inner: Id) -> Id {
+        self.placed(expr, lines, |tree| Reach::of(lines).with(tree.expr_lines[inner.index()].reach))
+    }
+
+    #[inline(always)]
+    fn placed(&mut self, expr: Expr, lines: Lines, reach: impl FnOnce(&Self) -> Reach) -> Id {
+        if !self.expr_lines.is_empty() {
+            let reach = reach(self);
+            self.expr_lines.push(Placed { own: lines, reach });
+        }
+        self.exprs.push(expr);
+        Id(self.exprs.len() as u32 - 1)
+    }
+
+    fn reach_of(&self, expr: Expr, lines: Lines) -> Reach {
+        let mut all = Reach::of(lines);
+        let mut add = |id: Id| all = all.with(self.expr_lines[id.index()].reach);
+        match expr {
+            Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_)
+            | Expr::String(_) | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_) => {}
+            Expr::Field { base: value, .. } | Expr::Unary { value, .. } | Expr::One(value) => add(value),
+            Expr::Index { base: left, key: right } | Expr::Binary { left, right, .. } => {
+                add(left);
+                add(right);
+            }
+            Expr::Call { callee: first, args, count, .. } | Expr::Method { object: first, args, count, .. } => {
+                add(first);
+                self.args[args as usize..][..usize::from(count)].iter().for_each(|&id| add(id));
+            }
+            Expr::And(list) | Expr::Or(list) => self.list(list).iter().for_each(|&id| add(id)),
+            Expr::Select { arms, other } => {
+                self.list(arms).iter().for_each(|&id| add(id));
+                add(other);
+            }
+            Expr::Table { items } => {
+                for item in &self.items[items.range()] {
+                    if let Key::Value(key) = item.key {
+                        add(key);
+                    }
+                    add(item.value);
+                }
+                self.items[items.range()].iter().for_each(|item| all = all.with(Reach::of(Lines::at(item.line))));
+                all.asks |= !items.is_empty();
+            }
+            Expr::Function(function) => {
+                all = all.with(Reach::of(self.functions[function.index()].lines.below(lines.first)));
+                all.asks = true;
+            }
+        }
+        all
+    }
+
+    /// An argument of the call that was added last starts on this line.
+    pub fn part(&mut self, argument: u32, line: u32) {
+        self.parts.push((Id(self.exprs.len() as u32 - 1), argument, line));
+        let reach = &mut self.expr_lines.last_mut().expect("the call").reach;
+        *reach = Reach { asks: true, parts: true, ..reach.with(Reach::of(Lines::at(line))) };
+    }
+
+    /// Finds what follows from the lines anew, for trees where they are filled in
+    /// later.
+    #[cfg(test)]
+    pub fn reached(&mut self) {
+        for at in 0..self.expr_lines.len() {
+            let mut all = self.reach_of(self.exprs[at], self.expr_lines[at].own);
+            for part in self.parts.iter().filter(|part| part.0.index() == at) {
+                all = Reach { asks: true, parts: true, ..all.with(Reach::of(Lines::at(part.2))) };
+            }
+            self.expr_lines[at].reach = all;
+        }
+        for at in 0..self.stmt_lines.len() {
+            self.stmt_lines[at] = self.row(self.stmts[at], self.stmt_lines[at].own);
+        }
+    }
+
+    /// Adds a statement, behind those in it. `own`: the lines of its store.
+    pub fn say(&mut self, stmt: Stmt, own: Lines) {
+        self.say_with(stmt, Row::later(own));
+    }
+
+    /// The same if its row may be known.
+    #[inline]
+    pub fn say_with(&mut self, stmt: Stmt, row: Row) {
+        let row = if row.sort == Sort::Block { self.row(stmt, row.own) } else { row };
+        self.stmt_lines.push(row);
+        self.stmts.push(stmt);
+    }
+
+    /// Puts another statement in the place of one.
+    pub fn say_instead(&mut self, at: usize, stmt: Stmt) {
+        self.stmt_lines[at] = self.row(stmt, self.stmt_lines[at].own);
+        self.stmts[at] = stmt;
+    }
+
+    /// What there is to know of a statement.
+    #[inline(always)]
+    pub fn row(&self, stmt: Stmt, own: Lines) -> Row {
+        let sort = self.sort(stmt);
+        if self.expr_lines.is_empty() {
+            return Row { sort, own, ..Row::default() };
+        }
+        let reach = |id: Id| self.expr_lines[id.index()].reach;
+        let all = |list: List| self.list(list).iter().fold(Reach::NONE, |all, &id| all.with(reach(id)));
+        let (above, held) = match stmt {
+            Stmt::Declare { values, .. } | Stmt::Return(values) => (Reach::NONE, all(values)),
+            Stmt::Assign { targets, values } => (all(targets), all(values)),
+            Stmt::Compound { target, value, .. } => (reach(target), reach(value)),
+            Stmt::Call(call) => (Reach::NONE, reach(call)),
+            Stmt::Break | Stmt::Continue => (Reach::NONE, Reach::NONE),
+            Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } | Stmt::Do(_) => {
+                return Row { sort, own, first: self.header(stmt, own), ..Row::default() };
+            }
+        };
+        let first = Reach::of(own).with(above).with(held).lines().first;
+        Row { sort, own, first, last: held.last, asks: held.asks }
+    }
+
+    #[inline(always)]
+    fn sort(&self, stmt: Stmt) -> Sort {
+        let one = |list: List| if let &[id] = self.list(list) { Some(self.expr(id)) } else { None };
+        match stmt {
+            Stmt::Declare { names, values } => match one(values) {
+                Some(Expr::Select { .. }) => Sort::Chosen,
+                Some(Expr::Nil) => Sort::Bare,
+                Some(_) => Sort::Plain,
+                None if values.len > names.len || self.list(values).iter().any(|&id| self.expr(id) != Expr::Nil) => Sort::Plain,
+                None => Sort::Bare,
+            },
+            Stmt::Assign { targets, values } => match (one(values), one(targets)) {
+                (Some(Expr::Select { .. }), _) => Sort::Chosen,
+                (Some(Expr::Local(_)), Some(Expr::Local(_))) => Sort::Copy,
+                _ => Sort::Plain,
+            },
+            Stmt::Return(values) if let Some(Expr::Select { .. }) = one(values) => Sort::Chosen,
+            Stmt::Return(_) | Stmt::Compound { .. } | Stmt::Call(_) | Stmt::Break | Stmt::Continue => Sort::Plain,
+            _ => Sort::Block,
+        }
+    }
+
+    /// The line a statement with a body starts on.
+    fn header(&self, stmt: Stmt, own: Lines) -> u32 {
+        let (header, body) = match stmt {
+            Stmt::If { arms, .. } => {
+                let Arm { test, body, line } = self.arms[arms.start as usize];
+                let mut lines = self.reach(test);
+                lines.include(Lines::at(line));
+                (lines, body)
+            }
+            Stmt::While { test, body } => (self.reach(test), body),
+            Stmt::Count { from, to, step, body, .. } => {
+                let mut lines = self.reach(step);
+                lines.include(self.reach(from));
+                lines.include(self.reach(to));
+                (lines, body)
+            }
+            Stmt::Each { values, body, .. } => {
+                let mut lines = Lines::default();
+                self.list(values).iter().for_each(|&value| lines.include(self.reach(value)));
+                (lines, body)
+            }
+            Stmt::Do(body) => (own, body),
+            Stmt::Repeat { body, .. } => (Lines::default(), body),
+            _ => return own.first,
+        };
+        match header.first {
+            0 if !body.is_empty() => self.stmt_lines[body.start as usize].first.saturating_sub(1),
+            line => line,
+        }
+    }
+
+    /// The lines of an expression and all it holds.
+    pub fn reach(&self, id: Id) -> Lines {
+        self.expr_lines.get(id.index()).map_or(Lines::default(), |lines| lines.reach.lines())
     }
 
     /// The bytes of a name: a string of the chunk, or a text of the tree.
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
             Some(text) => text,
-            None => self.texts[id.index() - strings.len()].as_bytes(),
+            None => &self.texts.bytes()[self.texts.range(id.index() - strings.len())],
         }
     }
 
@@ -324,11 +680,11 @@ impl Tree {
     }
 
     pub fn lines_of(&self, id: Id) -> Lines {
-        self.expr_lines.get(id.index()).copied().unwrap_or_default()
+        self.expr_lines.get(id.index()).map_or(Lines::default(), |lines| lines.own)
     }
 
     pub fn lines_at(&self, statement: usize) -> Lines {
-        self.stmt_lines.get(statement).copied().unwrap_or_default()
+        self.stmt_lines.get(statement).map_or(Lines::default(), |row| row.own)
     }
 
     /// How deep statements stand one in the other. Those of a body come before
@@ -350,6 +706,46 @@ impl Tree {
             };
         }
         deep.into_iter().max().unwrap_or(0)
+    }
+
+    /// Puts statements into the blocks around others, each right above the one
+    /// that stands there: that one stays in the same block.
+    pub fn insert(&mut self, added: &[(usize, Stmt)]) {
+        let before = |at: u32| added.partition_point(|&(other, _)| other < at as usize) as u32;
+        let moved = |list: List| {
+            let start = list.start + before(list.start);
+            List { start, len: list.start + list.len + before(list.start + list.len) - start }
+        };
+        for function in &mut self.functions {
+            function.body = moved(function.body);
+        }
+        for arm in &mut self.arms {
+            arm.body = moved(arm.body);
+        }
+        let blocks = |stmt: &mut Stmt| match stmt {
+            Stmt::If { other: body, .. }
+            | Stmt::While { body, .. }
+            | Stmt::Repeat { body, .. }
+            | Stmt::Count { body, .. }
+            | Stmt::Each { body, .. }
+            | Stmt::Do(body) => *body = moved(*body),
+            _ => {}
+        };
+        self.stmts.iter_mut().for_each(blocks);
+        let (stmts, lines) = (std::mem::take(&mut self.stmts), std::mem::take(&mut self.stmt_lines));
+        let mut added = added.iter().peekable();
+        for (at, (stmt, line)) in stmts.into_iter().zip(lines).enumerate() {
+            while let Some(&(_, new)) = added.next_if(|new| new.0 == at) {
+                self.say(new, Lines::default());
+            }
+            self.stmts.push(stmt);
+            self.stmt_lines.push(line);
+        }
+    }
+
+    /// An expression no line tells anything of.
+    pub fn add(&mut self, expr: Expr) -> Id {
+        self.push(expr, Lines::default())
     }
 
     /// Calls `visit` with every operand of an expression, in the order they

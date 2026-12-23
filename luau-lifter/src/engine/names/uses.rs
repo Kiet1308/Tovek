@@ -6,7 +6,10 @@
 //! a variable can be read exactly at the times `visible..=end`, and whether two
 //! names meet is a comparison of numbers.
 
-use super::{Agreed, api, own};
+use super::{
+    api,
+    pool::{Pool, Source},
+};
 use crate::engine::tree::{Binary, Expr, FnId, Id, Key, List, Local, NONE, Stmt, Text, Tree, Unary};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -37,7 +40,7 @@ pub(super) enum Kind {
     Operand,
     /// `#x`.
     Length,
-    /// Stored under the name `node` in the field or the table `other`;
+    /// Stored under `name` in the field or the table `other`;
     /// [`THROUGH`] a default or a conversion.
     Stored,
     /// An entry without a name of the table `node`, or stored under a computed key.
@@ -54,18 +57,37 @@ pub(super) enum Kind {
     Iterated,
     /// Start, limit or step (`slot`) of the counting loop `node`.
     Limit,
-    /// `type(x) == node`, a string.
+    /// `type(x) == name`.
     TypeTest,
-    /// The one variable in the condition of `assert(..., node)`.
+    /// The one variable in the condition of `assert(..., name)`.
     Checked,
     /// `require(x.a.b)`.
     Imports,
-    /// `y.node += x`, `slot` the operator.
+    /// `y.name += x`, `slot` the operator.
     Added,
     /// What is done with a field of it: `slot` one of [`SCREEN`],
     /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`].
     Inner,
     Other,
+}
+
+/// Some [`Kind`]s as bits.
+pub(super) type Kinds = u32;
+/// Beside the bits of the kinds: stored into after its declaration; a call or a
+/// function is stored in it; it is one of the things in a collection.
+pub(super) const LATER: Kinds = 1 << 31;
+pub(super) const CALLED: Kinds = 1 << 30;
+pub(super) const FUNCTION: Kinds = 1 << 29;
+pub(super) const ONE_OF: Kinds = 1 << 28;
+const STORED: Kinds = LATER | CALLED | FUNCTION | ONE_OF;
+
+pub(super) const fn any(kinds: &[Kind]) -> Kinds {
+    let (mut all, mut at) = (0, 0);
+    while at < kinds.len() {
+        all |= 1 << kinds[at] as u32;
+        at += 1;
+    }
+    all
 }
 
 pub(super) const DECLARED: u8 = 1;
@@ -80,33 +102,38 @@ pub(super) const LEAVES: u8 = 32;
 pub(super) const NEGATED: u8 = 64;
 
 /// `x.a.Text`: only what is drawn on a screen has it.
-pub(super) const SCREEN: usize = 1;
+pub(super) const SCREEN: u8 = 1;
 /// `x.a:FindFirstChild(...)`.
-pub(super) const INSTANCE: usize = 2;
+pub(super) const INSTANCE: u8 = 2;
 /// `{ a = x.a }`.
-pub(super) const GIVEN: usize = 8;
+pub(super) const GIVEN: u8 = 8;
 /// `x.a or 5`.
-pub(super) const OPTIONAL: usize = 4;
+pub(super) const OPTIONAL: u8 = 4;
+
+const NO_NAME: Text = Text(u32::MAX);
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Use {
-    pub at: u32,
     pub node: Id,
     pub other: Id,
-    /// The function it stands in, by its place among [`Tree::functions`].
-    pub function: u32,
+    /// [`NO_NAME`] where the kind has none.
+    pub name: Text,
     pub kind: Kind,
     pub slot: u8,
     pub flags: u8,
+    /// The function it stands in, by its place among [`Tree::functions`].
+    pub function: u32,
+    pub at: u32,
 }
 
 impl Use {
-    pub fn has(self, flag: u8) -> bool {
-        self.flags & flag != 0
+    /// When and where it is comes with [`Walk::note`].
+    fn new(kind: Kind, node: Id) -> Self {
+        Self { node, other: NONE, name: NO_NAME, kind, slot: 0, flags: 0, function: 0, at: 0 }
     }
 
-    pub fn text(self) -> Text {
-        Text(self.node.0)
+    pub fn has(self, flag: u8) -> bool {
+        self.flags & flag != 0
     }
 
     pub fn writes(self) -> bool {
@@ -145,10 +172,28 @@ pub(super) struct Binding {
     /// variable once more than written; and the value if it is only one.
     pub stores: u32,
     pub only: Id,
-    /// The literal all stores into its field `Name` give it.
-    pub title: Agreed<Option<Text>>,
+    /// What its uses are.
+    pub kinds: Kinds,
     first: u32,
     count: u32,
+}
+
+impl Binding {
+    /// Whether some use is of one of these kinds.
+    pub fn has(&self, kinds: Kinds) -> bool {
+        self.kinds & kinds != 0
+    }
+
+    /// Whether nothing reads it. A second store counts: its value goes
+    /// somewhere.
+    pub fn unread(&self) -> bool {
+        self.kinds & !(any(&[Kind::Set]) | STORED & !LATER) == 0
+    }
+
+    /// Whether some use is of a kind that is none of these.
+    pub fn has_other_than(&self, kinds: Kinds) -> bool {
+        self.kinds & !(kinds | STORED) != 0
+    }
 }
 
 /// Where a function goes when it is made.
@@ -176,10 +221,10 @@ pub(super) struct Made {
     pub renders: bool,
 }
 
-pub(super) struct Census<'t> {
-    tree: &'t Tree,
-    strings: &'t [&'t [u8]],
-    clock: u32,
+/// What the walk notes. Its storage goes from script to script.
+#[derive(Default)]
+pub(super) struct Census {
+    /// In the order of the walk, and then by variable.
     noted: Vec<(Local, Use)>,
     uses: Vec<Use>,
     pub bindings: Vec<Binding>,
@@ -187,25 +232,25 @@ pub(super) struct Census<'t> {
     pub order: Vec<Local>,
     pub functions: Vec<Made>,
     pub calls: Vec<(Id, u32)>,
-    /// `base.name = value`.
-    pub stores: Vec<(Id, Id)>,
+    /// The calls that connect a function to an event.
+    pub connections: Vec<Id>,
+    /// `setmetatable(object, class)`.
+    pub metatables: Vec<Id>,
+    /// Some class is extended.
+    pub extends: bool,
+    /// `base.name = {}`: the table and the field.
+    pub tables: Vec<(Id, Id)>,
+    /// What an `__index` is stored in, and what is stored in it.
+    pub indexed: Vec<Id>,
     pub globals: Vec<(Text, u32)>,
     pub defined: Vec<(Text, Id)>,
     /// By function.
     returns: Vec<(u32, List)>,
-    /// `{ __index = value }`.
-    pub indexed: Vec<Id>,
     /// When each counting loop starts.
     pub counters: Vec<u32>,
     pub vectors: bool,
     open: Vec<Local>,
-    /// What the `return` at hand gives, if it is one value.
-    returned: Id,
     stack: Vec<Id>,
-    base: usize,
-    function: u32,
-    loops: u32,
-    top: bool,
 }
 
 /// `(f())` is `f()` where one value is wanted.
@@ -216,48 +261,8 @@ pub(super) fn bare(tree: &Tree, mut id: Id) -> Id {
     id
 }
 
-/// What a store under a name keeps, but for a default, a check or a change of
-/// its form: `x` of `tonumber(x)`, `x or 5`, `if x == nil then 5 else x`.
-fn kept(tree: &Tree, strings: &[&[u8]], value: Id) -> Option<Local> {
-    let local = |id| match tree.expr(bare(tree, id)) {
-        Expr::Local(local) => Some(local),
-        _ => None,
-    };
-    match tree.expr(value) {
-        Expr::Or(list) => local(tree.list(list)[0]),
-        Expr::Select { arms, other } => {
-            let &[test, then] = tree.list(arms) else { return None };
-            let Expr::Binary { op: op @ (Binary::Equal | Binary::NotEqual), left, right } = tree.expr(test) else {
-                return None;
-            };
-            let value = if op == Binary::Equal { other } else { then };
-            (tree.expr(right) == Expr::Nil && local(left).is_some())
-                .then(|| local(value))
-                .flatten()
-                .filter(|&kept| Some(kept) == local(left))
-        }
-        Expr::Call { callee, args, count, .. } if count != 0 => {
-            let known = match tree.expr(callee) {
-                Expr::Global(name) => matches!(tree.text(strings, name), b"assert" | b"tonumber" | b"tostring"),
-                Expr::Field { base, name } => match tree.expr(base) {
-                    Expr::Global(library) => matches!(
-                        (tree.text(strings, library), tree.text(strings, name)),
-                        (b"table", b"clone" | b"freeze")
-                            | (b"string", b"lower" | b"upper")
-                            | (b"math", b"max" | b"min" | b"clamp" | b"floor" | b"abs" | b"round")
-                    ),
-                    _ => false,
-                },
-                _ => false,
-            };
-            if known { local(tree.args[args as usize]) } else { None }
-        }
-        _ => None,
-    }
-}
-
-impl<'t> Census<'t> {
-    pub fn of(tree: &'t Tree, strings: &'t [&'t [u8]]) -> Self {
+impl Census {
+    pub fn fill(&mut self, source: Source<'_>, pool: &mut Pool) {
         let nowhere = Binding {
             home: Home::Nowhere,
             function: 0,
@@ -265,40 +270,52 @@ impl<'t> Census<'t> {
             end: 0,
             stores: 0,
             only: NONE,
-            title: Agreed::Unseen,
+            kinds: 0,
             first: 0,
             count: 0,
         };
-        let mut census = Self {
-            tree,
-            strings,
-            clock: 0,
-            noted: Vec::with_capacity(tree.exprs.len() / 2),
-            uses: Vec::new(),
-            bindings: vec![nowhere; tree.locals.len()],
-            order: Vec::with_capacity(tree.locals.len()),
-            functions: vec![Made::default(); tree.functions.len()],
-            calls: Vec::with_capacity(tree.exprs.len() / 8),
-            stores: Vec::with_capacity(tree.stmts.len() / 4),
-            globals: Vec::with_capacity(tree.exprs.len() / 8),
-            defined: Vec::new(),
-            returns: Vec::with_capacity(tree.functions.len()),
-            indexed: Vec::new(),
-            counters: Vec::new(),
-            vectors: false,
-            open: Vec::with_capacity(tree.locals.len().min(64)),
-            returned: NONE,
-            stack: Vec::with_capacity(32),
-            base: 0,
-            function: 0,
-            loops: 0,
-            top: true,
-        };
+        let tree = source.tree;
+        self.noted.clear();
+        self.uses.clear();
+        self.bindings.clear();
+        self.bindings.resize(tree.locals.len(), nowhere);
+        self.order.clear();
+        self.functions.clear();
+        self.functions.resize(tree.functions.len(), Made::default());
+        self.calls.clear();
+        self.connections.clear();
+        self.metatables.clear();
+        self.extends = false;
+        self.tables.clear();
+        self.indexed.clear();
+        self.globals.clear();
+        self.defined.clear();
+        self.returns.clear();
+        self.counters.clear();
+        self.vectors = false;
+        self.open.clear();
+        self.stack.clear();
         if !tree.functions.is_empty() {
-            census.function(FnId(0));
+            let mut walk = Walk {
+                source,
+                tree,
+                pool,
+                noted: std::mem::take(&mut self.noted),
+                bindings: std::mem::take(&mut self.bindings),
+                open: std::mem::take(&mut self.open),
+                stack: std::mem::take(&mut self.stack),
+                out: self,
+                clock: 0,
+                returned: NONE,
+                function: 0,
+                loops: 0,
+                top: true,
+            };
+            walk.function(FnId(0));
+            let Walk { noted, bindings, open, stack, .. } = walk;
+            (self.noted, self.bindings, self.open, self.stack) = (noted, bindings, open, stack);
         }
-        census.sort();
-        census
+        self.sort();
     }
 
     /// Everything done with a variable, in the order it is printed.
@@ -308,9 +325,6 @@ impl<'t> Census<'t> {
     }
 
     fn sort(&mut self) {
-        for (local, _) in &self.noted {
-            self.bindings[local.index()].count += 1;
-        }
         let mut first = 0;
         for binding in &mut self.bindings {
             binding.first = first;
@@ -325,7 +339,6 @@ impl<'t> Census<'t> {
             self.uses[(binding.first + binding.count) as usize] = used;
             binding.count += 1;
         }
-        self.noted = Vec::new();
         self.returns.sort_by_key(|&(function, _)| function);
         self.counters.sort_unstable();
     }
@@ -336,24 +349,55 @@ impl<'t> Census<'t> {
         let rest = &self.returns[first..];
         &rest[..rest.partition_point(|&(within, _)| within == function.0)]
     }
+}
 
+struct Walk<'w> {
+    source: Source<'w>,
+    tree: &'w Tree,
+    pool: &'w mut Pool,
+    out: &'w mut Census,
+    /// These four of `out` are at hand.
+    noted: Vec<(Local, Use)>,
+    bindings: Vec<Binding>,
+    open: Vec<Local>,
+    stack: Vec<Id>,
+    clock: u32,
+    /// What the `return` at hand gives, if it is one value.
+    returned: Id,
+    function: u32,
+    loops: u32,
+    top: bool,
+}
+
+/// Which operand it is; those behind the 255th are not told apart.
+fn place(slot: usize) -> u8 {
+    slot.min(255) as u8
+}
+
+impl Walk<'_> {
     fn tick(&mut self) -> u32 {
         self.clock += 1;
         self.clock
     }
 
-    fn note(&mut self, local: Local, kind: Kind, node: Id, other: Id, slot: usize, flags: u8) {
+    #[inline(always)]
+    fn note(&mut self, local: Local, used: Use) {
         let at = self.tick();
-        let slot = slot.min(255) as u8;
-        let flags = flags | if self.loops != 0 { LOOP } else { 0 };
-        self.noted.push((local, Use { at, node, other, function: self.function, kind, slot, flags }));
+        let flags = used.flags | if self.loops != 0 { LOOP } else { 0 };
+        let binding = &mut self.bindings[local.index()];
+        binding.count += 1;
+        binding.kinds |= 1 << used.kind as u32;
+        self.noted.push((local, Use { at, flags, function: self.function, ..used }));
     }
 
     fn declare(&mut self, local: Local, home: Home, visible: u32) {
         let binding = &mut self.bindings[local.index()];
         *binding = Binding { home, function: self.function, visible, end: u32::MAX, ..*binding };
         binding.stores += u32::from(!matches!(home, Home::Local { .. }));
-        self.order.push(local);
+        if let Home::Each(_, 1) = home {
+            binding.kinds |= ONE_OF;
+        }
+        self.out.order.push(local);
         self.open.push(local);
     }
 
@@ -368,12 +412,12 @@ impl<'t> Census<'t> {
         let function = &self.tree.functions[id.index()];
         let outer = (self.function, self.loops, self.top, self.open.len());
         (self.function, self.loops, self.top) = (id.0, 0, id.0 == 0);
-        self.functions[id.index()].parent = outer.0;
+        self.out.functions[id.index()].parent = outer.0;
         let visible = self.tick();
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
         }
-        self.functions[id.index()].falls = self.statements(function.body);
+        self.out.functions[id.index()].falls = self.statements(function.body);
         self.close(outer.3);
         (self.function, self.loops, self.top) = (outer.0, outer.1, outer.2);
     }
@@ -404,6 +448,8 @@ impl<'t> Census<'t> {
     fn statement(&mut self, at: usize, end: usize) -> bool {
         let tree = self.tree;
         let node = Id(at as u32);
+        // What has operands of its own waits above this.
+        let base = self.stack.len();
         match tree.stmts[at] {
             Stmt::Declare { names, values } => {
                 let values = tree.list(values);
@@ -415,15 +461,15 @@ impl<'t> Census<'t> {
                     let visible = self.tick();
                     self.declare(name, Home::Local { top: self.top }, visible);
                     self.set(name, value, node, 0, DECLARED);
-                    self.functions[function.index()].place = Place::Local(name);
+                    self.out.functions[function.index()].place = Place::Local(name);
                     self.function(function);
                     return true;
                 }
                 for (index, &value) in values.iter().enumerate() {
                     let target = names.get(index).map_or(NONE, |name| Id(name.0));
-                    self.operand(value, Kind::Copied, target, NONE, 0, 0);
+                    self.operand(value, Use::new(Kind::Copied, target));
                 }
-                self.drain();
+                self.drain(base);
                 let visible = self.tick();
                 for (index, &name) in names.iter().enumerate() {
                     self.declare(name, Home::Local { top: self.top }, visible);
@@ -434,23 +480,28 @@ impl<'t> Census<'t> {
                 let (targets, values) = (tree.list(targets), tree.list(values));
                 for (index, &value) in values.iter().enumerate() {
                     match targets.get(index).map(|&target| tree.expr(target)) {
-                        Some(Expr::Local(local)) => self.operand(value, Kind::Copied, Id(local.0), NONE, 0, 0),
+                        Some(Expr::Local(local)) => self.operand(value, Use::new(Kind::Copied, Id(local.0))),
                         Some(Expr::Field { base, name }) => {
-                            self.stores.push((targets[index], value));
+                            if let Expr::Table { .. } = tree.expr(value) {
+                                self.out.tables.push((value, targets[index]));
+                            }
+                            if self.source.bytes(name) == b"__index" {
+                                self.out.indexed.extend([base, value]);
+                            }
                             self.stored(value, name, targets[index], Place::Field(base, name));
                         }
-                        Some(Expr::Index { .. }) => self.operand(value, Kind::Item, targets[index], NONE, 0, 0),
+                        Some(Expr::Index { .. }) => self.operand(value, Use::new(Kind::Item, targets[index])),
                         Some(Expr::Global(name)) => {
-                            self.defined.push((name, value));
+                            self.out.defined.push((name, value));
                             if let Expr::Function(function) = tree.expr(value) {
-                                self.functions[function.index()].place = Place::Global(name);
+                                self.out.functions[function.index()].place = Place::Global(name);
                             }
-                            self.operand(value, Kind::Other, NONE, NONE, 0, 0);
+                            self.operand(value, Use::new(Kind::Other, NONE));
                         }
-                        _ => self.operand(value, Kind::Other, NONE, NONE, 0, 0),
+                        _ => self.operand(value, Use::new(Kind::Other, NONE)),
                     }
                 }
-                self.drain();
+                self.drain(base);
                 let breaks = at + 1 < end && tree.stmts[at + 1] == Stmt::Break;
                 for (index, &target) in targets.iter().enumerate() {
                     let value = values.get(index).copied().unwrap_or(NONE);
@@ -461,23 +512,27 @@ impl<'t> Census<'t> {
                         _ => self.target(target, value),
                     }
                 }
-                self.drain();
+                self.drain(base);
             }
             Stmt::Compound { op, target, value } => {
-                match tree.expr(target) {
-                    Expr::Field { name, .. } => self.operand(value, Kind::Added, Id(name.0), NONE, op as usize, 0),
-                    _ => self.operand(value, Kind::Other, NONE, NONE, 0, 0),
+                let added = tree.expr(target);
+                match added {
+                    Expr::Field { name, .. } => {
+                        self.operand(value, Use { name, slot: op as u8, ..Use::new(Kind::Added, NONE) });
+                    }
+                    _ => self.operand(value, Use::new(Kind::Other, NONE)),
                 }
-                match tree.expr(target) {
+                match added {
                     Expr::Local(local) => {
-                        self.note(local, Kind::Update, value, NONE, op as usize, 0);
+                        self.note(local, Use { slot: op as u8, ..Use::new(Kind::Update, value) });
                         let binding = &mut self.bindings[local.index()];
                         binding.stores += 1;
                         binding.only = NONE;
+                        binding.kinds |= LATER;
                     }
                     _ => self.target(target, NONE),
                 }
-                self.drain();
+                self.drain(base);
             }
             Stmt::Call(call) => self.value(call),
             Stmt::If { arms, other } => {
@@ -485,7 +540,7 @@ impl<'t> Census<'t> {
                 for arm in &tree.arms[arms.range()] {
                     let leaves = arm.body.len == 1
                         && matches!(tree.block(arm.body)[0], Stmt::Return(_) | Stmt::Break | Stmt::Continue);
-                    self.condition(arm.test, node, if leaves { LEAVES } else { 0 });
+                    self.condition(arm.test, node, if leaves { LEAVES } else { 0 }, 0);
                     falls |= self.block(arm.body);
                 }
                 if !other.is_empty() {
@@ -494,49 +549,50 @@ impl<'t> Census<'t> {
                 return falls;
             }
             Stmt::While { test, body } => {
-                self.condition(test, node, 0);
+                self.condition(test, node, 0, 0);
                 self.repeated(body);
             }
             Stmt::Repeat { body, until } => {
                 let (depth, top) = (self.open.len(), std::mem::replace(&mut self.top, false));
                 self.loops += 1;
                 self.statements(body);
-                self.condition(until, node, 0);
+                self.condition(until, node, 0, 0);
                 self.loops -= 1;
                 self.close(depth);
                 self.top = top;
             }
             Stmt::Count { local, from, to, step, body } => {
                 for (slot, value) in [from, to, step].into_iter().enumerate().filter(|&(_, value)| value != NONE) {
-                    self.operand(value, Kind::Limit, node, NONE, slot, 0);
+                    self.operand(value, Use { slot: place(slot), ..Use::new(Kind::Limit, node) });
                 }
-                self.drain();
+                self.drain(base);
                 self.each(&[local], body, |_| Home::Counter(node.0));
-                self.counters.push(self.bindings[local.index()].visible);
+                self.out.counters.push(self.bindings[local.index()].visible);
             }
             Stmt::Each { names, values, body } => {
                 for (slot, &value) in tree.list(values).iter().enumerate() {
-                    self.operand(value, Kind::Iterated, node, NONE, slot, 0);
+                    self.operand(value, Use { slot: place(slot), ..Use::new(Kind::Iterated, node) });
                 }
-                self.drain();
+                self.drain(base);
                 self.each(&tree.bindings[names.range()], body, |index| Home::Each(node.0, index));
             }
             Stmt::Return(values) => {
-                self.returns.push((self.function, values));
+                self.out.returns.push((self.function, values));
                 let count = Id(values.len);
                 self.returned = match *tree.list(values) {
                     [value] => bare(tree, value),
                     _ => NONE,
                 };
                 for (slot, &value) in tree.list(values).iter().enumerate() {
+                    let used = Use { other: count, slot: place(slot), ..Use::new(Kind::Returned, node) };
                     if let Expr::Or(list) = tree.expr(value)
                         && let Expr::Local(local) = tree.expr(tree.list(list)[0])
                     {
-                        self.note(local, Kind::Returned, node, count, slot, THROUGH);
+                        self.note(local, Use { flags: THROUGH, ..used });
                     }
-                    self.operand(value, Kind::Returned, node, count, slot, 0);
+                    self.operand(value, used);
                 }
-                self.drain();
+                self.drain(base);
                 return false;
             }
             Stmt::Break | Stmt::Continue => return false,
@@ -557,23 +613,35 @@ impl<'t> Census<'t> {
     /// Which value target `index` of `count` gets.
     fn assigned(&mut self, local: Local, node: Id, index: usize, count: usize, values: &[Id], flags: u8) {
         let Some(last) = values.len().checked_sub(1) else { return self.set(local, NONE, node, 0, flags) };
+        if index < last || index == last && count <= values.len() {
+            return self.set(local, values[index], node, 0, flags);
+        }
         let open = matches!(
             self.tree.expr(bare(self.tree, values[last])),
             Expr::Call { .. } | Expr::Method { .. } | Expr::VarArg
         );
-        if index < last || index == last && !(open && count > values.len()) {
-            self.set(local, values[index], node, 0, flags);
-        } else if open {
+        if open {
             self.set(local, values[last], node, index - last, flags | RESULT);
         } else {
-            self.set(local, NONE, node, 0, flags);
+            self.set(local, values.get(index).copied().unwrap_or(NONE), node, 0, flags);
         }
     }
 
     fn set(&mut self, local: Local, value: Id, node: Id, slot: usize, flags: u8) {
-        self.note(local, Kind::Set, value, node, slot, flags);
-        if value != NONE && self.tree.expr(value) != Expr::Nil {
-            let binding = &mut self.bindings[local.index()];
+        self.note(local, Use { other: node, slot: place(slot), flags, ..Use::new(Kind::Set, value) });
+        let binding = &mut self.bindings[local.index()];
+        if flags & DECLARED == 0 {
+            binding.kinds |= LATER;
+        }
+        let stored = if value == NONE { Expr::Nil } else { self.tree.expr(value) };
+        if stored != Expr::Nil {
+            binding.kinds |= match stored {
+                Expr::Function(_) => FUNCTION,
+                Expr::Call { .. } | Expr::Method { .. } => CALLED,
+                Expr::Index { .. } => ONE_OF,
+                Expr::One(_) => STORED & !LATER,
+                _ => 0,
+            };
             binding.stores += 1;
             binding.only = if binding.stores == 1 && flags & RESULT == 0 { bare(self.tree, value) } else { NONE };
         }
@@ -583,209 +651,337 @@ impl<'t> Census<'t> {
     fn target(&mut self, target: Id, value: Id) {
         match self.tree.expr(target) {
             Expr::Field { base, name } => {
-                if let Expr::Local(local) = self.tree.expr(base)
-                    && self.tree.text(self.strings, name) == b"Name"
-                {
-                    self.bindings[local.index()].title.note(
-                        match if value == NONE { Expr::Nil } else { self.tree.expr(value) } {
-                            Expr::String(title) => Some(title),
-                            _ => None,
-                        },
-                    );
-                }
                 self.inner(base, name);
-                self.operand(base, Kind::FieldSet, target, value, 0, 0);
+                self.operand(base, Use { other: value, name, ..Use::new(Kind::FieldSet, target) });
             }
             Expr::Index { base, key } => {
-                self.operand(base, Kind::IndexSet, target, value, 0, 0);
-                self.operand(key, Kind::Key, target, NONE, 1, 0);
+                self.operand(base, Use { other: value, ..Use::new(Kind::IndexSet, target) });
+                self.operand(key, Use { slot: 1, ..Use::new(Kind::Key, target) });
             }
-            Expr::Global(name) => {
-                let at = self.tick();
-                self.globals.push((name, at));
-            }
+            Expr::Global(name) => self.global(name),
             _ => {}
         }
     }
 
+    fn global(&mut self, name: Text) {
+        let at = self.tick();
+        self.out.globals.push((name, at));
+    }
+
+    /// A value that is stored under a name.
     fn stored(&mut self, value: Id, name: Text, within: Id, place: Place) {
-        let value = bare(self.tree, value);
-        if let Expr::Function(function) = self.tree.expr(value) {
-            self.functions[function.index()].place = place;
-        } else if let Some(local) = kept(self.tree, self.strings, value) {
-            self.note(local, Kind::Stored, Id(name.0), within, 0, THROUGH);
+        let tree = self.tree;
+        let value = bare(tree, value);
+        let used = Use { other: within, name, ..Use::new(Kind::Stored, NONE) };
+        match tree.expr(value) {
+            Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => {}
+            Expr::Local(local) => self.note(local, used),
+            Expr::Function(function) => {
+                self.out.functions[function.index()].place = place;
+                self.stack.push(value);
+            }
+            // `{ rate = p.rate }`: it hands over what it was given.
+            Expr::Field { base, name: from } => {
+                if let Expr::Local(local) = tree.expr(base)
+                    && from == name
+                {
+                    self.note(local, Use { slot: GIVEN, ..Use::new(Kind::Inner, NONE) });
+                }
+                self.stack.push(value);
+            }
+            _ => {
+                if let Some(local) = self.kept(value) {
+                    self.note(local, Use { flags: THROUGH, ..used });
+                }
+                self.stack.push(value);
+            }
         }
-        // `{ rate = p.rate }`: it hands over what it was given.
-        if let Some(local) = self.field_of(value)
-            && matches!(self.tree.expr(value), Expr::Field { name: from, .. } if from == name)
-        {
-            self.note(local, Kind::Inner, NONE, NONE, GIVEN, 0);
-        }
-        self.operand(value, Kind::Stored, Id(name.0), within, 0, 0);
     }
 
-    fn condition(&mut self, test: Id, statement: Id, flags: u8) {
-        self.tested(test, statement, flags, 0);
+    /// What a store under a name keeps, but for a default, a check or a change
+    /// of its form: `x` of `tonumber(x)`, `x or 5`, `if x == nil then 5 else x`.
+    fn kept(&self, value: Id) -> Option<Local> {
+        let tree = self.tree;
+        let local = |id| match tree.expr(bare(tree, id)) {
+            Expr::Local(local) => Some(local),
+            _ => None,
+        };
+        match tree.expr(value) {
+            Expr::Or(list) => local(tree.list(list)[0]),
+            Expr::Select { arms, other } => {
+                let &[test, then] = tree.list(arms) else { return None };
+                let Expr::Binary { op: op @ (Binary::Equal | Binary::NotEqual), left, right } = tree.expr(test) else {
+                    return None;
+                };
+                let value = if op == Binary::Equal { other } else { then };
+                (tree.expr(right) == Expr::Nil && local(left).is_some())
+                    .then(|| local(value))
+                    .flatten()
+                    .filter(|&kept| Some(kept) == local(left))
+            }
+            Expr::Call { callee, args, count, .. } if count != 0 => {
+                let kept = local(tree.args[args as usize])?;
+                let known = match tree.expr(callee) {
+                    Expr::Global(name) => matches!(self.source.bytes(name), b"assert" | b"tonumber" | b"tostring"),
+                    Expr::Field { base, name } => match tree.expr(base) {
+                        Expr::Global(library) => matches!(
+                            (self.source.bytes(library), self.source.bytes(name)),
+                            (b"table", b"clone" | b"freeze")
+                                | (b"string", b"lower" | b"upper")
+                                | (b"math", b"max" | b"min" | b"clamp" | b"floor" | b"abs" | b"round")
+                        ),
+                        _ => false,
+                    },
+                    _ => false,
+                };
+                known.then_some(kept)
+            }
+            _ => None,
+        }
     }
 
-    fn tested(&mut self, test: Id, statement: Id, flags: u8, depth: u32) {
+    fn condition(&mut self, test: Id, statement: Id, flags: u8, depth: u32) {
         let test = bare(self.tree, test);
         match self.tree.expr(test) {
-            Expr::And(list) | Expr::Or(list) if depth < 32 => {
-                let flags = if matches!(self.tree.expr(test), Expr::Or(_)) { flags } else { 0 };
-                self.tree.list(list).iter().for_each(|&test| self.tested(test, statement, flags, depth + 1));
+            Expr::And(list) if depth < 32 => {
+                self.tree.list(list).iter().for_each(|&test| self.condition(test, statement, 0, depth + 1));
             }
-            Expr::Local(local) => self.note(local, Kind::Tested, statement, NONE, 0, flags),
-            Expr::Unary { op: Unary::Not, value } if matches!(self.tree.expr(value), Expr::Local(_)) => {
-                self.operand(value, Kind::Tested, statement, NONE, 0, NEGATED);
+            Expr::Or(list) if depth < 32 => {
+                self.tree.list(list).iter().for_each(|&test| self.condition(test, statement, flags, depth + 1));
+            }
+            Expr::Local(local) => self.note(local, Use { flags, ..Use::new(Kind::Tested, statement) }),
+            Expr::Unary { op: Unary::Not, value } if let Expr::Local(local) = self.tree.expr(value) => {
+                self.note(local, Use { flags: NEGATED, ..Use::new(Kind::Tested, statement) });
             }
             _ => self.value(test),
         }
     }
 
     fn value(&mut self, id: Id) {
-        self.stack.push(bare(self.tree, id));
-        self.drain();
+        self.walk(Some(bare(self.tree, id)), self.stack.len());
     }
 
     /// Notes the use of a variable, or leaves an expression for [`Self::drain`].
-    fn operand(&mut self, id: Id, kind: Kind, node: Id, other: Id, slot: usize, flags: u8) {
-        let id = bare(self.tree, id);
-        match self.tree.expr(id) {
-            Expr::Local(local) => self.note(local, kind, node, other, slot, flags),
-            Expr::Nil
-            | Expr::True
-            | Expr::False
-            | Expr::VarArg
-            | Expr::Number(_)
-            | Expr::Integer(_)
-            | Expr::String(_) => {}
-            _ => self.stack.push(id),
+    fn operand(&mut self, id: Id, used: Use) {
+        if let Some(id) = self.leaf(id, used) {
+            self.stack.push(id);
         }
     }
 
-    /// Walks what [`Self::operand`] left. An expression can be as deep as the
-    /// input likes; only functions within functions recurse, which has a limit.
-    fn drain(&mut self) {
-        let base = self.base;
-        self.stack[base..].reverse();
-        while self.stack.len() > base {
-            let id = self.stack.pop().expect("more than the base");
-            // A function met on the way walks its own statements above the rest.
-            self.base = self.stack.len();
-            self.expression(id);
-            self.stack[self.base..].reverse();
-            self.base = base;
+    /// Notes the use of a variable, or gives back an expression that has
+    /// operands of its own.
+    #[inline(always)]
+    fn leaf(&mut self, mut id: Id, used: Use) -> Option<Id> {
+        loop {
+            match self.tree.expr(id) {
+                Expr::Local(local) => {
+                    self.note(local, used);
+                    return None;
+                }
+                Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => {
+                    return None;
+                }
+                Expr::One(value) => id = value,
+                _ => return Some(id),
+            }
         }
     }
 
-    fn expression(&mut self, id: Id) {
+    /// Of two operands that are left, the first is walked at once.
+    fn both(&mut self, first: Option<Id>, second: Option<Id>) -> Option<Id> {
+        if first.is_some() {
+            self.stack.extend(second);
+            return first;
+        }
+        second
+    }
+
+    /// Walks what [`Self::operand`] left above `base`.
+    fn drain(&mut self, base: usize) {
+        self.turn(base);
+        self.walk(None, base);
+    }
+
+    /// Walks an expression and what is left above `base`. An expression can be
+    /// as deep as the input likes; only functions within functions recurse,
+    /// which has a limit.
+    fn walk(&mut self, mut next: Option<Id>, base: usize) {
+        while let Some(id) = next.or_else(|| if self.stack.len() > base { self.stack.pop() } else { None }) {
+            let from = self.stack.len();
+            next = self.expression(id);
+            self.turn(from);
+        }
+    }
+
+    /// What was left first is walked first.
+    fn turn(&mut self, from: usize) {
+        if self.stack.len() > from + 1 {
+            self.stack[from..].reverse();
+        }
+    }
+
+    /// Notes what an expression does, and gives the first of its operands that
+    /// has some of its own; the others are left.
+    fn expression(&mut self, id: Id) -> Option<Id> {
         let tree = self.tree;
         match tree.expr(id) {
-            Expr::Vector(_) => self.vectors = true,
-            Expr::Global(name) => {
-                let at = self.tick();
-                self.globals.push((name, at));
-            }
-            Expr::Field { base, name } => {
-                self.inner(base, name);
-                self.operand(base, Kind::Field, id, NONE, 0, 0);
-            }
-            Expr::Index { base, key } => {
-                self.operand(base, Kind::Index, id, NONE, 0, 0);
-                self.operand(key, Kind::Key, id, NONE, 0, 0);
-            }
+            Expr::Field { base, name } => self.field(base, name, id),
             Expr::Call { callee, args, count, .. } => {
-                self.calls.push((id, self.function));
-                if self.renders(callee) {
-                    self.functions[self.function as usize].renders = true;
-                }
-                self.checked(callee, args, count);
-                self.operand(callee, Kind::Callee, id, NONE, 0, 0);
-                self.arguments(id, args, count);
-            }
-            Expr::Method { object, name, args, count, .. } => {
-                self.calls.push((id, self.function));
-                if let Some(local) = self.field_of(object)
-                    && api::of_instance(own::text(tree.text(self.strings, name)))
-                {
-                    self.note(local, Kind::Inner, NONE, NONE, INSTANCE, 0);
-                }
-                self.operand(object, Kind::Receiver, id, NONE, 0, 0);
-                self.arguments(id, args, count);
-            }
-            Expr::Function(function) => self.function(function),
-            Expr::Table { items } => {
-                for item in &tree.items[items.range()] {
-                    match item.key {
-                        Key::Name(name) => {
-                            if tree.text(self.strings, name) == b"__index" {
-                                self.indexed.push(item.value);
-                            }
-                            self.stored(item.value, name, id, Place::Entry(id, name));
+                self.out.calls.push((id, self.function));
+                match tree.expr(callee) {
+                    Expr::Global(name) => {
+                        self.called(id, name, args, count);
+                        self.global(name);
+                        self.arguments(id, args, count);
+                        None
+                    }
+                    Expr::Field { base, name } => {
+                        self.finds(name);
+                        self.arguments(id, args, count);
+                        self.field(base, name, callee)
+                    }
+                    Expr::Local(local) => {
+                        // A variable that only stands for `React.createElement`.
+                        let only = self.bindings[local.index()].only;
+                        if only != NONE
+                            && let Expr::Field { name, .. } = tree.expr(only)
+                        {
+                            self.finds(name);
                         }
-                        Key::Next => self.operand(item.value, Kind::Item, id, NONE, 0, 0),
-                        Key::Value(key) => {
-                            self.operand(key, Kind::Key, NONE, NONE, 0, 0);
-                            self.operand(item.value, Kind::Item, id, NONE, 0, 0);
-                        }
+                        self.note(local, Use::new(Kind::Callee, id));
+                        self.arguments(id, args, count);
+                        None
+                    }
+                    _ => {
+                        let callee = self.leaf(callee, Use::new(Kind::Callee, id));
+                        self.arguments(id, args, count);
+                        callee
                     }
                 }
             }
-            Expr::Unary { op, value } => {
-                let kind = match op {
-                    Unary::Not => Kind::Tested,
-                    Unary::Length => Kind::Length,
-                    Unary::Minus => Kind::Operand,
-                };
-                let node = if op == Unary::Not { NONE } else { id };
-                self.operand(value, kind, node, NONE, 0, NEGATED);
+            Expr::Method { object, name, args, count, .. } => {
+                self.out.calls.push((id, self.function));
+                match self.source.bytes(name) {
+                    b"Connect" | b"Once" | b"ConnectParallel" | b"connect" if count != 0 => self.out.connections.push(id),
+                    b"extend" => self.out.extends = true,
+                    _ => {}
+                }
+                if let Some(local) = self.field_of(object)
+                    && api::of_instance(self.pool.read(self.source, name))
+                {
+                    self.note(local, Use { slot: INSTANCE, ..Use::new(Kind::Inner, NONE) });
+                }
+                let object = self.leaf(object, Use { name, ..Use::new(Kind::Receiver, id) });
+                self.arguments(id, args, count);
+                object
             }
             Expr::Binary { op, left, right } => {
                 if matches!(op, Binary::Equal | Binary::NotEqual) {
                     self.type_test(left, right);
                     self.type_test(right, left);
                 }
-                self.operand(left, Kind::Operand, id, NONE, 0, 0);
-                self.operand(right, Kind::Operand, id, NONE, 1, 0);
+                let left = self.leaf(left, Use::new(Kind::Operand, id));
+                let right = self.leaf(right, Use { slot: 1, ..Use::new(Kind::Operand, id) });
+                self.both(left, right)
+            }
+            Expr::Index { base, key } => {
+                let base = self.leaf(base, Use::new(Kind::Index, id));
+                let key = self.leaf(key, Use::new(Kind::Key, id));
+                self.both(base, key)
+            }
+            Expr::Unary { op, value } => {
+                let used = match op {
+                    Unary::Not => Use::new(Kind::Tested, NONE),
+                    Unary::Length => Use::new(Kind::Length, id),
+                    Unary::Minus => Use::new(Kind::Operand, id),
+                };
+                self.leaf(value, Use { flags: NEGATED, ..used })
+            }
+            Expr::Global(name) => {
+                self.global(name);
+                None
+            }
+            Expr::Function(function) => {
+                self.function(function);
+                None
+            }
+            Expr::Table { items } => {
+                for item in &tree.items[items.range()] {
+                    match item.key {
+                        Key::Name(name) => self.entry(item.value, name, id),
+                        Key::Next => self.operand(item.value, Use::new(Kind::Item, id)),
+                        Key::Value(key) => {
+                            self.operand(key, Use::new(Kind::Key, NONE));
+                            self.operand(item.value, Use::new(Kind::Item, id));
+                        }
+                    }
+                }
+                None
             }
             Expr::And(list) => {
                 let list = tree.list(list);
                 for (index, &value) in list.iter().enumerate() {
                     let kind = if index + 1 == list.len() { Kind::Other } else { Kind::Tested };
-                    self.operand(value, kind, NONE, NONE, 0, 0);
+                    self.operand(value, Use::new(kind, NONE));
                 }
+                None
             }
             Expr::Or(list) => {
                 let list = tree.list(list);
                 if let Some(local) = self.field_of(list[0])
                     && matches!(tree.expr(list[1]), Expr::Number(_) | Expr::String(_) | Expr::True | Expr::False | Expr::Table { .. })
                 {
-                    self.note(local, Kind::Inner, NONE, NONE, OPTIONAL, 0);
+                    self.note(local, Use { slot: OPTIONAL, ..Use::new(Kind::Inner, NONE) });
                 }
-                self.operand(list[0], Kind::Defaulted, list[1], NONE, 0, 0);
+                self.operand(list[0], Use::new(Kind::Defaulted, list[1]));
                 for &value in &list[1..] {
-                    self.operand(value, Kind::Other, NONE, NONE, 0, 0);
+                    self.operand(value, Use::new(Kind::Other, NONE));
                 }
+                None
             }
             Expr::Select { arms, other } => {
                 for (index, &value) in tree.list(arms).iter().enumerate() {
-                    self.operand(value, if index % 2 == 0 { Kind::Tested } else { Kind::Other }, NONE, NONE, 0, 0);
+                    self.operand(value, Use::new(if index % 2 == 0 { Kind::Tested } else { Kind::Other }, NONE));
                 }
-                self.operand(other, Kind::Other, NONE, NONE, 0, 0);
+                self.operand(other, Use::new(Kind::Other, NONE));
+                None
             }
-            _ => {}
+            Expr::Vector(_) => {
+                self.out.vectors = true;
+                None
+            }
+            _ => None,
         }
+    }
+
+    /// `base.name`, which is `id`.
+    fn field(&mut self, base: Id, name: Text, id: Id) -> Option<Id> {
+        self.inner(base, name);
+        self.leaf(base, Use { name, ..Use::new(Kind::Field, id) })
+    }
+
+    /// `{ name = value }`.
+    fn entry(&mut self, value: Id, name: Text, table: Id) {
+        // Most values of a table of data.
+        if matches!(self.tree.expr(value), Expr::Number(_) | Expr::String(_) | Expr::True | Expr::False) {
+            return;
+        }
+        if self.source.bytes(name) == b"__index" {
+            self.out.indexed.push(value);
+        }
+        self.stored(value, name, table, Place::Entry(table, name));
     }
 
     fn arguments(&mut self, call: Id, args: u32, count: u16) {
         let flags = if call == self.returned { THROUGH } else { 0 };
-        for slot in 0..usize::from(count) {
-            let value = self.tree.args[args as usize + slot];
-            if let Expr::Function(function) = self.tree.expr(value) {
-                self.functions[function.index()].place = Place::Argument(call, slot.min(255) as u8);
+        for (slot, &value) in self.tree.args[args as usize..][..usize::from(count)].iter().enumerate() {
+            let slot = place(slot);
+            if let Some(value) = self.leaf(value, Use { slot, flags, ..Use::new(Kind::Argument, call) }) {
+                if let Expr::Function(function) = self.tree.expr(value) {
+                    self.out.functions[function.index()].place = Place::Argument(call, slot);
+                }
+                self.stack.push(value);
             }
-            self.operand(value, Kind::Argument, call, NONE, slot, flags);
         }
     }
 
@@ -803,72 +999,74 @@ impl<'t> Census<'t> {
     /// Notes a field of a field, if it says what has it.
     fn inner(&mut self, base: Id, name: Text) {
         if let Some(local) = self.field_of(base)
-            && api::on_screen(own::text(self.tree.text(self.strings, name)))
+            && api::on_screen(self.pool.read(self.source, name))
         {
-            self.note(local, Kind::Inner, NONE, NONE, SCREEN, 0);
+            self.note(local, Use { slot: SCREEN, ..Use::new(Kind::Inner, NONE) });
         }
     }
 
-    /// `React.createElement`, or a variable that only stands for it.
-    fn renders(&self, callee: Id) -> bool {
-        match self.tree.expr(callee) {
-            Expr::Field { name, .. } => self.tree.text(self.strings, name) == b"createElement",
-            Expr::Local(local) => {
-                let only = self.bindings[local.index()].only;
-                only != NONE && matches!(self.tree.expr(only), Expr::Field { .. }) && self.renders(only)
-            }
-            _ => false,
+    /// Notes what is said by the function of the host or the library a call
+    /// calls.
+    fn called(&mut self, call: Id, function: Text, args: u32, count: u16) {
+        match self.source.bytes(function) {
+            b"require" if count == 1 => self.imports(self.tree.args[args as usize]),
+            b"assert" if count == 2 => self.asserted(self.tree.args[args as usize], self.tree.args[args as usize + 1]),
+            b"setmetatable" if count == 2 => self.out.metatables.push(call),
+            _ => {}
         }
     }
 
-    fn is_global(&self, id: Id, name: &[u8]) -> bool {
-        matches!(self.tree.expr(id), Expr::Global(global) if self.tree.text(self.strings, global) == name)
+    /// The same of the field a call calls.
+    fn finds(&mut self, function: Text) {
+        match self.source.bytes(function) {
+            b"createElement" => self.out.functions[self.function as usize].renders = true,
+            b"extend" => self.out.extends = true,
+            _ => {}
+        }
     }
 
     fn type_test(&mut self, call: Id, name: Id) {
         if let (Expr::Call { callee, args, count: 1, .. }, Expr::String(name)) =
             (self.tree.expr(call), self.tree.expr(name))
             && let Expr::Local(local) = self.tree.expr(self.tree.args[args as usize])
-            && (self.is_global(callee, b"typeof") || self.is_global(callee, b"type"))
+            && let Expr::Global(function) = self.tree.expr(callee)
+            && matches!(self.source.bytes(function), b"typeof" | b"type")
         {
-            self.note(local, Kind::TypeTest, Id(name.0), NONE, 0, 0);
+            self.note(local, Use { name, ..Use::new(Kind::TypeTest, NONE) });
         }
     }
 
-    /// The two calls that say something of a variable deep in their argument:
-    /// `require(x.a.b)` and `assert(typeof(x) == "Instance", "Bad x")`.
-    fn checked(&mut self, callee: Id, args: u32, count: u16) {
-        if count == 1 && self.is_global(callee, b"require") {
-            let mut path = self.tree.args[args as usize];
-            while let Expr::Field { base, .. } = self.tree.expr(path) {
-                path = base;
-            }
-            if let Expr::Local(local) = self.tree.expr(path)
-                && path != self.tree.args[args as usize]
-            {
-                self.note(local, Kind::Imports, NONE, NONE, 0, 0);
+    /// `require(x.a.b)` says something of `x`.
+    fn imports(&mut self, path: Id) {
+        let mut root = path;
+        while let Expr::Field { base, .. } = self.tree.expr(root) {
+            root = base;
+        }
+        if let Expr::Local(local) = self.tree.expr(root)
+            && root != path
+        {
+            self.note(local, Use::new(Kind::Imports, NONE));
+        }
+    }
+
+    /// `assert(typeof(x) == "Instance", "Bad x")` of the one variable in it.
+    fn asserted(&mut self, test: Id, message: Id) {
+        let Expr::String(message) = self.tree.expr(message) else { return };
+        let mut found = None;
+        let mut stack = vec![test];
+        while let Some(id) = stack.pop() {
+            match self.tree.expr(id) {
+                Expr::Local(local) if *found.get_or_insert(local) != local => return,
+                Expr::Function(_) | Expr::Table { .. } => return,
+                // Of a call its arguments are looked at, not what is called.
+                Expr::Call { args, count, .. } => {
+                    stack.extend_from_slice(&self.tree.args[args as usize..args as usize + usize::from(count)]);
+                }
+                _ => self.tree.operands(id, &mut |operand| stack.push(operand)),
             }
         }
-        if count == 2
-            && self.is_global(callee, b"assert")
-            && let Expr::String(message) = self.tree.expr(self.tree.args[args as usize + 1])
-        {
-            let mut found = None;
-            let mut stack = vec![self.tree.args[args as usize]];
-            while let Some(id) = stack.pop() {
-                match self.tree.expr(id) {
-                    Expr::Local(local) if *found.get_or_insert(local) != local => return,
-                    Expr::Function(_) | Expr::Table { .. } => return,
-                    // Of a call its arguments are looked at, not what is called.
-                    Expr::Call { args, count, .. } => {
-                        stack.extend_from_slice(&self.tree.args[args as usize..args as usize + usize::from(count)]);
-                    }
-                    _ => self.tree.operands(id, &mut |operand| stack.push(operand)),
-                }
-            }
-            if let Some(local) = found {
-                self.note(local, Kind::Checked, Id(message.0), NONE, 0, 0);
-            }
+        if let Some(local) = found {
+            self.note(local, Use { name: message, ..Use::new(Kind::Checked, NONE) });
         }
     }
 }

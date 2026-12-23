@@ -6,7 +6,7 @@ mod parse;
 use std::time::{Duration, Instant};
 
 use self::parse::{Parsed, parse};
-use super::{Input, Names, assign, misread, words};
+use super::{Input, Names, Workspace, assign, misread, vocabulary as w, words};
 use crate::{
     deserializer::{chunk::Chunk, function::*},
     engine::tree::{FnId, Text},
@@ -30,38 +30,22 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
     }
     let chunk = Chunk {
         version: 14,
+        bytes: &[],
         string_table: program.strings.clone(),
         functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,
         userdata_type_names: Vec::new(),
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default());
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
 }
 
-fn prototype(types: &[u8]) -> Function {
-    Function {
-        max_stack_size: 0,
-        num_parameters: types.len() as u8,
-        num_upvalues: 0,
-        is_vararg: false,
-        flags: 0,
-        instructions: Vec::new(),
-        constants: Vec::new(),
-        functions: Vec::new(),
-        line_defined: 0,
-        function_name: 0,
-        line_gap_log2: None,
-        line_info_delta: None,
-        abs_line_info_delta: None,
-        has_debug_info: false,
-        debug_locals: Vec::new(),
-        debug_upvalue_name_indices: Vec::new(),
-        type_info: Some(FunctionTypeInfo { parameter_types: types.to_vec(), ..FunctionTypeInfo::default() }),
-    }
+fn prototype(types: &[u8]) -> Function<'static> {
+    let type_info = FunctionTypeInfo { parameter_types: types.to_vec(), ..FunctionTypeInfo::default() };
+    Function { num_parameters: types.len() as u8, type_info: Some(type_info), ..Function::default() }
 }
 
 impl Done {
@@ -101,6 +85,83 @@ fn check_all(cases: &[(&'static str, &str)]) {
 }
 
 // ---- what a value calls itself
+
+#[test]
+fn a_letter_a_time_and_a_place_say_what_they_are() {
+    check_all(&[
+        ("local a = 1 local b = string.sub(x, a, a) print(b)", "v char"),
+        ("local a = 1 local b = x:sub(a, a + 1) print(b)", "v text"),
+        ("local a, b = string.byte(x, 1, 2) print(a, b)", "byte byte2"),
+        ("local a = os.clock() + 3 print(a)", "endTime"),
+        ("local a = os.clock() local b = (os.clock() - a) / 3 print(b)", "startTime progress"),
+        ("local a = x.Position + Vector3.new(0, 1, 0) print(a)", "position"),
+        ("local a = x.Position local b = a - y.Position print(b)", "position offset"),
+        ("local a = x.Position.X + x.Size.X * 0.5 print(a)", "x"),
+        // It may be a vector.
+        ("local a = y() + x() * (z.Size.X / 2) print(a)", "v"),
+        ("local a = x.a.X + x.b.Y print(a)", "v"),
+        ("local a = Symbol.named(\"Portal\") print(a)", "Portal"),
+        ("local a = Promise.all(x) print(a)", "promise"),
+        ("local a = x.Create(\"Part\") local b = x:Create(a, TweenInfo.new(1), {}) print(b)", "instance tween"),
+        ("local a, b = x.useBinding(1) print(a, b)", "state setState"),
+        ("local a = React.useMemo(function() return x:GetGuiInset() end, {}) print(a)", "guiInset"),
+        ("local a = CollectionService:GetTagged(\"Door\") print(a)", "doors"),
+        ("local a = CollectionService:GetTagged(\"Door\")[1] print(a)", "door"),
+        ("local a = settings.get(\"BOTTLE_SPEED\") print(a)", "bottleSpeed"),
+        ("local a = x.Speed local b = a * 1.5 print(a, b)", "speed scaledSpeed"),
+        ("local a = x.Goal local b = a:Lerp(y, 0.5) print(a, b)", "goal lerpedGoal"),
+        ("local a = x.Speed local b = math.max(1, a) print(a, b)", "speed clampedSpeed"),
+        ("local a = x.Speed local b = if y then a else 5 print(a, b)", "speed speed2"),
+        ("local a = if x then y.PULL_SPEED else y.PUSH_SPEED print(a)", "speed"),
+        ("local a = y.p.Position - z() * (x.Size.Y / 2) print(a)", "v"),
+        ("local a = { \"rbxassetid://1\", \"rbxassetid://2\" } print(a[x])", "assetIds"),
+        // `vector2` is a type.
+        ("local a = x() local b = y() print(a + Vector3.new(1, 2, 3), b + Vector3.new(1, 2, 3))", "vector vector_2"),
+        ("local a = Util.Sound:Play(\"Slash\") print(a)", "sound"),
+        ("local a = Audio.PlaySound(1) print(a)", "sound"),
+        ("local a, b = x.go() if a then print(b) end", "success v"),
+        ("local a = { Value = 0, Active = false } a.Value = 1 print(a.Value)", "state"),
+        // What stands in for a track that is not there.
+        ("local a if x then a = y:LoadAnimation(z) else a = { Play = 1 } end print(a)", "track"),
+        ("local a = select(\"#\", ...) print(a)", "count"),
+        ("local a = x.Amount if type(a) == \"function\" then a = a(y) end print(a)", "amount"),
+        ("local a = {} for b, c in x() do a[y:gsub(\"a\", \"b\")] = c.Part end return a", "parts _ v"),
+    ]);
+}
+
+#[test]
+fn uses_of_a_parameter_say_which_one_it_is() {
+    check_all(&[
+        // One of the things it is put among, or passed for each of.
+        ("x.f = function(a) table.insert(y.messages, 1, a) end", "message"),
+        ("x.f = function(a, b) y.players[a] = b end", "key player"),
+        ("x.f = function(a) table.insert(y.cleanupTable, a) end", "p"),
+        ("List.filter(x.groups, function(a) return a == 1 end)", "group"),
+        // What it is compared with.
+        ("x.f = function(a) return a == y.UserId end", "userId"),
+        ("x.f = function(a) return a == Enum.KeyCode.E end", "keyCode"),
+        ("x.f = function(a) return a == Config.Mode end", "p"),
+        ("x.f = function(a) return a == LocalPlayer end", "player"),
+        // Every loop over the tools has tools, also the one before that says so.
+        (
+            "x.f = function(a) for _, b in a do y(b.price) end for _, c in a do if c:IsA(\"Tool\") then y(c) end end end",
+            "tools _ tool _ tool",
+        ),
+        ("Promise.new(function(a, b, c) if x then a() else b() end end)", "resolve reject _"),
+        // Two ends of one thing, and a parent.
+        ("x.f = function(a, b) y.Part0 = a y.Part1 = b y.Parent = b end", "part0 part1"),
+        ("x.f = function(a) y.Parent = a end", "parent"),
+    ]);
+}
+
+/// Set for a touch as well, it is no `isMouseButton1`.
+#[test]
+fn one_test_of_several_names_nothing() {
+    check(
+        "x.f = function(a) local b = false if a.kind == 1 then b = true else b = a.key == \"ButtonR2\" end if b then y() end end",
+        "p flag",
+    );
+}
 
 #[test]
 fn a_value_is_called_what_it_is_read_from() {
@@ -152,7 +213,8 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = x and y.Left or z.Left print(a)", "left"),
         ("local a = page:add_section() print(a)", "section"),
         ("local a = lib.on_surface(x) print(a)", "v"),
-        ("local a = f() if a == \"Sword\" then g() elseif a == \"Gun\" then h() end", "kind"),
+        ("local a = x[1] if a == \"Sword\" then g() elseif a == \"Gun\" then h() end", "kind"),
+        ("local a = f() if a == \"ok\" then g() elseif a == \"late\" then h() end", "result"),
         ("local a = config:Get({ \"Settings\", \"Volume\" }) print(a)", "volume"),
         ("local a = config:GetExpect(\"Settings.Volume\") print(a)", "volume"),
         ("local a = x:JSONDecode(y) print(a)", "decoded"),
@@ -579,7 +641,7 @@ fn every_line_of_the_table_is_found() {
     let table = std::str::from_utf8(super::learned::TABLE).unwrap();
     for line in table.lines() {
         let fields: Vec<_> = line.split('\t').collect();
-        let found = super::learned::found(super::learned::Usage::of(fields[0]));
+        let found = super::learned::found(fields[0]);
         assert_eq!(found, Some((fields[1], fields[2].parse().unwrap())), "{line}");
         assert!(words::legal(fields[1].as_bytes()));
     }
@@ -706,14 +768,21 @@ fn spellings() {
         ("status", None),
         ("movies", None),
         ("boxes", Some("box")),
+        ("sizes", Some("size")),
+        ("promises", Some("promise")),
+        ("houses", Some("house")),
+        ("statuses", Some("status")),
+        ("classes", Some("class")),
         ("children", Some("child")),
         ("MAIL_KEYS", Some("mailKey")),
         ("pointList", Some("point")),
         ("zoneIdToZoneObj", Some("zoneObj")),
     ] {
-        assert_eq!(words::element(many).as_deref(), one, "{many}");
+        let mut name = String::new();
+        let found = words::write_element(many, &mut name).then_some(name.as_str());
+        assert_eq!(found, one, "{many}");
     }
-    assert!(words::builtin("math") && !words::builtin("task"));
+    assert!(words::builtin(w::math) && !words::builtin(w::task));
     // Longer than any name.
     check(
         concat!(
@@ -740,7 +809,7 @@ fn misread_names_are_found() {
             .iter()
             .flatten()
             .map(|name| {
-                program.tree.texts.push((*name).into());
+                program.tree.texts.push(name);
                 Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
             })
             .collect();

@@ -19,6 +19,7 @@ pub(in crate::engine) fn parse(source: &'static str) -> Parsed {
         proto: u32::MAX, parent: FnId(0), pc: 0, method: false, native: false, unnamed: false, parameters: List::EMPTY,
         captures: List::EMPTY, returns: 0, vararg: true, body: List::EMPTY, name: 0, lines: Lines::default(), ends: false, restored: 0,
     });
+    parser.tree.begin(true);
     let body = parser.block();
     parser.space();
     assert!(parser.rest.is_empty(), "left over: {}", parser.rest);
@@ -113,9 +114,7 @@ impl Parser {
             | Expr::And(_) | Expr::Or(_) | Expr::Select { .. } => 0,
             _ => self.line(),
         };
-        self.tree.expr_lines.push(Lines::at(line));
-        self.tree.exprs.push(expr);
-        Id(self.tree.exprs.len() as u32 - 1)
+        self.tree.push(expr, Lines::at(line))
     }
 
     fn list(&mut self, ids: &[Id]) -> List {
@@ -149,8 +148,7 @@ impl Parser {
             self.eat(";");
         }
         let start = self.tree.stmts.len() as u32;
-        self.tree.stmts.extend(&own);
-        self.tree.stmt_lines.extend(&lines);
+        own.iter().zip(&lines).for_each(|(&stmt, &line)| self.tree.say(stmt, line));
         List { start, len: own.len() as u32 }
     }
 
@@ -348,7 +346,7 @@ impl Parser {
                 let name = self.name();
                 let name = self.text(name);
                 let args = self.arguments();
-                value = self.push(Expr::Method { object: value, name, args: args.start, count: args.len as u16 });
+                value = self.push(Expr::Method { object: value, name, args: args.start, count: args.len as u16, restored: false });
             } else if self.at("(") || self.at("!(") || self.at("{") && matches!(self.tree.expr(value), Expr::Method { .. }) {
                 let marks = CallMarks { restored: self.eat("!"), ..CallMarks::default() };
                 let args = self.arguments();

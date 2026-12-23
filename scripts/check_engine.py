@@ -25,7 +25,8 @@ REVISIONS = {
     "pr15": "e45968d1a0fe26928144eaa890be89c975b48fb2",
 }
 MODES = {"plain": 1, "stats": 1, "trace": 4, "both": 4}
-ROBLOX = {"events_shared_return", "vector_spelling_roblox", "folded_angles", "register_of_a_dead_local_roblox"}
+ROBLOX = {"events_shared_return", "vector_spelling_roblox", "folded_angles", "register_of_a_dead_local_roblox",
+          "more_variables_than_room"}
 
 
 def cases(public):
@@ -33,8 +34,7 @@ def cases(public):
         yield 203 if path.stem in ROBLOX else 1, Path("fixtures", path.stem + ".lua"), path
     if public:
         report = json.loads(public.read_bytes())
-        passed, coverage = select_audit_rows(report, public=True)
-        for row in passed + coverage["refusals"]:
+        for row in select_audit_rows(report, public=True):
             name = Path(row["repo"], f"O{row['opt']}", row["file"]).with_suffix(".lua")
             yield 1, name, Path(row["input"])
 

@@ -1,10 +1,9 @@
-//! The rules on a tree that is there already, for the tests and to see what
-//! they do to the programs of the old engine.
+//! The rules on a tree that is there already, for the tests.
 
 use super::*;
 
 /// Writes every function once more, from its innermost blocks out.
-pub(in crate::engine) fn again(tree: &mut Tree, no_nan: bool) {
+pub(super) fn again(tree: &mut Tree, no_nan: bool) {
     let mut work = Workspace::default();
     work.closed = vec![Closed::default(); tree.stmts.len()];
     for at in 0..tree.functions.len() {
@@ -14,9 +13,10 @@ pub(in crate::engine) fn again(tree: &mut Tree, no_nan: bool) {
             closed: &mut work.closed,
             arms: &mut work.shape.arms,
             todo: &mut work.shape.todo,
+            rest: 0..0,
             done: &mut work.shape.done,
             lists: &mut work.shape.lists,
-            once: &[],
+            source: None,
             first: 0,
             above: UNKNOWN,
             no_nan,
@@ -89,7 +89,7 @@ impl Shaper<'_> {
             _ => {}
         }
         let leaves = matches!(stmt, Stmt::Return(_) | Stmt::Break | Stmt::Continue);
-        self.drafts.push(Draft { stmt, lines, span, size: 1, leaves });
+        self.drafts.push(Draft { stmt, row: Row::later(lines), span, size: 1, leaves });
     }
 
     fn arms_of(&mut self, arms: List, other: List) {

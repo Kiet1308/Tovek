@@ -13,19 +13,14 @@
 //! or the lowest free number.
 
 use super::{
-    FUNCTION, Input, Namer, RECORDED, Word,
+    FUNCTION, Namer, RECORDED,
     methods::Receiver,
     own::{self, Is, Values},
+    pool::{COUNTED, GENERATED, Pool, Sparse, Word},
     uses::Home,
-    words,
+    vocabulary as w, words,
 };
-use crate::engine::tree::{FnId, Id, Local, NONE};
-
-pub(super) struct Spelled {
-    /// Beside the variables of the tree.
-    pub names: Vec<Word>,
-    pub methods: Vec<FnId>,
-}
+use crate::engine::tree::{FnId, Id, Local, NONE, Text};
 
 /// What is known of one name.
 #[derive(Clone, Copy, Default)]
@@ -34,9 +29,12 @@ struct Name {
     holder: u32,
     /// The first number that may be free behind it, less two.
     next: u32,
-    /// Runs of [`Speller::globals`] and [`Speller::recorded`].
-    globals: (u32, u32),
-    recorded: (u32, u32),
+    /// One above the first event in [`Workspace::events`] that is not over yet:
+    /// it is used as a global, a variable that was recorded with it is declared.
+    globals: u32,
+    recorded: u32,
+    /// The text that spells it.
+    text: Option<Text>,
     blocked: bool,
     /// Some variable of the file had it.
     used: bool,
@@ -44,164 +42,171 @@ struct Name {
 
 struct Open {
     end: u32,
-    name: Word,
+    /// The place of its name in [`Workspace::names`].
+    name: u32,
     /// Who had the name before.
     outer: u32,
-    /// The name before its number, and the number less two.
-    counted: Option<(Word, u32)>,
+    /// The place of the name before its number, and the number less two.
+    counted: Option<(u32, u32)>,
 }
 
-struct Speller<'n, 't> {
-    namer: &'n mut Namer<'t>,
-    unique: bool,
-    names: Vec<Name>,
-    globals: Vec<(Word, u32)>,
-    recorded: Vec<(Word, u32)>,
+/// Storage that goes from script to script.
+#[derive(Default)]
+pub(super) struct Workspace {
+    /// Beside the variables of the tree: the place of its name in `names`.
+    spelled: Vec<u32>,
+    /// By word.
+    names: Sparse<Name>,
+    /// When something happens to a name, and one above the next event of it.
+    events: Vec<(u32, u32)>,
     open: Vec<Open>,
-    spelled: Vec<Word>,
 }
 
-pub(super) fn spell(namer: &mut Namer<'_>, input: &Input<'_>) -> Spelled {
-    let variable = namer.pool.word("v");
-    let mut speller = Speller {
-        unique: input.unique,
-        names: Vec::new(),
-        globals: Vec::new(),
-        recorded: Vec::new(),
-        open: Vec::new(),
-        spelled: vec![variable; namer.tree.locals.len()],
-        namer,
-    };
+impl Workspace {
+    /// The texts of all names. `new` makes one that the script has not.
+    pub fn texts(&mut self, mut new: impl FnMut(Word) -> Text) -> Vec<Text> {
+        let names = &mut self.names;
+        self.spelled.iter().map(|&place| text(names, place, &mut new)).collect()
+    }
+
+    pub fn text(&mut self, word: Word, mut new: impl FnMut(Word) -> Text) -> Text {
+        let place = self.names.place(word.0, Name::default());
+        text(&mut self.names, place, &mut new)
+    }
+}
+
+fn text(names: &mut Sparse<Name>, place: u32, new: &mut impl FnMut(Word) -> Text) -> Text {
+    let word = Word(names.number(place));
+    *names.at(place).text.get_or_insert_with(|| new(word))
+}
+
+struct Speller<'n, 'w> {
+    namer: &'n mut Namer<'w>,
+    on: &'n mut Workspace,
+    unique: bool,
+}
+
+/// Spells every variable. The functions that are written as methods.
+pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<FnId> {
+    work.names.clear();
+    work.open.clear();
+    work.events.clear();
+    let nothing = work.names.place(w::v.0, Name::default());
+    work.spelled.clear();
+    work.spelled.resize(namer.tree.locals.len(), nothing);
+    let mut speller = Speller { namer, on: work, unique };
     speller.gather();
+    let census = speller.namer.census;
     let mut methods = Vec::new();
-    let own = speller.namer.pool.word("self");
-    let unread = speller.namer.pool.word("_");
-    for at in 0..speller.namer.census.order.len() {
-        let local = speller.namer.census.order[at];
+    let unread = *speller.name(w::UNREAD);
+    let unread = !unread.blocked && unread.globals == 0;
+    for &local in &census.order {
         speller.close(local);
-        let binding = speller.namer.census.bindings[local.index()];
+        let binding = speller.namer.binding(local);
         if binding.home == Home::Parameter(0) {
             let function = FnId(binding.function);
-            let receiver = speller.namer.receivers[function.index()];
-            if receiver != Receiver::None && speller.free(own, local, true) {
-                speller.take(local, own, None);
+            let receiver = speller.namer.on.receivers[function.index()];
+            if receiver != Receiver::None && speller.try_take(local, w::SELF, true) {
                 if receiver == Receiver::Method {
                     methods.push(function);
                 }
                 continue;
             }
         }
-        let named = speller.namer.named[local.index()];
+        let named = speller.namer.on.named[local.index()];
         if named.rank >= FUNCTION {
             speller.settle(local, named.name, named.rank == RECORDED);
-            continue;
-        }
-        if speller.namer.unread(local) && !speller.name(unread).blocked && speller.name(unread).globals.1 == 0 {
+        } else if unread && binding.unread() {
             match speller.unread(local) {
-                Some(name) => {
-                    let name = speller.namer.pool.word(name);
-                    speller.settle(local, name, false);
-                }
-                None => speller.spelled[local.index()] = unread,
+                Some(name) => speller.settle(local, name, false),
+                None => speller.on.spelled[local.index()] = speller.place(w::UNREAD),
             }
-            continue;
+        } else {
+            speller.guess(local);
         }
-        speller.guess(local);
     }
-    Spelled { names: speller.spelled, methods }
+    methods
 }
 
 impl Speller<'_, '_> {
-    fn name(&mut self, word: Word) -> &mut Name {
-        let at = word.0 as usize;
-        if at >= self.names.len() {
-            self.names.resize((at + 1).max(self.namer.pool.names.len()), Name::default());
-        }
-        &mut self.names[at]
+    fn place(&mut self, word: Word) -> u32 {
+        self.on.names.place(word.0, Name::default())
     }
 
-    /// Sorts the uses of globals and the recorded names by name and time.
+    fn name(&mut self, word: Word) -> &mut Name {
+        self.on.names.of(word.0, Name::default())
+    }
+
+    /// Notes the uses of globals and the recorded names, the last ones first.
     fn gather(&mut self) {
+        let census = self.namer.census;
         let mut missing = false;
-        let mut globals = Vec::with_capacity(self.namer.census.globals.len());
-        for at in 0..self.namer.census.globals.len() {
-            let (text, time) = self.namer.census.globals[at];
-            match self.namer.pool.spelled(text, self.namer.tree.text(self.namer.strings, text)) {
-                Some(word) => globals.push((word, time)),
-                None => missing = true,
-            }
+        for &(text, time) in census.globals.iter().rev() {
+            let Some(word) = self.namer.pool.spelled(self.namer.source, text) else {
+                missing = true;
+                continue;
+            };
+            let name = self.on.names.of(word.0, Name::default());
+            self.on.events.push((time, name.globals));
+            (name.globals, name.text) = (self.on.events.len() as u32, Some(text));
         }
         // `getfenv(1)["not a name"]`.
         if missing {
-            self.block("getfenv");
+            self.block(w::getfenv);
         }
         // A vector constant is printed as a call of one of the two.
-        if self.namer.census.vectors {
-            self.block("vector");
-            self.block("Vector3");
+        if census.vectors {
+            self.block(w::vector);
+            self.block(w::Vector3);
         }
-        let recorded: Vec<_> = self
-            .namer
-            .census
-            .order
-            .iter()
-            .filter_map(|local| {
-                let named = self.namer.named[local.index()];
-                (named.rank >= FUNCTION).then(|| (named.name, self.namer.census.bindings[local.index()].visible))
-            })
-            .collect();
-        self.globals = self.by_name(&globals, |name| &mut name.globals);
-        self.recorded = self.by_name(&recorded, |name| &mut name.recorded);
-    }
-
-    /// The events of each name side by side, still in the order they come in.
-    fn by_name(&mut self, events: &[(Word, u32)], run: fn(&mut Name) -> &mut (u32, u32)) -> Vec<(Word, u32)> {
-        for &(name, _) in events {
-            run(self.name(name)).1 += 1;
+        for &(local, text) in self.namer.on.recorded.iter().rev() {
+            let word = self.namer.on.named[local.index()].name;
+            let name = self.on.names.of(word.0, Name::default());
+            self.on.events.push((self.namer.binding(local).visible, name.recorded));
+            (name.recorded, name.text) = (self.on.events.len() as u32, Some(text));
         }
-        // The first place is no event: a run that starts there is not placed.
-        let mut placed = vec![(Word(0), 0); events.len() + 1];
-        let mut free = 1;
-        for &event in events {
-            let run = run(self.name(event.0));
-            if run.0 == 0 {
-                (run.0, free, run.1) = (free, free + run.1, 0);
-            }
-            placed[(run.0 + run.1) as usize] = event;
-            run.1 += 1;
-        }
-        placed
     }
 
     /// Keeps a global free in the whole file: it is printed without a node.
-    fn block(&mut self, name: &'static str) {
-        let word = self.namer.pool.word(name);
-        self.name(word).blocked = true;
+    fn block(&mut self, name: Word) {
+        self.name(name).blocked = true;
     }
 
     /// Ends the scopes of the variables that cannot be seen where `local` is.
     fn close(&mut self, local: Local) {
-        let visible = self.namer.census.bindings[local.index()].visible;
-        while let Some(open) = self.open.pop_if(|open| open.end < visible) {
-            self.name(open.name).holder = open.outer;
+        let visible = self.namer.binding(local).visible;
+        while let Some(open) = self.on.open.pop_if(|open| open.end < visible) {
+            self.on.names.at(open.name).holder = open.outer;
             if let Some((base, number)) = open.counted
                 && !self.unique
             {
-                let next = &mut self.name(base).next;
+                let next = &mut self.on.names.at(base).next;
                 *next = number.min(*next);
             }
         }
     }
 
-    fn free(&mut self, word: Word, local: Local, recorded: bool) -> bool {
-        let binding = self.namer.census.bindings[local.index()];
-        let name = *self.name(word);
-        let within = |times: &[(Word, u32)], run: (u32, u32)| {
-            let times = &times[run.0 as usize..(run.0 + run.1) as usize];
-            times.get(times.partition_point(|&(_, at)| at < binding.visible)).is_some_and(|&(_, at)| at <= binding.end)
+    /// Whether a variable can have the name at a place.
+    fn free(&mut self, place: u32, local: Local, recorded: bool) -> bool {
+        let binding = self.namer.binding(local);
+        let name = self.on.names.at(place);
+        // Variables come in the order they are declared: what is over for one is
+        // over for all behind it.
+        let within = |next: &mut u32| {
+            while let Some(at) = next.checked_sub(1) {
+                let (time, later) = self.on.events[at as usize];
+                if time >= binding.visible {
+                    return time <= binding.end;
+                }
+                *next = later;
+            }
+            false
         };
+        let used = within(&mut name.globals);
+        let below = within(&mut name.recorded);
+        let name = *name;
         let loops = matches!(binding.home, Home::Counter(_) | Home::Each(..));
-        if name.blocked || self.unique && name.used && !loops || within(&self.globals, name.globals) {
+        if name.blocked || used || self.unique && name.used && !loops {
             return false;
         }
         if name.holder != 0 {
@@ -210,159 +215,189 @@ impl Speller<'_, '_> {
                 .get(uses.partition_point(|used| used.at < binding.visible))
                 .is_none_or(|used| used.at > binding.end);
             // The object a method makes is `self` where nothing reads its own.
-            let holder = self.namer.census.bindings[name.holder as usize - 1];
+            let holder = self.namer.binding(Local(name.holder - 1));
             let idle = uses.is_empty()
                 && holder.home == Home::Parameter(0)
-                && self.namer.receivers[holder.function as usize] == Receiver::Method;
+                && self.namer.on.receivers[holder.function as usize] == Receiver::Method;
             if !(recorded || idle) || !hidden {
                 return false;
             }
         }
-        recorded || !within(&self.recorded, name.recorded) || self.namer.named[local.index()].rank >= FUNCTION
+        recorded || !below || self.namer.on.named[local.index()].rank >= FUNCTION
     }
 
-    fn take(&mut self, local: Local, word: Word, counted: Option<(Word, u32)>) {
-        let end = self.namer.census.bindings[local.index()].end;
-        let name = self.name(word);
+    fn take(&mut self, local: Local, place: u32, counted: Option<(u32, u32)>) {
+        let end = self.namer.binding(local).end;
+        let name = self.on.names.at(place);
         name.used = true;
         let outer = std::mem::replace(&mut name.holder, local.0 + 1);
-        self.open.push(Open { end, name: word, outer, counted });
-        self.spelled[local.index()] = word;
+        self.on.open.push(Open { end, name: place, outer, counted });
+        self.on.spelled[local.index()] = place;
+    }
+
+    /// Takes a name, or nothing if it is not free.
+    fn try_take(&mut self, local: Local, word: Word, recorded: bool) -> bool {
+        let place = self.place(word);
+        let free = self.free(place, local, recorded);
+        if free {
+            self.take(local, place, None);
+        }
+        free
     }
 
     /// Takes the name, or the first free one with a number.
     fn settle(&mut self, local: Local, base: Word, recorded: bool) {
-        if self.free(base, local, recorded) {
-            return self.take(local, base, None);
+        if !self.try_take(local, base, recorded) {
+            self.count(local, base);
         }
-        let mut counted = self.namer.pool.str(base).to_owned();
-        if counted.ends_with(|c: char| c.is_ascii_digit()) {
-            counted.push('_');
-        }
-        let length = counted.len();
-        let mut number = self.name(base).next;
+    }
+
+    fn count(&mut self, local: Local, base: Word) {
+        let base_place = self.place(base);
+        let mut number = self.on.names.at(base_place).next;
         loop {
-            counted.truncate(length);
-            counted.push_str(itoa::Buffer::new().format(number + 2));
+            let word = counted(self.namer.pool, base, number + 2);
+            let place = self.place(word);
             // `Color`, `Color2`, and not `Color3`.
-            let builtin = words::builtin(&counted);
-            let word = self.namer.pool.word_of(&counted);
-            if !builtin && self.free(word, local, false) {
-                self.name(base).next = number + 1;
-                return self.take(local, word, Some((base, number)));
+            if !words::builtin(word) && self.free(place, local, false) {
+                self.on.names.at(base_place).next = number + 1;
+                return self.take(local, place, Some((base_place, number)));
             }
             number += 1;
         }
     }
 
     /// The name of a variable nothing reads, or none for `_`.
-    fn unread(&mut self, local: Local) -> Option<String> {
-        let binding = self.namer.census.bindings[local.index()];
-        let named = self.namer.named[local.index()];
+    fn unread(&mut self, local: Local) -> Option<Word> {
+        let binding = self.namer.binding(local);
+        let named = self.namer.on.named[local.index()];
         let Home::Local { top } = binding.home else { return None };
         if binding.only == NONE || named.rank < 50 || !named.noun {
             return None;
         }
-        let head = match self.namer.is(binding.only) {
+        let name = self.beside_builtins(local, named.name);
+        if vague(self.namer.pool, name) || own::only_a_type(self.namer, binding.only) {
+            return None;
+        }
+        if top && self.heads(binding.only) {
+            return Some(name);
+        }
+        let text = "_".to_owned() + words::public(self.namer.pool.str(name));
+        Some(self.namer.pool.word(&text)).filter(|name| !matches!(*name, w::_G | w::_VERSION | w::_ENV))
+    }
+
+    /// Whether the head of a script takes such a value from elsewhere.
+    fn heads(&mut self, value: Id) -> bool {
+        match self.namer.is(value) {
             Is::Call { callee, count: 1 } => {
-                own::loads(self.namer, binding.only)
-                    || self.namer.called(callee).is_some_and(|(name, _)| name.eq_ignore_ascii_case("require"))
+                own::loads(self.namer, value)
+                    || self.namer.called(callee).is_some_and(|(name, _)| self.namer.pool.requires(name))
             }
-            Is::Method { name: "GetService" | "WaitForChild" | "FindFirstChild" | "FindFirstAncestor", .. } => {
-                self.namer.arguments(binding.only).first().is_some_and(|&name| self.namer.string(name).is_some())
+            Is::Method { name: w::GetService | w::WaitForChild | w::FindFirstChild | w::FindFirstAncestor, .. } => {
+                self.namer.arguments(value).first().is_some_and(|&name| self.namer.literal(name).is_some())
             }
             Is::Field { .. } => true,
             _ => false,
-        };
-        let name = self.beside_builtins(local, named.name);
-        let name = self.namer.pool.str(name).to_owned();
-        if vague(&name) || own::only_a_type(self.namer, binding.only) {
-            return None;
         }
-        if top && head {
-            return Some(name);
-        }
-        let name = "_".to_owned() + words::public(&name);
-        (!matches!(name.as_str(), "_G" | "_VERSION" | "_ENV")).then_some(name)
     }
 
     fn guess(&mut self, local: Local) {
-        let binding = self.namer.census.bindings[local.index()];
-        let named = self.namer.named[local.index()];
+        let binding = self.namer.binding(local);
+        let named = self.namer.on.named[local.index()];
         let mut base = if named.rank == 0 {
-            self.namer.pool.word(if binding.home.is_parameter() { "p" } else { "v" })
+            if binding.home.is_parameter() { w::p } else { w::v }
         } else {
             self.beside_builtins(local, named.name)
         };
-        if self.free(base, local, false) {
-            return self.take(local, base, None);
+        if self.try_take(local, base, false) {
+            return;
         }
-        let name = self.namer.pool.str(base).to_owned();
-        if name == "i" && matches!(binding.home, Home::Counter(_) | Home::Each(..)) {
-            for free in ["j", "k"] {
-                let word = self.namer.pool.word(free);
-                if self.free(word, local, false) {
-                    return self.take(local, word, None);
+        if base == w::i && matches!(binding.home, Home::Counter(_) | Home::Each(..)) {
+            for free in [w::j, w::k] {
+                if self.try_take(local, free, false) {
+                    return;
                 }
             }
         }
+        let name = base;
         // `Humanoid` in the head of a script, where that is taken.
         if self.namer.kept_spelling(local).is_some()
-            && let Some(other) = words::camel(&name)
+            && let Some(other) = self.namer.pool.camel(name)
         {
-            base = self.namer.pool.word(other);
-            if self.free(base, local, false) {
-                return self.take(local, base, None);
+            base = other;
+            if self.try_take(local, base, false) {
+                return;
             }
         }
-        if binding.only != NONE {
-            for other in [self.private(binding.only, &name), self.qualified(binding.only, &name)].into_iter().flatten()
-            {
-                let word = self.namer.pool.word(other);
-                if self.free(word, local, false) {
-                    return self.take(local, word, None);
+        if binding.only != NONE && named.rank != 0 {
+            let private = self.private(binding.only, name);
+            let qualified = self.qualified(binding.only, name);
+            for other in [private, qualified].into_iter().flatten() {
+                if self.try_take(local, other, false) {
+                    return;
                 }
             }
         }
-        self.settle(local, base, false);
+        self.count(local, base);
     }
 
     /// A guess that is spelled like a builtin takes another word, but for
     /// `local type = type`, which is called what it holds.
     fn beside_builtins(&mut self, local: Local, name: Word) -> Word {
-        let text = self.namer.pool.str(name);
-        if !words::builtin(text) {
+        if !words::builtin(name) {
             return name;
         }
-        let only = self.namer.census.bindings[local.index()].only;
-        if only != NONE && matches!(self.namer.is(only), Is::Global(global) if global == text) {
+        let only = self.namer.binding(local).only;
+        if only != NONE && self.namer.is(only) == Is::Global(name) {
             return name;
         }
-        words::beside_builtin(text).map_or(name, |other| self.namer.pool.word(other))
+        let other = words::beside_builtin(self.namer.pool.str(name));
+        let other = self.namer.pool.word(&other);
+        if words::builtin(other) { name } else { other }
     }
 
     /// `_light` of `self._light`, where a visible variable is called `light`.
-    fn private(&self, value: Id, name: &str) -> Option<String> {
+    fn private(&mut self, value: Id, name: Word) -> Option<Word> {
         let field = match self.namer.is(value) {
             Is::Or(first, _) => first,
             _ => value,
         };
         let Is::Field { key, .. } = self.namer.is(field) else { return None };
-        let key = key;
-        (words::public(key) != key && words::camel(key).as_deref() == Some(name)).then(|| "_".to_owned() + name)
+        let pool = &mut *self.namer.pool;
+        let private = words::public(pool.str(key)).len() != pool.str(key).len() && pool.camel(key) == Some(name);
+        private.then(|| {
+            let name = "_".to_owned() + pool.str(name);
+            pool.word(&name)
+        })
     }
 
-    fn qualified(&self, value: Id, name: &str) -> Option<String> {
-        if vague(name) {
+    fn qualified(&mut self, value: Id, name: Word) -> Option<Word> {
+        if vague(self.namer.pool, name) {
             return None;
         }
-        own::qualified(&own::source(self.namer, value)?, name)
+        let source = own::source(self.namer, value)?;
+        own::qualified(self.namer.pool, source, name)
     }
 }
 
+/// `part2` for `part`, `vector2_2` for `vector2`, and `vector_2` for the
+/// second `vector`: `vector2` would be a type.
+fn counted(pool: &mut Pool, base: Word, number: u32) -> Word {
+    let digits = pool.is(base, COUNTED) || matches!(base, w::vector | w::udim);
+    let word = pool.draft(|pool, name| {
+        name.push_str(pool.str(base));
+        if digits {
+            name.push('_');
+        }
+        name.push_str(itoa::Buffer::new().format(number));
+        true
+    });
+    word.expect("written at once")
+}
+
 /// Names a number is as good for as anything.
-fn vague(name: &str) -> bool {
+fn vague(pool: &Pool, name: Word) -> bool {
     super::weak(name)
-        || words::generated(name)
-        || matches!(name, "_" | "i" | "j" | "k" | "n" | "x" | "y" | "fn" | "key" | "values" | "item")
+        || pool.is(name, GENERATED)
+        || matches!(name, w::UNREAD | w::i | w::j | w::k | w::n | w::x | w::y | w::r#fn | w::key | w::values | w::item)
 }

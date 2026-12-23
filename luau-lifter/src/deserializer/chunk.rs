@@ -3,10 +3,11 @@ use super::{Read, Reader, function::Function};
 #[derive(Debug)]
 pub struct Chunk<'a> {
     pub version: u8,
-    // String bytes stay in the caller's bytecode until lifting finishes. AST
-    // literals and public reports still take ownership of the bytes they need.
+    /// All from the strings on.
+    pub bytes: &'a [u8],
+    /// The bytes themselves stay in there.
     pub string_table: Vec<&'a [u8]>,
-    pub functions: Vec<Function>,
+    pub functions: Vec<Function<'a>>,
     pub main: usize,
     /// Types version 3: names of the host userdata types referenced by tagged
     /// type tags (`LBC_TYPE_TAGGED_USERDATA_BASE + index`), keyed by that
@@ -18,8 +19,9 @@ impl<'a> Chunk<'a> {
     pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
         let types_version = reader.byte()?;
         if types_version > 3 {
-            return Err("no version of type information that is known");
+            return Err(&"no version of type information that is known");
         }
+        let bytes = reader.rest();
         let string_table = reader.list(Reader::string)?;
         let mut userdata_type_names = Vec::new();
         while types_version == 3 {
@@ -41,6 +43,6 @@ impl<'a> Chunk<'a> {
             Function::parse(&mut Reader::new(reader.take(size)?), encode_key, version)
         })?;
         let main = reader.number()?;
-        Ok(Self { version, string_table, functions, main, userdata_type_names })
+        Ok(Self { version, bytes, string_table, functions, main, userdata_type_names })
     }
 }

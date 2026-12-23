@@ -6,12 +6,14 @@ mod admission;
 mod jobs;
 pub(crate) use jobs::requests;
 
-use parking_lot::Mutex;
 use rayon::prelude::*;
 use std::{
     cell::Cell,
     cmp::Reverse,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 /// Concurrency limits are independent of the limits on any one request.
@@ -57,6 +59,9 @@ static ALONE: AtomicBool = AtomicBool::new(false);
 pub(crate) fn alone() {
     ALONE.store(true, Ordering::Relaxed);
 }
+
+/// So many words are worth a second thread for the functions of a script.
+const PARALLEL_WORDS: usize = 1024;
 
 struct FileScope(usize);
 
@@ -117,14 +122,14 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
 
 /// How many threads the functions of a script are worth.
 pub(super) fn workers(functions: usize, words: usize) -> usize {
-    if words < crate::PARALLEL_INSTRUCTIONS || functions < 2 || ALONE.load(Ordering::Relaxed) {
+    if words < PARALLEL_WORDS || functions < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
     let pressure = FILE_PRESSURE.get();
     let capacity = rayon::current_num_threads();
     // With files waiting, prefer file-level parallelism. Permit a
     // large straggler to lend its functions to idle workers.
-    if pressure >= capacity && words < 8 * crate::PARALLEL_INSTRUCTIONS {
+    if pressure >= capacity && words < 8 * PARALLEL_WORDS {
         1
     } else {
         capacity.min(functions)
@@ -155,8 +160,7 @@ pub(super) fn functions<T: Send, R: Send>(
         .map(|input| Mutex::new(Some(input)))
         .collect();
     scatter(&order, workers, &mut results, |index, _| {
-        let task = inputs[index]
-            .lock()
+        let task = locked(&inputs[index])
             .take()
             .expect("one owner per occurrence");
         run((index, task))
@@ -189,6 +193,11 @@ fn scatter<R: Send>(
     for (index, result) in lanes.into_iter().flatten() {
         results[index] = Some(result);
     }
+}
+
+/// What a lock guards here is whole at any time, also if somebody panicked.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn finish<R>(results: Vec<Option<R>>) -> Vec<R> {

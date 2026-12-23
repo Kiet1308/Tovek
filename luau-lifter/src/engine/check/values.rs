@@ -32,7 +32,7 @@ pub(super) fn twice(targets: &[VarId]) -> bool {
 
 impl Checker<'_, '_> {
     /// Something happens that can be noticed, after all that happened so far.
-    pub(super) fn happens(&mut self, time: u32, op: OpId) -> Result<(), Fault> {
+    pub(super) fn happens(&mut self, time: u32, op: OpId) -> Proof {
         if time <= self.clock.done || time < self.clock.read {
             return self.fault(op, "operations in another order");
         }
@@ -42,7 +42,7 @@ impl Checker<'_, '_> {
 
     /// Something is read that others may change: nothing behind it has
     /// happened yet, and what stands before it does not come later.
-    pub(super) fn notices(&mut self, time: u32, op: OpId) -> Result<(), Fault> {
+    pub(super) fn notices(&mut self, time: u32, op: OpId) -> Proof {
         if time < self.clock.done {
             return self.fault(op, "something read after it may have changed");
         }
@@ -52,7 +52,7 @@ impl Checker<'_, '_> {
 
     /// The operation runs here: not twice, not in another loop, and if it can
     /// be noticed only where control gets whenever it gets to the operation.
-    pub(super) fn runs(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn runs(&mut self, id: OpId) -> Proof {
         let op = self.ir.op(id);
         let again = std::mem::replace(&mut self.work.seen[id.index()], true);
         if op.effect == Effect::Pure {
@@ -78,7 +78,7 @@ impl Checker<'_, '_> {
     }
 
     /// Runs an operation with its operands.
-    pub(super) fn run(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn run(&mut self, id: OpId) -> Proof {
         self.depth += 1;
         if self.depth > DEEPEST {
             return self.fault(id, "an expression nested deeper than Luau reads");
@@ -97,7 +97,7 @@ impl Checker<'_, '_> {
         done
     }
 
-    fn operands(&mut self, id: OpId) -> Result<(), Fault> {
+    fn operands(&mut self, id: OpId) -> Proof {
         let op = self.ir.op(id);
         if op.closure.known() {
             return self.captured(id);
@@ -108,9 +108,9 @@ impl Checker<'_, '_> {
             // but the bytecode has it already.
             LOP_AND | LOP_OR => {
                 late |= self.operand(id, 0)?;
-                let acted = self.acted;
+                let noticed = self.acted - self.quiet;
                 late |= self.operand(id, 1)?;
-                if self.acted != acted {
+                if self.acted - self.quiet != noticed {
                     return self.fault(id, "an operand that may not run");
                 }
             }
@@ -147,7 +147,7 @@ impl Checker<'_, '_> {
     }
 
     /// All results of the last operand, for an operation that takes them.
-    pub(super) fn open(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn open(&mut self, id: OpId) -> Proof {
         let producer = self.ir.packs[self.ir.op(id).consumes.index()].producer;
         if self.plan.acts[producer.index()] != Act::Place {
             return self.fault(producer, "open results that are not the last operand");
@@ -157,7 +157,7 @@ impl Checker<'_, '_> {
 
     /// `for ... in f()`: the results of one call that are the rest of the
     /// operands stand there as one.
-    fn spread(&mut self, id: OpId, at: usize) -> Result<Option<usize>, Fault> {
+    fn spread(&mut self, id: OpId, at: usize) -> Proof<Option<usize>> {
         let operands = self.plan.operands(self.ir.op(id));
         let Some(maker) = self.ir.maker(operands[at]) else { return Ok(None) };
         let writes = self.ir.op(maker).writes;
@@ -173,7 +173,7 @@ impl Checker<'_, '_> {
 
     /// One operand where it stands. True: it is a variable that is read only
     /// when the operation runs, and that others change.
-    pub(super) fn operand(&mut self, id: OpId, index: usize) -> Result<bool, Fault> {
+    pub(super) fn operand(&mut self, id: OpId, index: usize) -> Proof<bool> {
         let wanted = self.plan.operands(self.ir.op(id))[index];
         let var = self.plan.variable[wanted.index()];
         if !var.known() {
@@ -191,7 +191,7 @@ impl Checker<'_, '_> {
 
     /// The variables among the operands that others change, once the rest is
     /// there.
-    pub(super) fn late(&mut self, id: OpId, from: usize) -> Result<(), Fault> {
+    pub(super) fn late(&mut self, id: OpId, from: usize) -> Proof {
         for index in from..self.ir.op(id).reads.len() {
             let var = self.plan.variable[self.plan.operands(self.ir.op(id))[index].index()];
             if var.known() && !self.ir.copies_operand(id, index) {
@@ -203,7 +203,7 @@ impl Checker<'_, '_> {
 
     /// A variable is read here that the bytecode read where the value left the
     /// register: at a MOVE, or at the operation itself.
-    pub(super) fn notice(&mut self, var: VarId, raw: ValueId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn notice(&mut self, var: VarId, raw: ValueId, reader: OpId) -> Proof {
         let known = self.work.vars[var.index()];
         if known.shared == NONE {
             return Ok(());
@@ -220,7 +220,7 @@ impl Checker<'_, '_> {
     }
 
     /// A value that stands where it is read.
-    pub(super) fn place(&mut self, value: ValueId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn place(&mut self, value: ValueId, reader: OpId) -> Proof {
         match self.ir.value(value).definition {
             Definition::Result(op) => match self.plan.acts[op.index()] {
                 // Of several results only the first can stand alone.
@@ -236,11 +236,15 @@ impl Checker<'_, '_> {
     // ---- statements
 
     /// What an operation says by itself.
-    pub(super) fn statement(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn statement(&mut self, id: OpId) -> Proof {
         self.at = id;
         self.depth = 0;
         let op = self.ir.op(id);
-        match self.plan.acts[id.index()] {
+        let act = self.plan.acts[id.index()];
+        if !matches!(act, Act::Literal(_) | Act::Entry(_)) {
+            self.may_stand(id)?;
+        }
+        match act {
             Act::Nothing | Act::Place | Act::Forward => return Ok(()),
             Act::Literal(literal) | Act::Entry(literal) => {
                 let Some(&Literal { table, last, .. }) = self.plan.literals.get(literal.index()) else {
@@ -250,6 +254,7 @@ impl Checker<'_, '_> {
                 if last != id || !self.plan.variable[made.index()].known() {
                     return Ok(());
                 }
+                self.may_stand(id)?;
                 self.literal(literal, table, id)?;
                 self.name(made, id)?;
                 self.store(made, id)?;
@@ -288,6 +293,13 @@ impl Checker<'_, '_> {
                 }
                 self.run(id)?;
                 self.unnamed(id)?;
+                if op.code == LOP_SETLIST && op.consumes.known() {
+                    // The items and the number of each, in a block of their own.
+                    let names = self.work.scope.len() as u32;
+                    self.count(VarId::NONE, id)?;
+                    self.count(VarId::NONE, id)?;
+                    self.forget(names);
+                }
             }
             Act::Compound { read } => self.compound(id, read)?,
             Act::Multiple(at) => self.multiple(id, at)?,
@@ -304,18 +316,17 @@ impl Checker<'_, '_> {
         let ir = self.ir;
         let table = ir.operands(id)[0];
         let maker = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE);
-        !ir.op(id).consumes.known()
-            && maker.is_some_and(|maker| {
-                (maker.0 + 1..id.0).map(OpId).all(|op| {
-                    let reads = ir.operands(op);
-                    let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
-                    !reads[usize::from(fills).min(reads.len())..].contains(&table)
-                })
+        maker.is_some_and(|maker| {
+            (maker.0 + 1..id.0).map(OpId).all(|op| {
+                let reads = ir.operands(op);
+                let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
+                !reads[usize::from(fills).min(reads.len())..].contains(&table)
             })
+        })
     }
 
     /// `local` in front of a statement for the variables that begin with it.
-    fn names(&mut self, id: OpId) -> Result<(), Fault> {
+    fn names(&mut self, id: OpId) -> Proof {
         let writes = self.ir.op(id).writes.range();
         let named = |value: &usize| self.plan.variable[*value].known();
         let Some(last) = writes.clone().rev().find(named) else {
@@ -332,13 +343,13 @@ impl Checker<'_, '_> {
     }
 
     /// Declares the variable of a value if it begins with the statement at `at`.
-    pub(super) fn name(&mut self, value: ValueId, at: OpId) -> Result<(), Fault> {
+    pub(super) fn name(&mut self, value: ValueId, at: OpId) -> Proof {
         let var = self.plan.variable[value.index()];
         if self.plan.vars[var.index()].home == Home::At(at) { self.declare(var, at) } else { Ok(()) }
     }
 
     /// A result nothing takes: `local _ = a.b`, but `f()`.
-    fn unnamed(&mut self, id: OpId) -> Result<(), Fault> {
+    fn unnamed(&mut self, id: OpId) -> Proof {
         let op = self.ir.op(id);
         if op.writes.is_empty() || matches!(op.code, LOP_CALL | LOP_NAMECALL) {
             return Ok(());

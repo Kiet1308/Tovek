@@ -5,8 +5,9 @@ pub mod chunk;
 pub mod constant;
 pub mod function;
 
-/// What was read, or why there is none.
-type Read<T> = Result<T, &'static str>;
+/// What was read, or why there is none: by one pointer, so that an answer fits
+/// the registers.
+type Read<T> = Result<T, &'static &'static str>;
 
 /// The bytes not read yet.
 #[derive(Clone)]
@@ -25,20 +26,20 @@ impl<'a> Reader<'a> {
 
     #[inline]
     pub fn byte(&mut self) -> Read<u8> {
-        let (&first, rest) = self.0.split_first().ok_or(CUT)?;
+        let (&first, rest) = self.0.split_first().ok_or(&CUT)?;
         self.0 = rest;
         Ok(first)
     }
 
     pub fn take(&mut self, count: usize) -> Read<&'a [u8]> {
-        let (taken, rest) = self.0.split_at_checked(count).ok_or(CUT)?;
+        let (taken, rest) = self.0.split_at_checked(count).ok_or(&CUT)?;
         self.0 = rest;
         Ok(taken)
     }
 
     #[inline]
     pub fn array<const N: usize>(&mut self) -> Read<[u8; N]> {
-        let (&taken, rest) = self.0.split_first_chunk().ok_or(CUT)?;
+        let (&taken, rest) = self.0.split_first_chunk().ok_or(&CUT)?;
         self.0 = rest;
         Ok(taken)
     }
@@ -62,19 +63,19 @@ impl<'a> Reader<'a> {
                 return Ok(number);
             }
         }
-        Err("a number does not fit its width")
+        Err(&"a number does not fit its width")
     }
 
     #[inline]
     pub fn number(&mut self) -> Read<usize> {
-        usize::try_from(self.wide()?).map_err(|_| "a number does not fit its width")
+        usize::try_from(self.wide()?).map_err(|_| &"a number does not fit its width")
     }
 
     /// How many things follow, each of at least a byte: a count the bytes cannot
     /// hold is no size to allocate.
     pub fn count(&mut self) -> Read<usize> {
         let count = self.number()?;
-        if count <= self.0.len() { Ok(count) } else { Err("a list is longer than the bytecode") }
+        if count <= self.0.len() { Ok(count) } else { Err(&"a list is longer than the bytecode") }
     }
 
     pub fn list<T>(&mut self, mut item: impl FnMut(&mut Self) -> Read<T>) -> Read<Vec<T>> {
@@ -93,7 +94,7 @@ impl<'a> Reader<'a> {
 }
 
 pub fn deserialize(bytecode: &[u8], encode_key: u8) -> Result<bytecode::Bytecode<'_>, String> {
-    bytecode::Bytecode::parse(bytecode, encode_key).map_err(str::to_owned)
+    bytecode::Bytecode::parse(bytecode, encode_key).map_err(|reason| reason.to_string())
 }
 
 #[cfg(test)]

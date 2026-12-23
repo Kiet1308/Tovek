@@ -8,6 +8,10 @@
 
 use super::{*, NONE};
 
+/// Luau reads no more than a thousand operands in one condition. More of them
+/// were several conditions with one place to go to.
+const OPERANDS: u32 = 960;
+
 /// A way out of a part.
 #[derive(Clone, Copy)]
 pub(super) struct Goal {
@@ -90,6 +94,8 @@ pub(super) struct Whole {
     pub tree: NodeId,
     pub output: ValueId,
     pub last: u32,
+    /// The block of the join, where the rest goes on.
+    pub join: u32,
     /// The part behind it is [`Part::given`].
     pub given: bool,
 }
@@ -207,7 +213,7 @@ impl Flow<'_, '_> {
 
     /// Whether a value is only there to be tested once and go along.
     fn handed(&self, id: ValueId, uses: u32) -> bool {
-        self.ir.value(id).joined == 1 && self.operands.uses[id.index()] == uses && !self.operands.forced[id.index()]
+        self.ir.value(id).joined == 1 && self.operands.of[id.index()].uses == uses && !self.operands.of[id.index()].forced
     }
 
     /// The joins an edge leads to, each with the value it takes over it.
@@ -319,7 +325,7 @@ impl Flow<'_, '_> {
             Act::Nothing | Act::Entry(_) => true,
             Act::Store | Act::Statement => false,
             _ => ir.ops[at as usize].writes.range().all(|value| {
-                self.operands.uses[value] == 1 && self.operands.reader[value] <= test
+                self.operands.of[value].uses == 1 && self.operands.of[value].reader <= test
             }),
         })
     }
@@ -385,17 +391,17 @@ impl Flow<'_, '_> {
                 if id == goes.index() {
                     continue;
                 }
-                if self.operands.forced[id] {
+                if self.operands.of[id].forced {
                     return;
                 }
                 if ir.values[id].joined == 1 && (op.code == LOP_LOADB || matches!(self.plan.acts[at], Act::Literal(_))) && !part.owes.known() {
                     part.owes = ValueId(id as u32);
                     continue;
                 }
-                if self.operands.uses[id] != 1 || ir.values[id].joined != 0 {
+                if self.operands.of[id].uses != 1 || ir.values[id].joined != 0 {
                     return;
                 }
-                part.reach = part.reach.max(ir.op(self.operands.reader[id]).block.0);
+                part.reach = part.reach.max(ir.op(self.operands.of[id].reader).block.0);
             }
         }
         part.plain = true;
@@ -406,16 +412,25 @@ impl Flow<'_, '_> {
         let mut best = part;
         loop {
             let next = part.last + 1;
-            if self.work.barrier[next as usize] || !self.entered_only(next, block, part.last) {
-                break;
-            }
             if let Exit::Value { tests, edge, .. } = part.exit {
-                if tests && self.target(edge) == next {
-                    return self.go_on(block, part, given);
+                // Behind a constant that decides, Luau leaves operands nothing runs.
+                let join = self.target(edge);
+                if tests
+                    && self.ir.blocks[next as usize..join as usize].iter().all(|block| !block.live)
+                    && !self.work.barrier[join as usize]
+                    && self.entered_only(join, block, part.last)
+                {
+                    return self.go_on(block, part, join, given);
                 }
                 break;
             }
+            if self.work.barrier[next as usize] || !self.entered_only(next, block, part.last) {
+                break;
+            }
             let below = self.work.parts[next as usize];
+            if below.last - block > OPERANDS && self.is_long(&below) {
+                break;
+            }
             let mut folded = self.fold(&part, &below, next);
             if folded.is_none() && below.hope != NONE {
                 let hope = self.work.others[below.hope as usize];
@@ -442,11 +457,27 @@ impl Flow<'_, '_> {
         part
     }
 
+    /// Whether a condition has all the operands one can have.
+    fn is_long(&self, part: &Part) -> bool {
+        let Exit::Test { tree, .. } = part.exit else { return false };
+        let (mut open, mut count) = (vec![tree], 0);
+        while let Some(node) = open.pop()
+            && count < OPERANDS
+        {
+            match self.plan.nodes[node.index()] {
+                Node::Test(_) | Node::Value { .. } => count += 1,
+                Node::Not(a) => open.push(a),
+                Node::And(a, b) | Node::Or(a, b) => open.extend([a, b]),
+                Node::Select(a, b, c) => open.extend([a, b, c]),
+            }
+        }
+        count == OPERANDS
+    }
+
     /// Every way into the join comes from this choice: its value stands in the
     /// block that goes on from there.
-    fn go_on(&mut self, block: u32, part: Part, given: bool) -> Part {
+    fn go_on(&mut self, block: u32, part: Part, next: u32, given: bool) -> Part {
         let Exit::Value { tree, join: output, .. } = part.exit else { unreachable!("a choice") };
-        let next = part.last + 1;
         let mut below = self.work.parts[next as usize];
         let (mut loaded, mut by) = (part.loaded, part.by);
         let mut owes = part.owes;
@@ -472,19 +503,19 @@ impl Flow<'_, '_> {
                 (loaded, by) = (part.loaded, part.by);
             }
         }
-        self.work.wholes.push(Whole { tree, output, last: part.last, given: fits });
+        self.work.wholes.push(Whole { tree, output, last: part.last, join: next, given: fits });
         let whole = self.work.wholes.len() as u32 - 1;
         let value = self.ir.value(output);
         let read = if fits && below.wants == output {
             next
-        } else if self.operands.uses[output.index()] == 1 && value.joined == 0 {
-            self.ir.op(self.operands.reader[output.index()]).block.0
+        } else if self.operands.of[output.index()].uses == 1 && value.joined == 0 {
+            self.ir.op(self.operands.of[output.index()].reader).block.0
         } else {
             NONE
         };
         let tall = part.tall && !self.pending(self.end(block), output);
         let over = |below: Part| Part {
-            plain: part.plain && below.plain && !below.owes.known() && read != NONE && !self.operands.forced[output.index()],
+            plain: part.plain && below.plain && !below.owes.known() && read != NONE && !self.operands.of[output.index()].forced,
             tall: tall || below.tall,
             reach: part.reach.max(below.reach).max(if read == NONE { 0 } else { read }),
             needs: part.needs.min(below.needs),
@@ -529,7 +560,8 @@ impl Flow<'_, '_> {
                 }
                 let exit = match below.exit {
                     Exit::Other => return None,
-                    Exit::Test { .. } if below.tall => return None,
+                    // What a value on its way to a join is compared with would else need a flag.
+                    Exit::Test { yes, no, .. } if below.tall && !yes.carries.known() && !no.carries.known() => return None,
                     Exit::Test { tree: right, yes, no } => {
                         self.both(tree, right, truth, other, [yes, no], below.last + 1)?
                     }
@@ -702,7 +734,7 @@ impl Flow<'_, '_> {
         let load = self.ir.maker(value)?;
         match self.ir.word(load) {
             // Of a call that was put back this is only the first word.
-            Instruction::BC { b, .. } if self.ir.op(load).code == LOP_LOADB => Some(b != 0),
+            Word { b, .. } if self.ir.op(load).code == LOP_LOADB => Some(b != 0),
             _ => None,
         }
     }
@@ -745,17 +777,22 @@ impl Flow<'_, '_> {
     fn pending(&self, head: OpId, mut value: ValueId) -> bool {
         let ir = self.ir;
         for _ in 0..8 {
-            if self.operands.uses[value.index()] != 1 || ir.value(value).joined != 0 {
+            if !value.known() || self.operands.of[value.index()].uses != 1 || ir.value(value).joined > 1 {
                 return false;
             }
-            let reader = self.operands.reader[value.index()];
+            let reader = self.operands.of[value.index()].reader;
+            if ir.value(value).joined == 1 {
+                // Tested, and handed on to the join behind.
+                value = self.join(EdgeId(ir.block(ir.op(reader).block).out.start), value).unwrap_or(ValueId::NONE);
+                continue;
+            }
             if let Act::Entry(literal) = self.plan.acts[reader.index()] {
                 return self.plan.literals[literal.index()].table < head;
             }
             let operands = ir.operands(reader);
             let Some(index) = operands.iter().position(|&operand| operand == value) else { return false };
             if ir.copies_operand(reader, index) {
-                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.operands.uses[operand.index()] == 1);
+                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.operands.of[operand.index()].uses == 1);
             }
             let writes = ir.op(reader).writes;
             if writes.len() != 1 {

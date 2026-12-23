@@ -9,9 +9,9 @@ use crate::{
         calls,
         decide::{self, flow::oracle, *},
         program::Program,
-        ssa::{self, dump::dump, *},
+        ssa::{self, *},
     },
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::*,
 };
 use std::fmt::Write;
@@ -28,8 +28,6 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         "flow-plan" => |_, _| Ok(String::new()),
         "flow-check" => |ir, kept| oracle::check(ir, kept.plan).map(|()| String::new()),
         "flow" => |ir, kept| Ok(text(ir, kept)),
-        // As `ir`, for its other form.
-        "flow-ir" => |ir, _| Ok(dump(ir)),
         _ => return None,
     };
     Some(job.chunk(|chunk, key| {
@@ -211,7 +209,7 @@ impl Text<'_, '_> {
     /// Whether a value stands at its one reader.
     fn placed(&self, id: ValueId) -> bool {
         let operands = self.kept.operands;
-        operands.uses[id.index()] == 1 && self.ir.value(id).joined == 0 && !operands.forced[id.index()]
+        operands.of[id.index()].uses == 1 && self.ir.value(id).joined == 0 && !operands.of[id.index()].forced
             && (self.ir.maker(id).is_some() || self.kept.plan.chosen[id.index()].known())
     }
 
@@ -265,7 +263,7 @@ impl Text<'_, '_> {
     /// The operand of a test, which may go along as the value.
     fn tested(&self, test: OpId, id: ValueId) -> String {
         let made = self.ir.maker(id).is_some_and(|maker| self.ir.op(maker).block == self.ir.op(test).block);
-        if made && self.kept.operands.uses[id.index()] == 1 && self.ir.op(test).block.index() < usize::MAX
+        if made && self.kept.operands.of[id.index()].uses == 1 && self.ir.op(test).block.index() < usize::MAX
             && self.kept.plan.ends[self.ir.op(test).block.index()] != End::Next
             && matches!(self.kept.plan.ends[self.ir.op(test).block.index()], End::Operand | End::Choose(_) | End::Header)
         {
@@ -285,7 +283,7 @@ impl Text<'_, '_> {
                     LOP_JUMPIFLT | LOP_JUMPIFNOTLT => format!("{} < {}", values[0], values[1]),
                     LOP_JUMPIFLE | LOP_JUMPIFNOTLE => format!("{} <= {}", values[0], values[1]),
                     LOP_JUMPXEQKNIL => format!("{} == nil", values[0]),
-                    LOP_JUMPXEQKB => format!("{} == {}", values[0], matches!(self.ir.word(op), Instruction::AD { aux, .. } if aux & 1 != 0)),
+                    LOP_JUMPXEQKB => format!("{} == {}", values[0], matches!(self.ir.word(op), Word { aux, .. } if aux & 1 != 0)),
                     _ => format!("{} == {}", values[0], constant()),
                 }
             }
@@ -317,23 +315,20 @@ impl Text<'_, '_> {
             values.push(format!("{}...", self.made(ir.packs[op.consumes.index()].producer)));
         }
         let constant = || ir.constant(id).map_or_else(String::new, |constant| self.constant(constant));
-        let entry = self.kept.operands.entry[id.index()];
+        let entry = match self.kept.plan.acts[id.index()] {
+            Act::Entry(literal) | Act::Literal(literal) => literal,
+            _ => LiteralId::NONE,
+        };
         match op.code {
             _ if matches!(op.form, Form::Restored(_)) => format!("put_back({})", values.join(", ")),
             _ if matches!(op.form, Form::Boolean(_)) => format!("({:?} {} {})", op.code, values.join(" "), constant()).replace("LOP_JUMP", ""),
             LOP_MOVE => values.remove(0),
             LOP_LOADNIL => "nil".into(),
-            LOP_LOADB => format!("{}", matches!(ir.word(id), Instruction::BC { b: 1, .. })),
-            LOP_LOADN => match ir.word(id) {
-                Instruction::AD { d, .. } => d.to_string(),
-                _ => unreachable!(),
-            },
+            LOP_LOADB => format!("{}", matches!(ir.word(id), Word { b: 1, .. })),
+            LOP_LOADN => ir.word(id).d().to_string(),
             LOP_LOADK | LOP_GETGLOBAL => constant(),
             LOP_GETIMPORT => format!("import_{}", id.0),
-            LOP_GETUPVAL => match ir.word(id) {
-                Instruction::BC { b, .. } => format!("up{b}"),
-                _ => unreachable!(),
-            },
+            LOP_GETUPVAL => format!("up{}", ir.word(id).b),
             LOP_GETTABLEKS => format!("{}[{}]", values[0], constant()),
             LOP_GETTABLE => format!("{}[{}]", values[0], values[1]),
             LOP_CALL => format!("{}({})", values[0], values[1..].join(", ")),

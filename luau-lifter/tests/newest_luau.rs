@@ -1,0 +1,58 @@
+//! What the compiler of Luau 0.751 writes and the ones before it did not. The
+//! head of each fixture says how it was compiled.
+
+fn decompile(bytecode: &[u8]) -> String {
+    luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("the fixture decompiles")
+}
+
+/// A local ends with its last reader, and the next one gets its register: one
+/// variable for both would be a package first and then a class.
+#[test]
+fn a_register_given_on_is_another_local() {
+    let source = decompile(include_bytes!("fixtures/registers_given_on.luaubc"));
+    assert!(source.contains("local Package = script.Parent.Parent\n"), "{source}");
+    assert!(source.contains("\nlocal Module = {}\nModule.__index = Module\n"), "{source}");
+    assert!(source.contains("\tlocal result = {}\n"), "{source}");
+    assert!(source.contains("\tlocal function stop()\n\t\tspring:stop()\n\tend\n"), "{source}");
+}
+
+#[test]
+fn a_local_nothing_reads_keeps_its_name() {
+    let source = decompile(include_bytes!("fixtures/names_of_unread_locals.luaubc"));
+    assert!(source.contains("local Signal = require(script.Parent.Signal)\n"), "{source}");
+    assert!(source.contains("local margins = { left = 4, right = 8 }\n"), "{source}");
+    assert!(source.contains("\tlocal before = self.size\n"), "{source}");
+}
+
+/// The VM puts a copy of a function beside a call that is made again and again.
+/// What it printed is the call, whatever the copy looks like: of a function with
+/// several results, extra arguments or a loop, of a method, in another copy.
+#[test]
+fn calls_the_vm_copied_are_calls() {
+    let plain = decompile(include_bytes!("fixtures/guarded_calls.luaubc"));
+    for call in [
+        "\tlocal v, v2 = area(object.size, 4) -- inferred equivalent call\n",
+        "\tlocal v3 = pick(items, \"b\") or 0 -- inferred equivalent call\n",
+        "\t\tv3 += total(v3, 1, 2) -- inferred equivalent call\n",
+        "\tprint(v4, v5, counter(v4)()) -- inferred equivalent call\n",
+        "\t\tobject:scale(2, \"x\") -- inferred equivalent call\n",
+        "\treturn object:twice(v3) + object.size -- inferred equivalent call\n",
+        "local function area(a, b) -- 2 equivalent calls inferred from this helper\n",
+        ":scale(p, name) -- 3 equivalent calls inferred from this helper\n",
+    ] {
+        assert!(plain.contains(call), "{call}{plain}");
+    }
+    assert_eq!(plain, decompile(include_bytes!("fixtures/guarded_calls_folded.luaubc")));
+}
+
+/// A guard whose copy is nothing the script has is refused, not left out.
+#[test]
+fn a_copy_of_an_unknown_function_is_refused() {
+    let mut bytecode = include_bytes!("fixtures/guarded_calls.luaubc").to_vec();
+    // MUL r r r: the area in the copy, behind the comparison of its sides.
+    let at = bytecode.windows(12).rposition(|words| words[0] == 28 && words[8] == 35).expect("a comparison before a product");
+    bytecode[at + 8] = 33;
+    let refused = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 1, None, Default::default());
+    let message = refused.expect_err("another function");
+    assert!(message.contains("the VM copied a function there"), "{message}");
+}

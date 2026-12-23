@@ -9,7 +9,7 @@ use super::{group::{Exit, Goal, Whole}, tail::Skipped, *};
 pub(super) struct Scope {
     /// What stands behind it.
     pub exit: u32,
-    /// Where a `continue` goes.
+    /// Where a `continue` goes, or [`NONE`].
     pub again: u32,
 }
 
@@ -220,7 +220,7 @@ impl Flow<'_, '_> {
             if self.meets(to, scope.exit) || to == self.plan.loops[frame.lasting as usize].latch.0 + 1 {
                 return Way::Break;
             }
-            if self.meets(to, scope.again) {
+            if scope.again != NONE && self.meets(to, scope.again) {
                 return Way::Continue;
             }
         }
@@ -243,14 +243,13 @@ impl Flow<'_, '_> {
             return Err(self.fault(at, "an expression that leaves its statement"));
         }
         if part.whole != NONE {
-            let Whole { tree, output, last, given } = self.work.wholes[part.whole as usize];
+            let Whole { tree, output, last, join, given } = self.work.wholes[part.whole as usize];
             self.choice(at, Choice { head: self.end(at), tree, last: BlockId(last), output, kind: ChoiceKind::Whole });
             self.inside(at + 1, last, frame.range);
-            let join = last + 1;
             self.work.joins[join as usize] = given;
             self.work.reached[join as usize] = true;
             self.plan.line[join as usize] = self.plan.line[at as usize];
-            return Ok(join);
+            return Ok(last + 1);
         }
         if let Exit::Value { tree, edge, join, tests: true } = part.exit {
             // Several arms of an `if` that each store the variable.
@@ -343,9 +342,9 @@ impl Flow<'_, '_> {
             self.ranges.of[at as usize] = range;
             let part = self.part(at, self.work.joins[at as usize]);
             if part.whole != NONE {
-                let Whole { tree, output, last, given } = self.work.wholes[part.whole as usize];
-                self.work.joins[last as usize + 1] = given;
-                self.plan.line[last as usize + 1] = self.plan.line[at as usize];
+                let Whole { tree, output, last, join, given } = self.work.wholes[part.whole as usize];
+                self.work.joins[join as usize] = given;
+                self.plan.line[join as usize] = self.plan.line[at as usize];
                 self.choice(at, Choice { head: self.end(at), tree, last: BlockId(last), output, kind: ChoiceKind::Whole });
             }
         }
@@ -583,7 +582,7 @@ impl Flow<'_, '_> {
         let mut first = at;
         let mut joined = false;
         while let Some(whole) = self.work.wholes.get(self.part(first, joined).whole as usize) {
-            (first, joined) = (whole.last + 1, whole.given);
+            (first, joined) = (whole.join, whole.given);
         }
         Some((if falls { tree } else { self.not(tree) }, body, first))
     }
@@ -596,7 +595,7 @@ impl Flow<'_, '_> {
         while !part.fits(from)
             && let Some(whole) = self.work.wholes.get(part.whole as usize)
         {
-            from = whole.last + 1;
+            from = whole.join;
             part = self.part(from, whole.given);
         }
         let Exit::Test { yes, no, .. } = part.exit else { return None };

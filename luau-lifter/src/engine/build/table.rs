@@ -2,7 +2,7 @@
 //! is written where the last entry stands.
 
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
+use crate::{deserializer::constant::Constant, instruction::Word};
 
 /// How many `nil` a list may have between its items before nobody can have
 /// written it.
@@ -37,7 +37,7 @@ impl Builder<'_, '_> {
             let item = &mut self.tree.items[items.start as usize + at];
             let Key::Name(name) = item.key else { unreachable!("all are names") };
             item.key = Key::Value(Id(self.tree.exprs.len() as u32));
-            self.push(Expr::String(name), Lines::default());
+            self.tree.leaf(Expr::String(name));
         }
         items
     }
@@ -45,7 +45,7 @@ impl Builder<'_, '_> {
     /// `{ [1] = a, [2] = b }` is the table `{ a, b }` is, if the array has room
     /// for them. The numbers say something only beside entries of many lines.
     fn number_away(&mut self, table: OpId, items: List) {
-        let Instruction::BC { op_code: LOP_NEWTABLE, b: 0, aux: room, .. } = self.ir.word(table) else { return };
+        let Word { code: LOP_NEWTABLE, b: 0, aux: room, .. } = self.ir.word(table) else { return };
         let plain = |(at, item): (usize, &Item)| {
             matches!(item.key, Key::Value(key) if self.tree.expr(key) == Expr::Number(at as f64 + 1.0))
                 && matches!(
@@ -101,9 +101,9 @@ impl Builder<'_, '_> {
 
     /// A key of a template. The loader puts a zero where a store has to come.
     fn field(&mut self, table: OpId, key: usize, value: Option<&Constant>) {
-        let name = self.text(table, self.ir.constants.get(key));
+        let name = self.name(table, key);
         let value = if value.is_some() { self.constant(table, value) } else { Expr::Number(0.0) };
-        let value = self.push(value, Lines::default());
+        let value = self.tree.leaf(value);
         self.tree.items.push(Item { key: Key::Name(name), value, line: 0 });
     }
 
@@ -111,10 +111,10 @@ impl Builder<'_, '_> {
     fn key(&mut self, store: OpId) -> Key {
         let ir = self.ir;
         match ir.op(store).code {
-            LOP_SETTABLEKS => Key::Name(self.text(store, ir.constant(store))),
+            LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(Word::from(ir.word(store))))),
             LOP_SETTABLEN => {
                 let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
-                Key::Value(self.push(Expr::Number(index), Lines::default()))
+                Key::Value(self.tree.leaf(Expr::Number(index)))
             }
             _ => {
                 let key = self.read(store, 1);
@@ -132,6 +132,7 @@ impl Builder<'_, '_> {
         let top = self.line(table);
         let start = self.tree.items.len();
         let mut listed = 0;
+        let mut begin = ir.op(table).end.0;
         for (at, &store) in entries.iter().enumerate() {
             let op = ir.op(store);
             if op.code != LOP_SETLIST {
@@ -147,7 +148,7 @@ impl Builder<'_, '_> {
                 break;
             }
             while listed < first {
-                let value = self.push(Expr::Nil, Lines::default());
+                let value = self.tree.leaf(Expr::Nil);
                 self.tree.items.push(Item { key: Key::Next, value, line: 0 });
                 listed += 1;
             }
@@ -158,10 +159,12 @@ impl Builder<'_, '_> {
                 self.cut_last(base, None, op.consumes.known());
             }
             listed += self.work.list.len() - base;
+            let apart = self.item_lines(store, table, begin);
             for index in base..self.work.list.len() {
-                let line = self.work.written.item(store, index - base).unwrap_or(top);
+                let line = if apart { self.work.starts.get(index - base).copied().unwrap_or(0) } else { top };
                 self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
             }
+            begin = op.end.0;
             self.work.list.truncate(base);
         }
         List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
@@ -183,7 +186,6 @@ impl Builder<'_, '_> {
             return returned;
         }
         self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
-        self.work.holds.push(NO_FUNCTION);
         let module = Local(self.tree.locals.len() as u32 - 1);
         // Its brackets went around all of it, so the first function that
         // follows stands apart.
@@ -195,12 +197,12 @@ impl Builder<'_, '_> {
         }
         let table = self.push(Expr::Table { items: List::EMPTY }, lines);
         let (names, values) = (self.names(&[module]), self.list(&[table]));
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         self.draft(Stmt::Declare { names, values }, Lines::at(lines.first), 1, false);
         for at in items.range() {
             let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };
             let base = self.local(module);
-            let target = self.push(Expr::Field { base, name }, Lines::default());
+            let target = self.tree.around(Expr::Field { base, name }, Lines::default(), base);
             let (targets, values) = (self.list(&[target]), self.list(&[value]));
             self.draft(Stmt::Assign { targets, values }, Lines::at(line), 1, false);
         }

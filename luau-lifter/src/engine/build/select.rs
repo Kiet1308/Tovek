@@ -77,7 +77,28 @@ impl Builder<'_, '_> {
                 _ => {}
             }
         }
-        self.nodes(tree, wanted, operand)
+        let id = self.nodes(tree, wanted, operand);
+        if self.shares && self.is_late(output, id) {
+            let yes = add(self.tree, Expr::True);
+            let arms = list(self.tree, &[yes, id]);
+            return add(self.tree, Expr::Select { arms, other: id });
+        }
+        id
+    }
+
+    /// Whether nothing is left of a choice but a variable that closures store
+    /// in: `if true then x else x`. A choice reads it where it stands, `x`
+    /// alone is read by the operation it is an operand of, behind all others.
+    fn is_late(&self, output: ValueId, id: Id) -> bool {
+        let Expr::Local(local) = self.tree.expr(id) else { return false };
+        let own = local.0.checked_sub(self.local_of(VarId(0)).0);
+        let shared = own.and_then(|own| self.plan.vars.get(own as usize)).is_some_and(|var| var.shared);
+        let reader = self.ir.value(output).reader;
+        !self.plan.variable[output.index()].known()
+            && reader.known()
+            && shared
+            && !(self.ir.operands(reader).iter().position(|&read| read == output))
+                .is_some_and(|index| self.ir.copies_operand(reader, index))
     }
 
     /// `not` a value, as a boolean.
@@ -85,9 +106,24 @@ impl Builder<'_, '_> {
         negate(self.tree, id, Use::Value, self.work.shape.no_nan)
     }
 
+    fn tested(&mut self, op: OpId, wanted: Use) -> Id {
+        let id = self.test(op);
+        if wanted == Use::Test { tested(self.tree, id) } else { id }
+    }
+
     fn nodes(&mut self, root: NodeId, wanted: Use, operand: bool) -> Id {
-        let Scratch { mut steps, mut ready } = std::mem::take(&mut self.work.shape.select);
         let no_nan = self.work.shape.no_nan;
+        // Most are one test.
+        let nodes = &self.plan.nodes;
+        match nodes[root.index()] {
+            Node::Test(op) => return self.tested(op, wanted),
+            Node::Not(node) if let Node::Test(op) = nodes[node.index()] => {
+                let id = self.tested(op, Use::Test);
+                return negate(self.tree, id, wanted, no_nan);
+            }
+            _ => {}
+        }
+        let Scratch { mut steps, mut ready } = std::mem::take(&mut self.work.shape.select);
         steps.push(Step::Visit { node: root, wanted, within: None });
         while let Some(step) = steps.pop() {
             match step {
@@ -100,8 +136,8 @@ impl Builder<'_, '_> {
                     };
                     match self.plan.nodes[node.index()] {
                         Node::Test(op) => {
-                            let id = self.test(op);
-                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                            let id = self.tested(op, wanted);
+                            ready.push(id);
                         }
                         Node::Value { value, .. } => {
                             let id = self.chosen(value);
@@ -162,11 +198,7 @@ impl Builder<'_, '_> {
 
 /// An expression made of others, which have the lines.
 pub(super) fn add(tree: &mut Tree, expr: Expr) -> Id {
-    if !tree.expr_lines.is_empty() {
-        tree.expr_lines.push(Lines::default());
-    }
-    tree.exprs.push(expr);
-    Id(tree.exprs.len() as u32 - 1)
+    tree.push(expr, Lines::default())
 }
 
 fn list(tree: &mut Tree, ids: &[Id]) -> List {
@@ -306,20 +338,22 @@ pub(super) fn is_literal(tree: &Tree, id: Id) -> bool {
     matches!(tree.expr(id), Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_))
 }
 
-/// The lines an expression and all of it carries. Of one with more than
-/// [`WALKED`] parts those of the first. A call put back has the lines of the
-/// function called.
+/// The lines an expression and all of it carries, without those of a function
+/// or table in it. Of one that has such a part and more than [`WALKED`] others
+/// those of the first.
 pub(super) fn lines_in(tree: &Tree, id: Id) -> Lines {
-    let mut lines = Lines::default();
-    if !tree.expr_lines.is_empty() {
-        walk(tree, id, WALKED, |id| {
-            if !matches!(tree.expr(id), Expr::Call { marks, .. } if marks.restored) {
+    match tree.expr_lines.get(id.index()) {
+        None => Lines::default(),
+        Some(lines) if !lines.reach.asks => lines.reach.lines(),
+        _ => {
+            let mut lines = Lines::default();
+            walk(tree, id, WALKED, |id| {
                 lines.include(tree.lines_of(id));
-            }
-            true
-        });
+                true
+            });
+            lines
+        }
     }
-    lines
 }
 
 /// How many parts an expression has, counted up to `most`.
@@ -473,12 +507,7 @@ fn negate_within(tree: &mut Tree, id: Id, wanted: Use, no_nan: bool, deep: u32) 
         _ => {}
     }
     if let Some(opposite) = opposite(tree, id, no_nan) {
-        let lines = tree.lines_of(id);
-        let id = add(tree, opposite);
-        if let Some(own) = tree.expr_lines.last_mut() {
-            *own = lines;
-        }
-        return id;
+        return tree.push(opposite, tree.lines_of(id));
     }
     let value = single(tree, id);
     add(tree, Expr::Unary { op: Unary::Not, value })

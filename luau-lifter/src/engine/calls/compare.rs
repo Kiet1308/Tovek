@@ -24,8 +24,9 @@ use crate::{
 };
 
 /// How many ways to choose the arguments one comparison may try, and how many
-/// operations all of them may look at.
-const TRIES: usize = 96;
+/// operations all of them may look at. Of some twenty thousand copies in real
+/// code none took more than 34.
+const TRIES: usize = 40;
 const STEPS: u32 = 20_000;
 /// Operations in a row that only move values.
 const QUIET: usize = 256;
@@ -186,7 +187,6 @@ pub(super) struct Round {
 /// What to take for granted when an operation is looked at again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Assume<'a> {
-    Nothing,
     /// The caller's next operation is this one.
     Same,
     /// It is not: the compiler did it.
@@ -285,11 +285,11 @@ pub(super) enum Turn {
 /// Storage that goes from one comparison to the next.
 #[derive(Default)]
 pub(super) struct Scratch<'a> {
-    now: State<'a>,
-    waiting: Vec<State<'a>>,
-    spare: Vec<State<'a>>,
+    waiting: Vec<Box<State<'a>>>,
+    spare: Vec<Box<State<'a>>>,
     changes: Vec<Change<'a>>,
     operands: Vec<Entry<'a>>,
+    here: Vec<Arrival>,
 }
 
 pub(super) struct Compare<'x, 'a, 'p> {
@@ -305,6 +305,9 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub cells: Vec<(u8, Reg)>,
     /// Parameters the function writes itself.
     pub written: u64,
+    /// By operation of the function: whether one from there on may be the first
+    /// of the caller. Empty if nobody knows.
+    hopes: &'x [bool],
     /// The first operation of the caller.
     pub start: OpId,
     /// The function starts with a loop, and so does the copy.
@@ -313,19 +316,22 @@ pub(super) struct Compare<'x, 'a, 'p> {
     pub bare: bool,
     /// The caller may take more results than the function ever gives.
     pub fill: bool,
-    pub now: State<'a>,
-    pub waiting: Vec<State<'a>>,
-    pub spare: Vec<State<'a>>,
+    /// The try at hand, those that wait and those that are done.
+    pub now: Box<State<'a>>,
+    pub waiting: Vec<Box<State<'a>>>,
+    pub spare: Vec<Box<State<'a>>>,
     changes: Vec<Change<'a>>,
     /// Storage for what an operation reads.
     pub operands: Vec<Entry<'a>>,
+    /// The ways into the block that is next.
+    here: Vec<Arrival>,
     pub steps: u32,
 }
 
 impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     pub fn new(
         pool: &'x mut Pool<'p>,
-        (helper, written, places): (&'x Side<'a>, u64, &'x [Variable]),
+        (helper, written, places, hopes): (&'x Side<'a>, u64, &'x [Variable], &'x [bool]),
         (caller, slots, start): (&'x Side<'a>, &'x [u8], OpId),
         functions: Functions<'x>,
         (looped, bare): (bool, bool),
@@ -335,6 +341,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             Variable::Cell(reg) => Some((slot as u8, reg)),
             _ => None,
         });
+        let mut spare = std::mem::take(&mut scratch.spare);
         Self {
             pool,
             helper,
@@ -344,23 +351,26 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             functions,
             cells: cells.collect(),
             written,
+            hopes,
             start,
             looped,
             bare,
             fill: false,
-            now: std::mem::take(&mut scratch.now),
+            now: spare.pop().unwrap_or_default(),
             waiting: std::mem::take(&mut scratch.waiting),
-            spare: std::mem::take(&mut scratch.spare),
+            spare,
             changes: std::mem::take(&mut scratch.changes),
             operands: std::mem::take(&mut scratch.operands),
+            here: std::mem::take(&mut scratch.here),
             steps: STEPS,
         }
     }
 
     pub fn recycle(mut self, scratch: &mut Scratch<'a>) {
         self.spare.append(&mut self.waiting);
-        (scratch.now, scratch.waiting, scratch.spare) = (self.now, self.waiting, self.spare);
-        (scratch.changes, scratch.operands) = (self.changes, self.operands);
+        self.spare.push(self.now);
+        (scratch.waiting, scratch.spare) = (self.waiting, self.spare);
+        (scratch.changes, scratch.operands, scratch.here) = (self.changes, self.operands, self.here);
     }
 
     /// Try the arguments until `finish` takes one. Of tries that assume
@@ -482,10 +492,12 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     fn operation(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        if spot.missing != 0 && self.sees_unfinished(op, spot.missing) {
+        if spot.missing != 0 && self.sees_unfinished(op, spot.missing)
+            || self.now.pairs.is_empty() && self.hopes.get(op.index()) == Some(&false)
+        {
             return None;
         }
-        let word = Word::from(self.helper.ir.word(op));
+        let word = self.helper.ir.word(op);
         if let Some(slot) = callee(self.helper, op, self.functions.ours)
             && matches!(self.places[usize::from(slot)], Variable::Slot(_) | Variable::Unknown)
         {
@@ -506,7 +518,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     Variable::Value(_) | Variable::Cell(_) => self.in_register(word.b, spot)?,
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
+                        if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(ir.word(spot.next).b) != slot {
                             return None;
                         }
                         let entry = self.made(spot.next, 0);
@@ -530,7 +542,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     }
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_SETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
+                        if ir.op(spot.next).code != LOP_SETUPVAL || self.slot(ir.word(spot.next).b) != slot {
                             return None;
                         }
                         let seen = self.seen(spot.next, 0);
@@ -601,7 +613,6 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
             return match ir.restored[at as usize].callee {
                 Callee::Made(pc) => Some((ir.proto(), pc)),
                 Callee::Outer { home, pc } => Some((home, pc)),
-                Callee::Own => None,
             };
         }
         let held = self.caller.read(ir.operands(call)[0], self.caller.before(call));
@@ -624,9 +635,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let ir = &self.helper.ir;
         let &Op { code, writes, .. } = ir.op(op);
         let plain = match code {
-            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
+            LOP_GETUPVAL => matches!(self.places[usize::from(ir.word(op).b)], Variable::Slot(_)),
             LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
-            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+            LOP_GETIMPORT => ir.word(op).aux >> 30 == 1,
             _ => false,
         };
         plain && writes.len() == 1 && {
@@ -1136,16 +1147,28 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
 
     /// Go on with a block of the function once every way into it is known.
     fn merge(&mut self, world: u32, block: BlockId) -> Option<(OpId, Spot)> {
-        let ir = &self.helper.ir;
         if self.now.world != world {
             // Loops from here on are met anew.
             self.now.world = world;
             self.now.heads[block.index()..].fill(NOWHERE);
         }
-        let (mut here, others): (Vec<Arrival>, Vec<Arrival>) = std::mem::take(&mut self.now.arrivals)
-            .into_iter()
-            .partition(|arrival| (arrival.world, arrival.block) == (world, block));
-        self.now.arrivals = others;
+        let mut here = std::mem::take(&mut self.here);
+        here.clear();
+        self.now.arrivals.retain(|arrival| {
+            let others = (arrival.world, arrival.block) != (world, block);
+            if !others {
+                here.push(*arrival);
+            }
+            others
+        });
+        let next = self.meet(block, &mut here);
+        self.here = here;
+        next
+    }
+
+    /// `here`: all ways into the block.
+    fn meet(&mut self, block: BlockId, here: &mut Vec<Arrival>) -> Option<(OpId, Spot)> {
+        let ir = &self.helper.ir;
         let spot = here[0].spot;
         if here.iter().any(|arrival| arrival.spot.next != spot.next) {
             // The compiler knew where some of them go on.
@@ -1178,27 +1201,27 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let meet = self.now.meets.len() as u32;
         let joins = self.now.joins.len() as u32;
         self.now.meets.push(Meet { taken: NOWHERE, next: spot.next, joins });
-        for arrival in &here {
+        for arrival in &*here {
             self.keep_to(arrival.spot, place)?;
             self.take_in(meet, arrival.spot.reach, arrival.joins);
         }
-        let mut met = Vec::new();
-        for index in 0..ir.joins(block).count() + self.cells.len() {
+        // The joins, and then the shared variables.
+        let met = self.now.entries.len();
+        let count = ir.joins(block).count();
+        for index in 0..count + self.cells.len() {
             let entries = here.iter().map(|arrival| self.resolve(self.now.entries[arrival.joins as usize + index]));
             let entry = entries.reduce(|a, b| if a == b { a } else { Entry::Unknown }).unwrap_or(Entry::Unknown);
             let same = !looped && entry != Entry::Unknown;
-            met.push(if same { entry } else { Entry::Join(joins + index as u32) });
+            self.now.entries.push(if same { entry } else { Entry::Join(joins + index as u32) });
             self.now.joins.push(Join { meet, index: index as u32, entry: None });
         }
-        for (join, entry) in ir.joins(block).zip(&met) {
-            self.now.known[join.index()] = *entry;
+        for (join, at) in ir.joins(block).zip(met..) {
+            self.now.known[join.index()] = self.now.entries[at];
         }
         if looped {
             self.now.heads[block.index()] = meet;
         }
-        let cells = self.now.entries.len() as u32;
-        self.now.entries.extend_from_slice(&met[met.len() - self.cells.len()..]);
-        Some((first, self.settle(place, NOWHERE, (cells, spot.missing))?))
+        Some((first, self.settle(place, NOWHERE, ((met + count) as u32, spot.missing))?))
     }
 
     /// The first operation on the way from both places.
@@ -1226,7 +1249,7 @@ pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc
     if functions.is_empty() || ir.op(op).code != LOP_GETUPVAL {
         return None;
     }
-    let slot = Word::from(ir.word(op)).b;
+    let slot = ir.word(op).b;
     let value = ValueId(ir.op(op).writes.start);
     let Value { reads: 1, joined: 0, reader, .. } = *ir.value(value) else { return None };
     let call = ir.op(reader);
@@ -1267,13 +1290,13 @@ pub(super) fn either(side: &Side<'_>, id: OpId) -> Option<Either> {
         && joins.next().is_none()
         && ir.input(join, EdgeId(out.start)) == ir.operands(id)[0]
         && ir.input(join, EdgeId(block.out.start)) == ValueId(load.writes.start);
-    leads.then(|| Either { code, upvalue: Word::from(ir.word(OpId(block.ops.start))).b, join })
+    leads.then(|| Either { code, upvalue: ir.word(OpId(block.ops.start)).b, join })
 }
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
     let op = ir.op(id);
-    let word = Word::from(ir.word(id));
+    let word = ir.word(id);
     let name = |at: u32| match ir.constants.get(at as usize) {
         Some(&Constant::String(name)) => name as u32,
         _ => u32::MAX,
@@ -1370,7 +1393,7 @@ pub(super) fn operand<'a>(side: &Side<'a>, id: OpId, index: usize) -> Result<Val
     let reads = side.ir.operands(id);
     match fixed(op.code) {
         Some(at) if at == index => {
-            let word = Word::from(side.ir.word(id));
+            let word = side.ir.word(id);
             Err(match op.code {
                 LOP_GETTABLEN | LOP_SETTABLEN => Const::number(f64::from(word.c) + 1.0),
                 LOP_JUMPXEQKNIL => Const::Nil,
@@ -1386,11 +1409,11 @@ pub(super) fn operand<'a>(side: &Side<'a>, id: OpId, index: usize) -> Result<Val
 /// The constant a value is loaded from.
 pub(super) fn load<'a>(side: &Side<'a>, value: ValueId) -> Option<Const<'a>> {
     let maker = side.ir.maker(value)?;
-    let word = Word::from(side.ir.word(maker));
+    let word = side.ir.word(maker);
     match side.ir.op(maker).code {
         LOP_LOADNIL => Some(Const::Nil),
         LOP_LOADB => Some(Const::Boolean(word.b != 0)),
-        LOP_LOADN => Some(Const::number(f64::from(word.d))),
+        LOP_LOADN => Some(Const::number(f64::from(word.d()))),
         LOP_LOADK => side.constant(maker).map(Pool::constant),
         _ => None,
     }

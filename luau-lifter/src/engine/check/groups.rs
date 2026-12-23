@@ -58,7 +58,7 @@ impl Checker<'_, '_> {
     /// Runs a condition or a chosen value whose first test ends the block
     /// `head`. A chosen value goes to `output`; the ways out of a condition are
     /// left in [`Workspace::exits`]. Gives the last block of it.
-    pub(super) fn tree(&mut self, root: NodeId, ends: [Goal; 2], head: u32, output: ValueId) -> Result<u32, Fault> {
+    pub(super) fn tree(&mut self, root: NodeId, ends: [Goal; 2], head: u32, output: ValueId) -> Proof<u32> {
         let around = self.line;
         let pc = self.ir.op(self.ir.end(BlockId(head))).pc;
         let (steps, labels) = (self.work.steps.len(), self.work.labels.len());
@@ -77,7 +77,7 @@ impl Checker<'_, '_> {
             // Every node runs once, so more of them go round in a circle.
             self.nodes += 1;
             let Some(&node) = self.plan.nodes.get(node.index()).filter(|_| self.nodes <= self.plan.nodes.len()) else {
-                return Err(pc.fault("a condition the plan does not have"));
+                return self.wrong(pc, "a condition the plan does not have");
             };
             let work = &mut *self.work;
             let mut label = || {
@@ -108,17 +108,17 @@ impl Checker<'_, '_> {
                 }
                 Node::Test(op) => {
                     if op.index() >= self.ir.ops.len() || self.ir.end(self.ir.op(op).block) != op {
-                        return Err(pc.fault("a test in the middle of a block"));
+                        return self.wrong(pc, "a test in the middle of a block");
                     }
                     last = self.reach(last, head, self.ir.op(op).block.0)?;
                     self.test(op, yes, no, output)?;
                 }
                 Node::Value { value, edge } => {
                     let Some(&Edge { source, .. }) = self.ir.edges.get(edge.index()) else {
-                        return Err(pc.fault("a value on no way"));
+                        return self.wrong(pc, "a value on no way");
                     };
                     if self.ir.block(source).out != Span::between(edge.index(), edge.index() + 1) {
-                        return Err(pc.fault("a value that is tested"));
+                        return self.wrong(pc, "a value that is tested");
                     }
                     last = self.reach(last, head, source.0)?;
                     self.given(value, edge, yes, no, output)?;
@@ -148,7 +148,7 @@ impl Checker<'_, '_> {
     }
 
     /// Goes on to the block an operand ends in. All between is part of it.
-    fn reach(&mut self, last: u32, head: u32, to: u32) -> Result<u32, Fault> {
+    fn reach(&mut self, last: u32, head: u32, to: u32) -> Proof<u32> {
         if last == NONE {
             if to != head {
                 return self.fault(self.ir.end(BlockId(head)), "a condition that begins elsewhere");
@@ -180,7 +180,7 @@ impl Checker<'_, '_> {
 
     /// Goes past a block that is no test of the expression it is in: the first
     /// one of a value that is chosen inside, or one with nothing to say.
-    pub(super) fn pass(&mut self, at: u32) -> Result<u32, Fault> {
+    pub(super) fn pass(&mut self, at: u32) -> Proof<u32> {
         let block = self.ir.block(BlockId(at));
         let next = self.work.alive[at as usize + 1];
         self.operand_block(at)?;
@@ -199,7 +199,7 @@ impl Checker<'_, '_> {
 
     /// The plan has no statement at the end of a block that is part of an
     /// expression.
-    pub(super) fn operand_block(&self, at: u32) -> Result<(), Fault> {
+    pub(super) fn operand_block(&self, at: u32) -> Proof {
         if self.plan.ends[at as usize] == End::Operand {
             return Ok(());
         }
@@ -208,7 +208,7 @@ impl Checker<'_, '_> {
 
     /// Goes past a chosen value that stands where it is read. Gives the block
     /// it is there in.
-    pub(super) fn skip(&mut self, id: ChoiceId) -> Result<u32, Fault> {
+    pub(super) fn skip(&mut self, id: ChoiceId) -> Proof<u32> {
         let Choice { head, last, output, .. } = self.plan.choices[id.index()];
         let head = self.ir.op(head).block;
         let next = self.work.alive.get(last.index() + 1).copied().unwrap_or(NONE);
@@ -227,7 +227,7 @@ impl Checker<'_, '_> {
 
     /// The empty blocks behind an operand that are part of the expression still,
     /// up to `end`: a condition can jump over a jump to where it goes on.
-    pub(super) fn trail(&mut self, mut last: u32, end: u32) -> Result<u32, Fault> {
+    pub(super) fn trail(&mut self, mut last: u32, end: u32) -> Proof<u32> {
         loop {
             let at = self.work.alive[last as usize + 1];
             let Some(block) = self.ir.blocks.get(at as usize).filter(|_| at <= end) else { return Ok(last) };
@@ -246,13 +246,16 @@ impl Checker<'_, '_> {
 
     /// The operations of a block inside an expression say nothing by
     /// themselves.
-    fn silent(&mut self, at: u32) -> Result<(), Fault> {
+    fn silent(&mut self, at: u32) -> Proof {
         // Those of a choice were looked at where the walk went past it.
         if std::mem::replace(&mut self.work.turn[at as usize], self.turn) != 0 {
             return Ok(());
         }
-        for op in self.ir.blocks[at as usize].ops.range() {
+        let ops = self.ir.blocks[at as usize].ops;
+        self.met += 1;
+        for op in ops.range() {
             let id = OpId(op as u32);
+            self.acting += u32::from(values::acts(self.ir.op(id)));
             let alone = match self.plan.acts[op] {
                 Act::Nothing | Act::Place | Act::Forward => true,
                 Act::Literal(literal) | Act::Entry(literal) => {
@@ -276,15 +279,12 @@ impl Checker<'_, '_> {
         Some(match self.ir.op(op).code {
             LOP_JUMPIF | LOP_JUMPIFEQ | LOP_JUMPIFLT | LOP_JUMPIFLE => true,
             LOP_JUMPIFNOT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => false,
-            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => match self.ir.word(op) {
-                crate::instruction::Instruction::AD { aux, .. } => aux >> 31 == 0,
-                _ => return None,
-            },
+            LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => self.ir.word(op).aux >> 31 == 0,
             _ => return None,
         })
     }
 
-    fn test(&mut self, op: OpId, yes: Goal, no: Goal, output: ValueId) -> Result<(), Fault> {
+    fn test(&mut self, op: OpId, yes: Goal, no: Goal, output: ValueId) -> Proof {
         let out = self.ir.block(self.ir.op(op).block).out;
         let (Some(taken), 2) = (self.taken_when(op), out.len()) else {
             return self.fault(op, "a condition that tests nothing");
@@ -306,7 +306,7 @@ impl Checker<'_, '_> {
     }
 
     /// An operand is done, and control leaves over an edge.
-    fn ends(&mut self, edge: EdgeId, goal: Goal, given: Given, output: ValueId) -> Result<(), Fault> {
+    fn ends(&mut self, edge: EdgeId, goal: Goal, given: Given, output: ValueId) -> Proof {
         match goal {
             Goal::Value | Goal::Truth(_) => {
                 self.led += 1;
@@ -318,7 +318,7 @@ impl Checker<'_, '_> {
     }
 
     /// A value that ends the expression without a test of it.
-    fn given(&mut self, value: ValueId, edge: EdgeId, yes: Goal, no: Goal, output: ValueId) -> Result<(), Fault> {
+    fn given(&mut self, value: ValueId, edge: EdgeId, yes: Goal, no: Goal, output: ValueId) -> Proof {
         let end = self.ir.end(self.ir.edges[edge.index()].source);
         // Where the truth of it matters, it has to be known.
         let goal = if yes == no {
@@ -363,7 +363,7 @@ impl Checker<'_, '_> {
     }
 
     /// The way leads to the join, and what it takes there is this value.
-    fn brings(&mut self, edge: EdgeId, output: ValueId, given: Given) -> Result<(), Fault> {
+    fn brings(&mut self, edge: EdgeId, output: ValueId, given: Given) -> Proof {
         let there = self.taken(edge, output)?;
         let right = match given {
             Given::Value(value) => self.alike(there, value),
@@ -375,7 +375,7 @@ impl Checker<'_, '_> {
         self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a chosen value that is another one")
     }
 
-    fn taken(&mut self, edge: EdgeId, output: ValueId) -> Result<ValueId, Fault> {
+    fn taken(&mut self, edge: EdgeId, output: ValueId) -> Proof<ValueId> {
         match self.ir.values.get(output.index()).map(|output| output.definition) {
             Some(Definition::Join { block, .. }) => self.over(output, edge, block.0, ValueId::NONE),
             _ => self.fault(self.ir.end(self.ir.edges[edge.index()].source), "a value for no join"),
@@ -391,7 +391,7 @@ impl Checker<'_, '_> {
 
     /// A joined value where it is read: all that leads to the join comes from
     /// the blocks of its choice.
-    pub(super) fn chosen(&mut self, value: ValueId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn chosen(&mut self, value: ValueId, reader: OpId) -> Proof {
         let id = self.plan.chosen[value.index()];
         let Some(&Choice { head, tree, last, output, .. }) = self.plan.choices.get(id.index()) else {
             return self.fault(reader, "a joined value that stands nowhere");
@@ -420,7 +420,7 @@ impl Checker<'_, '_> {
     }
 
     /// `x = a and b` as a statement. Gives the block it ends in.
-    pub(super) fn choose(&mut self, id: ChoiceId, head: u32) -> Result<u32, Fault> {
+    pub(super) fn choose(&mut self, id: ChoiceId, head: u32) -> Proof<u32> {
         let Choice { head: test, tree, last, output, .. } = self.plan.choices[id.index()];
         self.at = test;
         self.depth = 0;
@@ -437,7 +437,7 @@ impl Checker<'_, '_> {
     /// `x = a and b` and a test of `x` in the same blocks, whose ways out are
     /// known: the value goes to its join on one outcome. What the other leaves
     /// in `x` nobody reads.
-    pub(super) fn kept(&mut self, id: ChoiceId, last: u32) -> Result<(), Fault> {
+    pub(super) fn kept(&mut self, id: ChoiceId, last: u32) -> Proof {
         let Choice { head, last: ends, output, kind, .. } = self.plan.choices[id.index()];
         let Some(&Value { definition: Definition::Join { block, .. }, .. }) = self.ir.values.get(output.index()) else {
             return self.fault(head, "a value for no join");

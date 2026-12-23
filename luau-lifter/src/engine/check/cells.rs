@@ -16,7 +16,6 @@
 //! program. So nothing may be stored in that variable from then on.
 
 use super::*;
-use crate::instruction::Instruction;
 
 /// The open cell of a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -33,7 +32,7 @@ const BOTH: VarId = VarId(u32::MAX - 1);
 
 impl Checker<'_, '_> {
     /// The variables that closures take or share.
-    pub(super) fn captures(&mut self) -> Result<(), Fault> {
+    pub(super) fn captures(&mut self) -> Proof {
         for site in &self.ir.closures {
             if site.captures.len() > UPVALUES {
                 return self.fault(site.op, "a function that takes more variables than it can have");
@@ -64,10 +63,11 @@ impl Checker<'_, '_> {
             }
         }
         // A call put back in a function inside names this one, whenever it runs.
+        // A variable is shared because something stores in it.
         for &Named { pc, .. } in self.ir.called {
             let made = self.ir.by_pc[pc.index()];
             let var = self.plan.variable[self.ir.op(made).writes.start as usize];
-            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1) {
+            if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1 || known.shared != NONE) {
                 return self.fault(made, "a function that is called by a name it does not keep");
             }
         }
@@ -81,7 +81,7 @@ impl Checker<'_, '_> {
     }
 
     /// The bytecode has run this operation. The program may run it later.
-    pub(super) fn passes(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn passes(&mut self, id: OpId) -> Proof {
         if !self.shares {
             return Ok(());
         }
@@ -106,8 +106,7 @@ impl Checker<'_, '_> {
         }
         // The function itself stays in the register of the first result.
         if matches!((op.code, op.form), (LOP_CALL | LOP_NAMECALL, Form::Plain))
-            && let Instruction::BC { a: base, .. } = self.ir.word(id)
-            && self.work.cells.last().is_some_and(|cell| cell.reg.0 > base)
+            && self.work.cells.last().is_some_and(|cell| cell.reg.0 > self.ir.word(id).a)
         {
             return self.fault(id, "a variable closures share where a function runs");
         }
@@ -155,7 +154,7 @@ impl Checker<'_, '_> {
         self.work.cells.iter().position(|cell| cell.reg == reg)
     }
 
-    fn open_cell(&mut self, reg: Reg, var: VarId, at: OpId) -> Result<(), Fault> {
+    fn open_cell(&mut self, reg: Reg, var: VarId, at: OpId) -> Proof {
         match self.cell(reg) {
             Some(cell) if self.work.cells[cell].var == var => Ok(()),
             Some(_) => self.fault(at, "two variables for one cell"),
@@ -174,25 +173,25 @@ impl Checker<'_, '_> {
     }
 
     /// Nobody can look at a cell before the variable has what it holds.
-    pub(super) fn shows_cells(&self, time: u32, op: OpId) -> Result<(), Fault> {
+    pub(super) fn shows_cells(&self, time: u32, op: OpId) -> Proof {
         if self.work.cells.iter().any(|cell| cell.owed != 0 && values::when(OpId(cell.owed - 1)) < time) {
             return self.fault(op, "a shared variable that gets its value too late");
         }
         Ok(())
     }
 
-    pub(super) fn settled_cells(&self, op: OpId) -> Result<(), Fault> {
+    pub(super) fn settled_cells(&self, op: OpId) -> Proof {
         self.shows_cells(u32::MAX, op)
     }
 
     /// The registers of a function are gone when it returns. A cell that is still
     /// open has another function's after that.
-    pub(super) fn closed_cells(&self, end: OpId) -> Result<(), Fault> {
+    pub(super) fn closed_cells(&self, end: OpId) -> Proof {
         if self.work.cells.is_empty() { Ok(()) } else { self.fault(end, "a variable closures share that is not closed") }
     }
 
     /// A variable is declared: its cell is a new one.
-    pub(super) fn renewed(&self, var: VarId, at: OpId) -> Result<(), Fault> {
+    pub(super) fn renewed(&self, var: VarId, at: OpId) -> Proof {
         if self.cell(self.work.vars[var.index()].cell).is_some() {
             return self.fault(at, "a variable that is made anew while closures share its register");
         }
@@ -200,7 +199,7 @@ impl Checker<'_, '_> {
     }
 
     /// The operation that writes a stored value into the cell.
-    pub(super) fn kept_in_cell(&mut self, var: VarId, value: ValueId, from: OpId) -> Result<OpId, Fault> {
+    pub(super) fn kept_in_cell(&mut self, var: VarId, value: ValueId, from: OpId) -> Proof<OpId> {
         let reg = self.work.vars[var.index()].cell;
         let Some(cell) = self.cell(reg) else { return Ok(from) };
         self.work.cells[cell].owed = 0;
@@ -223,9 +222,20 @@ impl Checker<'_, '_> {
     }
 
     /// What a closure takes. It reads copies now; what it shares it only knows.
-    pub(super) fn captured(&mut self, id: OpId) -> Result<(), Fault> {
+    pub(super) fn captured(&mut self, id: OpId) -> Proof {
         let op = self.ir.op(id);
-        let captures = self.ir.closures[op.closure.index()].captures;
+        let Site { captures, child, .. } = self.ir.closures[op.closure.index()];
+        // Calls put back inside name functions that have to be there by now, but
+        // for the one that is made.
+        let asked = self.ir.asked;
+        let first = asked.partition_point(|asked| asked.0 < child);
+        for &(_, pc) in asked[first..].iter().take_while(|asked| asked.0 == child) {
+            let made = self.ir.by_pc[pc.index()];
+            let value = ValueId(self.ir.op(made).writes.start);
+            if made != id {
+                self.look(self.plan.variable[value.index()], value, id)?;
+            }
+        }
         let mut index = op.reads.start as usize;
         for &capture in &self.ir.captures[captures.range()] {
             let (Capture::Value(raw) | Capture::Shared(raw)) = capture else { continue };
@@ -259,7 +269,7 @@ impl Checker<'_, '_> {
 
     /// A loop begins, from block `head` to `latch`. From its second turn on the
     /// closures are there that a turn made on a way that goes round.
-    pub(super) fn ahead(&mut self, head: u32, latch: u32, slots: u32) -> Result<(), Fault> {
+    pub(super) fn ahead(&mut self, head: u32, latch: u32, slots: u32) -> Proof {
         let from = self.ir.blocks[head as usize].ops.start;
         let to = self.ir.blocks[latch as usize].ops.end;
         let first = self.ir.closures.partition_point(|site| site.op.0 < from);
@@ -325,7 +335,7 @@ impl Checker<'_, '_> {
     }
 
     /// At the end of a turn no cell is open that was not at its start.
-    pub(super) fn same_cells(&self, start: Span, end: OpId) -> Result<(), Fault> {
+    pub(super) fn same_cells(&self, start: Span, end: OpId) -> Proof {
         let start = &self.work.kept_cells[start.range()];
         if self.work.cells.iter().all(|cell| start.contains(cell)) {
             return Ok(());

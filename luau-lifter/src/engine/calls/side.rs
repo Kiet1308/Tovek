@@ -7,7 +7,10 @@
 //! value as long as no script code ran since it was stored. [`Held::epoch`]
 //! tells the contents after different calls apart.
 
-use super::constant::{Const, Pool};
+use super::{
+    constant::{Const, Pool},
+    ends::Handed,
+};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Program, ssa::*},
@@ -131,12 +134,29 @@ struct Cell {
     written: Last,
 }
 
+/// What happens to the registers closures share, in order.
+struct Shares {
+    /// The operations that end their variables, and from which register on.
+    closes: Vec<(u32, Reg)>,
+    /// By register, the operations that store in it.
+    stores: Vec<(Reg, u32)>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Taken {
+    Never,
+    Copied,
+    /// With its variable, which something stores in.
+    Shared,
+}
+
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
     /// The registers closures share, and whether one of them stores in it: no
     /// call changes the others.
     cells: Vec<(Reg, bool, OnceCell<Cell>)>,
+    told: OnceCell<Shares>,
     noise: OnceCell<Last>,
     /// By block: the start of the loop around it, or of the next one out if it
     /// starts one itself.
@@ -145,9 +165,15 @@ pub(super) struct Side<'a> {
     /// passes it for stand right behind it, and the end of those.
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
-    captured: OnceCell<Vec<bool>>,
+    captured: OnceCell<Vec<Taken>>,
+    /// The first and the last block of each loop.
+    loops: OnceCell<Vec<(BlockId, BlockId)>>,
+    /// By recorded range: how many values it has.
+    ranged: OnceCell<Vec<u32>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
+    /// By operation: whether it runs while the items of a list are made.
+    listed: OnceCell<Vec<bool>>,
 }
 
 impl<'a> Side<'a> {
@@ -165,7 +191,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new() }
+        Self { ir, program, cells, told: OnceCell::new(), noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), loops: OnceCell::new(), ranged: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -185,27 +211,34 @@ impl<'a> Side<'a> {
         let (.., cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
         Some(cell.get_or_init(|| {
             let ir = &self.ir;
-            let ops = 0..ir.ops.len() as u32;
-            let closes = |op: u32| matches!(ir.op(OpId(op)).effect, Effect::Close(from) if from <= reg);
-            let captures = |op: u32| {
-                let captures = self.captures(OpId(op));
-                captures.iter().any(|capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg))
-            };
-            let captured = ops.clone().filter_map(|op| match captures(op) {
-                true => Some((op, 1)),
-                false => closes(op).then_some((op, 0)),
-            });
-            let written = ir.values[..ir.joins as usize].iter().filter(|value| value.reg == reg);
-            let written = written.filter_map(|value| match value.definition {
-                Definition::Result(op) => Some(op.0),
-                _ => None,
-            });
+            let Shares { closes, stores } = self.told.get_or_init(|| self.look_at_shared());
+            let closes = || closes.iter().filter(|close| close.1 <= reg).map(|close| close.0);
+            let shared = |capture: &Capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg);
+            let captures = ir.closures.iter().filter(|site| ir.captures[site.captures.range()].iter().any(shared));
+            let mut captured: Vec<(u32, u32)> = captures.map(|site| (site.op.0, 1)).chain(closes().map(|op| (op, 0))).collect();
+            captured.sort_unstable();
+            let first = stores.partition_point(|store| store.0 < reg);
+            let written = stores[first..].iter().take_while(|store| store.0 == reg).map(|store| store.1);
             Cell {
-                captured: Last::any(ir, captured.collect()),
-                closed: Last::of(ir, self.around(), ops.filter(|&op| closes(op))),
+                captured: Last::any(ir, captured),
+                closed: Last::of(ir, self.around(), closes()),
                 written: Last::of(ir, self.around(), written),
             }
         }))
+    }
+
+    fn look_at_shared(&self) -> Shares {
+        let ir = &self.ir;
+        let mut shared = [false; 256];
+        self.cells.iter().for_each(|cell| shared[usize::from(cell.0.0)] = true);
+        let close = |(op, at): (&Op, u32)| if let Effect::Close(from) = op.effect { Some((at, from)) } else { None };
+        let store = |value: &Value| match value.definition {
+            Definition::Result(op) if shared[usize::from(value.reg.0)] => Some((value.reg, op.0)),
+            _ => None,
+        };
+        let mut stores: Vec<(Reg, u32)> = ir.values[..ir.joins as usize].iter().filter_map(store).collect();
+        stores.sort_unstable();
+        Shares { closes: ir.ops.iter().zip(0..).filter_map(close).collect(), stores }
     }
 
     /// The loops, inner ones first: each is the blocks from which control gets to
@@ -271,7 +304,12 @@ impl<'a> Side<'a> {
             _ if op.form == Form::Dead || !self.ir.block(op.block).live => false,
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
-            _ => false,
+            // Only what is in a metatable, which globals and lists have none of.
+            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => false,
+            // Lines prove that it is a copy. There Luau itself reads a variable
+            // of the caller behind such an operation that the function reads
+            // before it.
+            _ => !self.program.lines_tell() && matches!(op.effect, Effect::Lookup | Effect::Store | Effect::Dynamic),
         }
     }
 
@@ -286,7 +324,7 @@ impl<'a> Side<'a> {
             return !matches!(builtin, 1 | 63 | PCALL | XPCALL);
         }
         let Some(maker) = self.ir.maker(self.ir.operands(id)[0]) else { return false };
-        let word = Word::from(self.ir.word(maker));
+        let word = self.ir.word(maker);
         if word.code != LOP_GETIMPORT {
             return false;
         }
@@ -374,6 +412,36 @@ impl<'a> Side<'a> {
         (now != self.noise(made)).then_some(now)
     }
 
+    /// Whether an operation runs between the items of a list, where no
+    /// statement can stand.
+    pub fn in_list(&self, id: OpId) -> bool {
+        self.listed.get_or_init(|| {
+            let ir = &self.ir;
+            let mut ends = vec![0; ir.ops.len()];
+            for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| ir.op(op).code == LOP_SETLIST) {
+                // Nothing leads to one without operands.
+                if let Some(table) = ir.operands(op).first().and_then(|&table| ir.maker(table)) {
+                    ends[table.index()] = op.0;
+                }
+            }
+            let mut end = 0;
+            ends.iter().zip(0..).map(|(&last, op)| {
+                end = end.max(last);
+                op < end
+            }).collect()
+        })[id.index()]
+    }
+
+    /// Whether an operation stores in a shared variable there: the compiler
+    /// put a function in place of its call.
+    pub fn stores_in_list(&self, id: OpId) -> bool {
+        let written = self.ir.op(id).writes;
+        written.len() == 1
+            && self.shares()
+            && self.shared(self.ir.values[written.start as usize].reg, self.before(id))
+            && self.in_list(id)
+    }
+
     /// What a register that closures share holds at some point: a value, or
     /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
@@ -408,13 +476,45 @@ impl<'a> Side<'a> {
         (start..end).contains(&below[then_block.index()].0)
     }
 
-    /// Whether some closure of the function has a value.
-    pub fn captured(&self, value: ValueId) -> bool {
+    /// Whether the scope of what an operation makes may reach to another one: a
+    /// variable of a loop is not there behind it. One that never goes round is
+    /// written as a loop too.
+    pub fn reaches(&self, made: OpId, to: OpId) -> bool {
+        let loops = self.loops.get_or_init(|| {
+            let back = self.ir.edges.iter().filter(|edge| edge.target <= edge.source);
+            back.map(|edge| (edge.target, edge.source)).collect()
+        });
+        let (made, to) = (self.ir.op(made).block, self.ir.op(to).block);
+        let within = |of: BlockId, &(head, latch): &(BlockId, BlockId)| (head..=latch).contains(&of);
+        loops.iter().all(|lasting| !within(made, lasting) || within(to, lasting))
+    }
+
+    /// Whether the variable of a value may hold another one: something stores in
+    /// it, here or in a closure. Luau copies no function that is in one, and
+    /// the name may mean another function by then.
+    pub fn changes(&self, value: ValueId) -> bool {
+        let &Value { joined, range, .. } = self.ir.value(value);
+        let count = || {
+            let mut counts = vec![0u32; self.ir.ranges.len()];
+            for value in self.ir.values.iter().filter(|value| value.range.known()) {
+                counts[value.range.index()] += 1;
+            }
+            counts
+        };
+        joined != 0
+            || self.captured(value) == Taken::Shared
+            || range.known() && self.ranged.get_or_init(count)[range.index()] > 1
+    }
+
+    /// How the closures of the function have a value.
+    pub fn captured(&self, value: ValueId) -> Taken {
         self.captured.get_or_init(|| {
-            let mut captured = vec![false; self.ir.values.len()];
+            let mut captured = vec![Taken::Never; self.ir.values.len()];
             for capture in &self.ir.captures {
-                if let Capture::Value(value) | Capture::Shared(value) = *capture {
-                    captured[value.index()] = true;
+                match *capture {
+                    Capture::Value(value) => captured[value.index()] = Taken::Copied,
+                    Capture::Shared(value) => captured[value.index()] = Taken::Shared,
+                    Capture::Parent(_) => {}
                 }
             }
             captured
@@ -449,22 +549,22 @@ impl<'a> Side<'a> {
 
     // ---- operations in one form
 
-    /// The arguments of a call that was put back, but for those its function
-    /// never looks at.
-    pub fn handed(&self, id: OpId) -> Vec<Option<Result<ValueId, Const<'a>>>> {
+    /// The arguments of a call that was put back.
+    pub fn handed(&self, id: OpId) -> Vec<Handed<'a>> {
         let Form::Restored(at) = self.ir.op(id).form else { return Vec::new() };
         let call = &self.ir.restored[at as usize];
         let mut values = self.ir.operands(id).iter().skip(usize::from(matches!(call.callee, Callee::Made(_))));
-        call.arguments.iter().map(|argument| Some(Err(match *argument {
-            Place::Made { .. } | Place::Entered { .. } => return Some(Ok(*values.next().expect("read by the call"))),
-            Place::Nothing | Place::Rest => return None,
+        call.arguments.iter().map(|argument| Handed::Constant(match *argument {
+            Place::Made { .. } | Place::Entered { .. } => return Handed::Value(*values.next().expect("read by the call")),
+            Place::Nothing | Place::Rest => return Handed::Nothing,
+            Place::Unsaid => return Handed::Unsaid,
             Place::Nil => Const::Nil,
             Place::Boolean(value) => Const::Boolean(value),
             Place::Number(value) => Const::number(value),
             Place::Integer(value) => Const::Integer(value),
             Place::String(text) => Const::String(text),
             Place::Constant(id, at) => Pool::constant(&self.program.function(id).constants[at as usize]),
-        }))).collect()
+        })).collect()
     }
 
     pub fn constant(&self, id: OpId) -> Option<&'a Constant> {
@@ -496,7 +596,7 @@ impl<'a> Side<'a> {
 
     pub fn question(&self, id: OpId) -> Option<Question> {
         let op = self.ir.op(id);
-        let word = Word::from(self.ir.word(id));
+        let word = self.ir.word(id);
         let (asks, holds) = match op.code {
             LOP_JUMPIF => (Ask::Truth, true),
             LOP_JUMPIFNOT => (Ask::Truth, false),

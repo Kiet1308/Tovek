@@ -1,7 +1,7 @@
 //! Operations that are statements, and values that go to variables.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 impl Builder<'_, '_> {
     /// Says what an operation says in the program.
@@ -27,11 +27,11 @@ impl Builder<'_, '_> {
     /// Keeps what an operation gives for its reader.
     fn hold(&mut self, id: OpId, value: Id) {
         let op = self.ir.op(id);
-        for at in op.writes.range() {
-            self.work.built[at] = value;
-        }
-        if op.writes.is_empty() && op.produces.known() {
-            self.work.packs[op.produces.index()] = value;
+        match op.writes.len() {
+            0 if op.produces.known() => self.work.packs[op.produces.index()] = value,
+            0 => {}
+            1 => self.work.built[op.writes.start as usize] = value,
+            _ => self.work.built[op.writes.range()].fill(value),
         }
     }
 
@@ -39,11 +39,10 @@ impl Builder<'_, '_> {
     pub(super) fn stored_in(&mut self, value: ValueId) -> Local {
         match self.plan.variable[value.index()] {
             VarId::NONE => {
-                self.work.holds.push(NO_FUNCTION);
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 Local(self.tree.locals.len() as u32 - 1)
             }
-            var => self.work.locals[var.index()],
+            var => self.local_of(var),
         }
     }
 
@@ -98,22 +97,39 @@ impl Builder<'_, '_> {
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
 
+    /// How many values a variable takes.
+    fn stores(&mut self, var: VarId) -> u32 {
+        self.work.shape.counts.of(self.ir, self.plan, var).0
+    }
+
+    /// Whether a variable never holds anything but its one value: a closure may
+    /// store in one that is shared.
+    fn keeps_value(&mut self, var: VarId) -> bool {
+        self.stores(var) == 1 && !self.plan.vars[var.index()].shared
+    }
+
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
-        let local = self.work.locals[var.index()];
-        let only = self.work.stores[var.index()] == 1;
-        if only && self.program.exact {
-            self.work.folded.note(local, self.tree.expr(expr));
+        let local = self.local_of(var);
+        let made = self.tree.expr(expr);
+        if self.program.is_exact(self.ir.proto()) && self.keeps_value(var) {
+            self.work.folded.note(local, made);
         }
-        match self.tree.expr(expr) {
+        self.tree.locals[local.index()].constant = matches!(
+            made,
+            Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+        ) && self.stores(var) == 1;
+        match made {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
-                if only {
-                    self.work.holds[local.index()] = function;
+                if self.keeps_value(var) {
+                    self.holds(local, function);
                 }
             }
-            Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
+            Expr::Number(number) if !self.work.numbers.is_empty() && self.keeps_value(var) => {
+                self.work.numbers[var.index()] = number;
+            }
             _ => {}
         }
         if self.declares(value, at) {
@@ -140,7 +156,7 @@ impl Builder<'_, '_> {
             return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
         }
         self.note_store(target);
-        let target = self.push(target, Lines::default());
+        let target = self.place(target, Lines::default());
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
@@ -179,7 +195,6 @@ impl Builder<'_, '_> {
         let stmt = match self.tree.expr(value) {
             Expr::Call { .. } | Expr::Method { .. } => Stmt::Call(value),
             _ => {
-                self.work.holds.push(NO_FUNCTION);
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 let names = self.names(&[Local(self.tree.locals.len() as u32 - 1)]);
                 Stmt::Declare { names, values: self.list(&[value]) }
@@ -198,13 +213,14 @@ impl Builder<'_, '_> {
                 let value = self.read(id, op.reads.len() - 1);
                 self.assign(target, value, lines);
             }
+            LOP_SETLIST if op.consumes.known() => self.fill(id, lines),
             // A statement stands between the items and their table.
             LOP_SETLIST => {
-                let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
+                let first = self.ir.word(id).aux;
                 for at in 1..op.reads.len() {
                     let value = self.read(id, at);
                     let base = self.read(id, 0);
-                    let key = self.push(Expr::Number(f64::from(first) + at as f64 - 1.0), Lines::default());
+                    let key = self.tree.leaf(Expr::Number(f64::from(first) + at as f64 - 1.0));
                     self.assign(Expr::Index { base, key }, value, lines);
                 }
             }
@@ -216,12 +232,56 @@ impl Builder<'_, '_> {
         }
     }
 
+    /// The same with a call at the end, all results of which are items. Only
+    /// `table.pack` tells how many there are when some are nil.
+    fn fill(&mut self, id: OpId, lines: Lines) {
+        let start = self.work.drafts.len();
+        let base = self.work.list.len();
+        self.read_all(id, 1);
+        self.cut_last(base, None, true);
+        let args = self.take_list(base);
+        let [table, pack, n] = ["table", "pack", "n"].map(|name| {
+            self.tree.texts.push(name);
+            Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32 - 1)
+        });
+        let [items, at] = [false, true].map(|loops| {
+            self.tree.locals.push(Variable { register: u8::MAX, loops, ..Variable::default() });
+            Local(self.tree.locals.len() as u32 - 1)
+        });
+        let library = self.tree.leaf(Expr::Global(table));
+        let callee = self.push(Expr::Field { base: library, name: pack }, lines);
+        let packed = Expr::Call { callee, args: args.start, count: args.len as u16, marks: CallMarks::default() };
+        let packed = self.push(packed, lines);
+        let (names, values) = (self.names(&[items]), self.list(&[packed]));
+        self.draft(Stmt::Declare { names, values }, lines, 1, false);
+        let from = self.tree.leaf(Expr::Number(1.0));
+        let list = self.local(items);
+        let to = self.push(Expr::Field { base: list, name: n }, lines);
+        let body = self.work.drafts.len();
+        let key = self.local(at);
+        let list = self.local(items);
+        let value = self.push(Expr::Index { base: list, key }, lines);
+        let first = f64::from(self.ir.word(id).aux);
+        let mut key = self.local(at);
+        if first != 1.0 {
+            let before = self.tree.leaf(Expr::Number(first - 1.0));
+            key = self.push(Expr::Binary { op: Binary::Add, left: before, right: key }, lines);
+        }
+        let filled = self.read(id, 0);
+        self.assign(Expr::Index { base: filled, key }, value, lines);
+        let body = self.close_block(body, Around::Loop);
+        self.draft(Stmt::Count { local: at, from, to, step: NONE, body }, lines, 2, false);
+        let size = self.size_from(start) + 1;
+        let block = self.close_block(start, Around::Arm);
+        self.draft(Stmt::Do(block), lines, size, false);
+    }
+
     /// What a store writes to.
     fn target(&mut self, id: OpId) -> Expr {
         let ir = self.ir;
         let word = Word::from(ir.word(id));
         match ir.op(id).code {
-            LOP_SETGLOBAL => Expr::Global(self.text(id, ir.constant(id))),
+            LOP_SETGLOBAL => Expr::Global(self.name(id, word.aux as usize)),
             LOP_SETUPVAL => {
                 let local = self.upvalue(word.b);
                 self.tree.locals[local.index()].assigned = true;
@@ -273,7 +333,8 @@ impl Builder<'_, '_> {
             } else {
                 self.target(store)
             };
-            let target = self.push(target, Lines::default());
+            self.note_store(target);
+            let target = self.place(target, Lines::default());
             self.work.list.push(target);
         }
         let targets = self.take_list(base);
@@ -300,7 +361,8 @@ impl Builder<'_, '_> {
             let start = self.tree.bindings.len();
             for &store in stores {
                 let local = self.stored_in(of(self, store));
-                self.tree.locals[local.index()].assigned = self.work.stores.get(self.plan.variable[of(self, store).index()].index()).is_some_and(|&stores| stores > 1);
+                let var = self.plan.variable[of(self, store).index()];
+                self.tree.locals[local.index()].assigned = var.known() && self.stores(var) > 1;
                 self.tree.bindings.push(local);
             }
             let names = List { start: start as u32, len: stores.len() as u32 };

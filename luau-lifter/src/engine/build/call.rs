@@ -6,9 +6,13 @@
 use super::*;
 use crate::{builtins, deserializer::constant::Constant, engine::print};
 
+/// The builtin that makes a vector.
+const VECTOR: u8 = 54;
+
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
-        let op = *self.ir.op(id);
+        let ir = self.ir;
+        let op = ir.op(id);
         let lines = self.lines(id);
         let first = self.prefix(id);
         let base = self.work.list.len();
@@ -16,16 +20,50 @@ impl Builder<'_, '_> {
         self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)), op.consumes.known());
         let list = self.take_list(base);
         let count = list.len as u16;
+        // A method of a string gives one result and needs no parentheses. In a
+        // backtick string the printer has to know that it always gives one.
+        let shown = self.tree.list(list).last().copied().filter(|&last| {
+            op.code == LOP_NAMECALL && matches!(self.tree.expr(last), Expr::Method { .. }) && self.is_single(last)
+        });
+        if let Some(last) = shown {
+            let one = self.push(Expr::One(last), Lines::default());
+            self.tree.args[list.range()][list.len as usize - 1] = one;
+        }
+        let guarded = self.guarded(id, first);
         let expr = if op.code == LOP_NAMECALL {
-            let ir = self.ir;
-            Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
+            let name = self.name(id, value::key_of(Word::from(ir.word(id))));
+            Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }
         } else {
-            let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
+            let marks = CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), single: false };
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
-        self.argument_lines(id, call);
+        self.tree.restored.extend(guarded.map(|function| (call, function)));
+        // Any other call takes it as it was.
+        if let Some(last) = shown
+            && !print::is_backtick(self.tree, &self.program.chunk.string_table, call)
+        {
+            self.tree.args[list.range()][list.len as usize - 1] = last;
+        }
+        self.argument_lines(id);
         call
+    }
+
+    /// The function of a call the VM had put a copy beside.
+    fn guarded(&mut self, id: OpId, callee: Id) -> Option<FnId> {
+        let calls = &self.program.guarded;
+        if calls.is_empty() {
+            return None;
+        }
+        let at = (self.ir.proto as usize, self.ir.op(id).pc.index());
+        let proto = calls[calls.binary_search_by_key(&at, |call| (call.caller, call.pc)).ok()?].callee;
+        // Two functions with the same code do the same: a copy fits both.
+        let code = |proto: usize| &self.program.chunk.functions[proto].instructions;
+        if self.known(callee).is_some_and(|known| known.index() != proto && code(known.index()) != code(proto)) {
+            self.fail(id, "a copy of another function than the one that is called");
+        }
+        let function = self.tree.functions.iter().position(|function| function.proto as usize == proto);
+        Some(FnId(function.unwrap_or(0) as u32))
     }
 
     /// A call put back over the copy of the function.
@@ -35,7 +73,7 @@ impl Builder<'_, '_> {
         let (function, holder) = self.called(id, call);
         let mut callee = self.local(holder);
         if let Some(name) = call.member {
-            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+            callee = self.tree.around(Expr::Field { base: callee, name: Text(name) }, Lines::default(), callee);
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
@@ -47,10 +85,10 @@ impl Builder<'_, '_> {
                     self.work.list.push(id);
                     continue;
                 }
-                Place::Nil | Place::Nothing => Expr::Nil,
+                Place::Nil | Place::Nothing | Place::Unsaid => Expr::Nil,
                 Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
-                Place::Number(number) => Expr::Number(number),
+                Place::Number(number) => self.number(number),
                 Place::Integer(number) => Expr::Integer(number),
                 Place::String(text) => Expr::String(Text(text)),
                 Place::Constant(proto, constant) => {
@@ -58,7 +96,7 @@ impl Builder<'_, '_> {
                     self.constant(id, constants.get(constant as usize))
                 }
             };
-            let id = self.push(expr, Lines::default());
+            let id = self.tree.leaf(expr);
             self.work.list.push(id);
         }
         // What is not passed is nil. The first one stays: it says that the
@@ -100,7 +138,7 @@ impl Builder<'_, '_> {
             || (single || within.is_some_and(|(_, callee)| self.takes_no_more(callee, count)))
                 && !within.is_some_and(|(call, _)| self.copies_early(call, last));
         if !bare || backtick {
-            let one = self.push(Expr::One(last), Lines::default());
+            let one = self.tree.around(Expr::One(last), Lines::default(), last);
             *self.work.list.last_mut().expect("it was there") = one;
         } else if single {
             self.mark_single(last);
@@ -122,6 +160,7 @@ impl Builder<'_, '_> {
     fn copies_early(&self, call: OpId, last: Id) -> bool {
         let op = self.ir.op(call);
         op.builtin.is_some()
+            && self.shares
             && self.tree.expr(last) != Expr::VarArg
             && self.plan.operands(op)[1..].iter().any(|&value| self.plan.var(value).is_some_and(|var| var.shared))
     }
@@ -178,15 +217,28 @@ impl Builder<'_, '_> {
     /// when a later one may have stored into the variable of an earlier one.
     fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
         let op = self.ir.op(id);
-        if op.builtin.is_some() {
+        if op.builtin == Some(VECTOR) {
             return false;
+        }
+        if op.builtin.is_some() {
+            // A call of constants Luau works out by itself, whoever replaced
+            // the function. It copies this one to places that give some.
+            let constant = |&arg: &Id| match self.tree.expr(arg) {
+                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::String(_) => true,
+                Expr::Local(local) => self.ir.copied && self.tree.locals[local.index()].parameter,
+                _ => false,
+            };
+            return self.program.replaceable
+                && self.program.optimized
+                && !args.is_empty()
+                && self.tree.list(args).iter().all(constant);
         }
         if !self.program.standard() {
             // Where a host replaces the function, a fast call gives another
             // number of results.
             return self.program.optimized && self.imported(id).is_some_and(builtins::is_fast);
         }
-        if op.reads.len() < 3 {
+        if !self.shares || op.reads.len() < 3 {
             return false;
         }
         let shared = |value: &ValueId| self.plan.var(*value).is_some_and(|var| var.shared);

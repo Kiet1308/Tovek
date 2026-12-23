@@ -32,6 +32,17 @@ pub enum Constant {
 }
 
 impl Constant {
+    /// Whether a table can have it for a key: a store to any other raises.
+    pub(crate) fn is_key(&self) -> bool {
+        match *self {
+            Self::Nil => false,
+            Self::Number(number) => !number.is_nan(),
+            Self::Vector(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
+            Self::VectorD(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
+            _ => true,
+        }
+    }
+
     pub(crate) fn parse(reader: &mut Reader<'_>, version: u8) -> Read<Self> {
         let double = |reader: &mut Reader<'_>| reader.array().map(f64::from_le_bytes);
         let single = |reader: &mut Reader<'_>| reader.array().map(f32::from_le_bytes);
@@ -56,7 +67,7 @@ impl Constant {
                 let negative = reader.byte()? != 0;
                 let magnitude = reader.wide()?;
                 if magnitude > (i64::MAX as u64) + u64::from(negative) {
-                    return Err("an integer does not fit 64 bits");
+                    return Err(&"an integer does not fit 64 bits");
                 }
                 Self::Integer(if negative { (magnitude as i64).wrapping_neg() } else { magnitude as i64 })
             }
@@ -65,12 +76,12 @@ impl Constant {
                 reader.number()?;
                 let (properties, methods) = (reader.number()?, reader.number()?);
                 let members = properties.checked_add(methods).filter(|&members| members <= reader.rest().len());
-                for _ in 0..members.ok_or("a list is longer than the bytecode")? {
+                for _ in 0..members.ok_or(&"a list is longer than the bytecode")? {
                     reader.number()?;
                 }
                 Self::ClassShape
             }
-            _ => return Err("a constant of an unknown kind"),
+            _ => return Err(&"a constant of an unknown kind"),
         })
     }
 }

@@ -16,7 +16,7 @@ pub(super) enum Layout {
 }
 
 fn alone(value: Id) -> Operand {
-    Operand { operator: "", value, grouped: false, place: Place::Alone }
+    Operand { operator: Sign::NONE, value, grouped: false, place: Place::Alone }
 }
 
 /// How strongly the parts of an expression hold together, from [`Expr::Or`]
@@ -44,26 +44,51 @@ fn strength(op: Binary) -> u8 {
     }
 }
 
-pub(super) fn operator(op: Binary) -> &'static str {
-    match op {
-        Binary::Equal => " == ",
-        Binary::NotEqual => " ~= ",
-        Binary::Less => " < ",
-        Binary::LessEqual => " <= ",
-        Binary::Greater => " > ",
-        Binary::GreaterEqual => " >= ",
-        Binary::Concat => " .. ",
-        Binary::Add => " + ",
-        Binary::Sub => " - ",
-        Binary::Mul => " * ",
-        Binary::Div => " / ",
-        Binary::IDiv => " // ",
-        Binary::Mod => " % ",
-        Binary::Pow => " ^ ",
+/// An operator with the spaces around it. All of it is copied at once, and what
+/// is too much falls off again: see [`super::literal::write`].
+#[derive(Clone, Copy)]
+pub(super) struct Sign {
+    bytes: [u8; 8],
+    length: u8,
+}
+
+impl Sign {
+    const NONE: Self = Self::new("");
+    const AND: Self = Self::new(" and ");
+    const OR: Self = Self::new(" or ");
+
+    const fn new(text: &str) -> Self {
+        let mut sign = Self { bytes: [b' '; 8], length: text.len() as u8 };
+        let mut at = 0;
+        while at < text.len() {
+            sign.bytes[at] = text.as_bytes()[at];
+            at += 1;
+        }
+        sign
+    }
+
+    pub fn of(op: Binary) -> Self {
+        // In the order of the operators.
+        const ALL: [Sign; 14] = [
+            Sign::new(" == "), Sign::new(" ~= "), Sign::new(" < "), Sign::new(" <= "), Sign::new(" > "), Sign::new(" >= "),
+            Sign::new(" .. "), Sign::new(" + "), Sign::new(" - "), Sign::new(" * "), Sign::new(" / "), Sign::new(" // "),
+            Sign::new(" % "), Sign::new(" ^ "),
+        ];
+        ALL[op as usize]
+    }
+
+    pub fn text(&self) -> &str {
+        std::str::from_utf8(&self.bytes[..usize::from(self.length)]).expect("plain letters")
     }
 }
 
 impl<const SEEN: bool> Printer<'_, SEEN> {
+    fn sign(&mut self, sign: Sign) {
+        let end = self.out.len() + usize::from(sign.length);
+        self.out.extend_from_slice(&sign.bytes);
+        self.out.truncate(end);
+    }
+
     pub(super) fn value(&mut self, id: Id) -> Print {
         if self.out.len() > self.limit {
             return Err(Stop::Over);
@@ -165,12 +190,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// `behind`: the columns of what stands on its last line for certain.
-    fn prefix(&mut self, id: Id, behind: usize) -> Print {
+    fn prefix(&mut self, id: Id, behind: impl Fn(&Self) -> usize) -> Print {
         let groups = self.prefix_groups(id);
         if !groups || !self.is_chain(id) || self.trying() {
             return self.grouped(groups, id);
         }
-        if self.fits(Mode::Loose, self.room(WIDTH), behind, |p| p.grouped(true, id))? {
+        if self.fits(Mode::Loose, self.room(WIDTH), behind(self), |p| p.grouped(true, id))? {
             return Ok(());
         }
         self.byte(b'(');
@@ -183,18 +208,21 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// Fields and indexes.
     fn path(&mut self, id: Id) -> Print {
-        let base = self.steps.len();
+        let start = self.steps.len();
         let mut at = id;
         while let Expr::Field { base, .. } | Expr::Index { base, .. } = self.tree.expr(at) {
             self.steps.push(at);
             at = base;
         }
-        let behind = self.steps[base..].iter().map(|&step| match self.tree.expr(step) {
-            Expr::Field { name, .. } => self.text_of(name).len() + 1,
-            _ => 1,
-        });
-        self.prefix(at, behind.sum())?;
-        while self.steps.len() > base
+        match self.tree.expr(at) {
+            Expr::Local(local) => self.local(local, Role::Read),
+            Expr::Global(name) => self.global(name)?,
+            _ => self.prefix(at, |p| {
+                let step = |&step: &Id| if let Expr::Field { name, .. } = p.tree.expr(step) { p.text_of(name).len() + 1 } else { 1 };
+                p.steps[start..].iter().map(step).sum()
+            })?,
+        }
+        while self.steps.len() > start
             && let Some(step) = self.steps.pop()
         {
             match self.tree.expr(step) {
@@ -420,7 +448,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
         let Expr::Method { object, name, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.prefix(object, self.text_of(name).len() + 2)?;
+        self.prefix(object, |p| p.text_of(name).len() + 2)?;
         let below = self.source.method_below(id, object);
         if below {
             self.line_break()?;
@@ -434,7 +462,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// `:name(a, b)`.
     fn method_end(&mut self, id: Id, layout: Layout) -> Print {
-        let Expr::Method { name, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        let Expr::Method { name, args, count, restored, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        if restored {
+            self.restored += 1;
+            self.at.site.due = true;
+        }
         self.byte(b':');
         self.plain(name);
         self.arguments(id, List { start: args, len: u32::from(count) }, layout, Place::Alone)
@@ -473,7 +505,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
         }
         let mut attached = matches!(self.tree.expr(receiver), Expr::Local(_) | Expr::Global(_));
-        self.prefix(receiver, 0)?;
+        self.prefix(receiver, |_| 0)?;
         let level = self.at.level;
         for step in (base..self.steps.len()).rev() {
             // Behind the bracket of arguments that took lines: `):Play()`.
@@ -581,7 +613,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Expr::Binary { op, left, right } => {
                 let (a, b) = self.groups(op, left, right);
                 let place = Place::of(op);
-                self.work.push(Operand { operator: operator(op), value: right, grouped: b, place });
+                self.work.push(Operand { operator: Sign::of(op), value: right, grouped: b, place });
                 self.work.push(Operand { operator: operand.operator, value: left, grouped: a, place });
                 return true;
             }
@@ -593,8 +625,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         for (at, &value) in tree.list(list).iter().enumerate().rev() {
             let operator = match own {
                 _ if at == 0 => operand.operator,
-                AND => " and ",
-                _ => " or ",
+                AND => Sign::AND,
+                _ => Sign::OR,
             };
             let grouped = self.strength_of(value, Place::Alone) <= own;
             self.work.push(Operand { operator, value, grouped, place: Place::Alone });
@@ -604,17 +636,31 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// A chain on one line, with every chain in it that needs no parentheses.
     fn flat_chain(&mut self, id: Id) -> Print {
+        // Most have two operands that are none.
+        if let Expr::Binary { op, left, right } = self.tree.expr(id)
+            && !self.unfolds(left)
+            && !self.unfolds(right)
+        {
+            let ((a, b), place) = (self.groups(op, left, right), Place::of(op));
+            self.single(Operand { operator: Sign::NONE, value: left, grouped: a, place })?;
+            self.sign(Sign::of(op));
+            return self.single(Operand { operator: Sign::NONE, value: right, grouped: b, place });
+        }
         let base = self.work.len();
         self.work.push(alone(id));
         while self.work.len() > base
             && let Some(operand) = self.work.pop()
         {
             if !self.unfold(operand, None) {
-                self.put(operand.operator);
+                self.sign(operand.operator);
                 self.single(operand)?;
             }
         }
         Ok(())
+    }
+
+    fn unfolds(&self, id: Id) -> bool {
+        matches!(self.tree.expr(id), Expr::Binary { .. } | Expr::And(_) | Expr::Or(_))
     }
 
     /// An operand on one line, without its operator.
@@ -706,7 +752,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         if below {
             self.line_break()?;
             self.indent();
-            self.put(operand.operator.trim_start());
+            self.put(operand.operator.text().trim_start());
         }
         self.operand(operand, deeper)
     }
@@ -732,7 +778,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
         if opener.is_empty() {
             // The first one goes on where those behind it stand.
-            return self.hang(id, if operand.operator.is_empty() { deeper } else { 1 });
+            return self.hang(id, if operand.operator.length == 0 { deeper } else { 1 });
         }
         self.put(opener);
         self.below(inner)?;
@@ -843,7 +889,7 @@ fn is_string_format(tree: &Tree, strings: &[&[u8]], object: Id, name: Text) -> b
 /// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
 /// placeholder takes any value, and every one has its argument.
 pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> bool {
-    let Expr::Method { object, name, args, count } = tree.expr(id) else { return false };
+    let Expr::Method { object, name, args, count, .. } = tree.expr(id) else { return false };
     if !is_string_format(tree, strings, object, name) {
         return false;
     }

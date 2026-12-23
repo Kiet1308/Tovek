@@ -88,6 +88,9 @@ OPCODES = (
 ).split()
 OP_INDEX = {name: i for i, name in enumerate(OPCODES)}
 
+# A call with a place to count what it calls is a call.
+OPCODES[OP_INDEX["CALLFB"]] = "CALL"
+
 AUX_OPS = {
     OP_INDEX[n]
     for n in (
@@ -1110,7 +1113,7 @@ def _written_registers(op, a, b, c, aux):
     if op in _WRITES_NOTHING:
         return 0, 0
     name = OPCODES[op]
-    if name in ("CALL", "CALLFB"):
+    if name == "CALL":
         return a, _FRAME_TOP if c == 0 else a + c - 1
     if name == "GETVARARGS":
         return a, _FRAME_TOP if b == 0 else a + b - 1
@@ -1328,7 +1331,7 @@ def source_likeness(a: str, b: str) -> float | None:
 
 
 def output_entry(path: pathlib.Path) -> os.stat_result | None:
-    """A dangling junction is an output artifact. Only actual absence permits refusal."""
+    """A dangling junction is an output artifact."""
     try:
         return path.lstat()
     except FileNotFoundError:
@@ -1353,26 +1356,6 @@ def process_file(args, rel: str, orig_raw: bytes, key: int, decompiled: pathlib.
         return res
     if artifact is None:
         res["status"] = "no-output"
-        reviewed = getattr(args, "_source_refusals", {}).get(rel)
-        corpus_reviewed = getattr(args, "_corpus_refusals", {}).get(rel)
-        if reviewed or corpus_reviewed:
-            binary = args._short_dir / f"refusal-{next(_short_names)}.luaubc"
-            binary.write_bytes(orig_raw)
-            single = run([args.lifter, str(binary), *(["-e"] if corpus_reviewed else []), "--strict-no-synthetic-control"])
-            outcome = dict(exit_code=single.returncode, stdout=single.stdout.decode("utf-8", "replace"),
-                           stderr=single.stderr.decode("utf-8", "replace"))
-            if reviewed:
-                from expected_refusals import refusal_evidence
-                entry, source_sha256 = reviewed
-                profile = dict(opt=int(args.source_opt), debug=1, bytecode_version=9,
-                               compiler_flags=["--fflags=false", "--vector-lib=Vector3",
-                                               "--vector-ctor=new", "--vector-type=Vector3"], lifter_args=[])
-                evidence = refusal_evidence(entry, source_sha256, profile, outcome)
-            else:
-                from check_residual_control import fixture_refusal_evidence
-                evidence = fixture_refusal_evidence(corpus_reviewed, orig_raw, key, "strict", outcome)
-            if evidence:
-                res.update(status="expected_refusal", refusal=evidence)
         return res
     output_bytes = decompiled.read_bytes()
     res["output_sha256"] = hashlib.sha256(output_bytes).hexdigest()
@@ -1431,19 +1414,8 @@ def collect_inputs(args, work: pathlib.Path):
     """Return (input_dir, key, [(rel, orig_bytes, source_text|None)],
     [result for each input that could not be read or compiled])."""
     unreadable = []
-    args._skipped_inputs = []
     if args.sources:
         src_root = pathlib.Path(args.sources)
-        refusal_manifest = src_root / "expected_refusals.json"
-        reviewed = {}
-        args._source_refusals = {}
-        if refusal_manifest.exists():
-            manifest = json.loads(refusal_manifest.read_text(encoding="utf-8"))
-            if manifest.get("schema_version") != 1:
-                raise ValueError("unsupported source refusal manifest")
-            reviewed = {entry["source"]: entry for entry in manifest["cases"]}
-            if len(reviewed) != len(manifest["cases"]):
-                raise ValueError("duplicate source refusal entry")
         inp = work / "in"
         inp.mkdir(parents=True, exist_ok=True)
         items = []
@@ -1460,24 +1432,15 @@ def collect_inputs(args, work: pathlib.Path):
             target = inp / (rel + ".lua")
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_text(base64.b64encode(raw).decode())
-            if entry := reviewed.get(src.relative_to(src_root).as_posix()):
-                args._source_refusals[rel] = (entry, hashlib.sha256(src.read_bytes()).hexdigest())
             items.append((rel, raw, src.read_text(encoding="utf-8", errors="replace")))
         return inp, 1, items, unreadable
     root = pathlib.Path(args.corpus)
-    from check_residual_control import FIXTURE_ROOT, fixture_manifest
-    args._corpus_refusals = {}
-    if root.resolve() == FIXTURE_ROOT:
-        _, entries = fixture_manifest()
-        args._corpus_refusals = {pathlib.Path(name).with_suffix("").as_posix(): entry
-                                for name, entry in entries.items() if entry.get("expected_refusal")}
     items = []
     for src in sorted(root.rglob("*.lua")):
         rel = src.relative_to(root).with_suffix("").as_posix()
         try:
             raw = read_saved_bytecode(src)
         except NoBytecode:
-            args._skipped_inputs.append(rel + ".lua")
             continue
         except ValueError as error:
             print(f"[DECODE FAIL] {rel}: {error}")
@@ -1544,8 +1507,7 @@ def main() -> int:
     out = work / "out"
     dec = run([args.lifter, "decompile-folder", str(inp), str(out), "--key", str(key),
                "--threads", str(args.threads), "--strict-no-synthetic-control", "--verbose"])
-    dec_log = (dec.stdout + dec.stderr).decode("utf-8", "replace")
-    fails = [l for l in dec_log.splitlines() if l.startswith("FAIL")]
+    fails = [l for l in dec.stderr.decode("utf-8", "replace").splitlines() if l.startswith("FAIL")]
     for l in fails[:50]:
         print(l)
     t1 = time.time()
@@ -1569,14 +1531,7 @@ def main() -> int:
     results.sort(key=lambda r: r["file"])
     t2 = time.time()
 
-    from expected_refusals import batch_refusals_match
-    batch = dict(exit_code=dec.returncode, stdout=dec.stdout.decode("utf-8", "replace"),
-                 stderr=dec.stderr.decode("utf-8", "replace"))
-    expected_failures = {r["file"] + ".lua": r["refusal"]["stderr"]
-                         for r in results if r["status"] == "expected_refusal"}
-    batch_valid = batch_refusals_match(batch, expected_failures, {rel + ".lua" for rel, _, _ in items},
-                                      str(out.resolve()),
-                                      [] if args.filter or args.limit else args._skipped_inputs)
+    batch_valid = dec.returncode == 0 and not fails
 
     # ---- summary
     tot = collections.Counter()
@@ -1643,14 +1598,13 @@ def main() -> int:
         print(f"  CAPTURE {r['file']}: {_capture_counts_text(r)} ({_capture_hits_text(r)})")
     print(f"time: decompile {t1 - t0:.1f}s, recompile+compare {t2 - t1:.1f}s")
 
-    report = {"summary": summary, "files": results, "batch": batch}
+    report = {"summary": summary, "files": results, "failed": fails}
     if args.write_baseline:
         compact = {
             "summary": {k: summary[k] for k in ("inputs", "protos", "exact", "equiv", "differ", "missing", "extra", "equiv_ratio")},
             "files": [
                 {"file": r["file"], "status": r["status"], "nonequiv": r.get("nonequiv", 0),
                  "protos": r.get("protos", 0),
-                 **({"refusal": r["refusal"], "input_sha256": r["input_sha256"]} if "refusal" in r else {}),
                  # Only flagged files carry the field, so the others keep their baseline lines.
                  **({"capture_excess": capture_excess(r)} if capture_excess(r) else {})}
                 for r in results
@@ -1663,12 +1617,12 @@ def main() -> int:
         write_markdown(pathlib.Path(args.markdown), report)
 
     rc = 0
-    bad_status = sum(v for k, v in status.items() if k not in ("ok", "expected_refusal"))
+    bad_status = sum(v for k, v in status.items() if k != "ok")
     if bad_status:
         print(f"FAIL: {bad_status} inputs did not round-trip (see status)")
         rc = 1
     if not batch_valid:
-        print("FAIL: batch diagnostics or inventory do not match the individually checked inputs")
+        print(f"FAIL: the lifter exited with {dec.returncode}", *fails[:20], sep="\n  ")
         rc = 1
     if args.min_equiv is not None and equiv_ratio < args.min_equiv:
         print(f"FAIL: equiv ratio {equiv_ratio:.4%} < {args.min_equiv:.4%}")

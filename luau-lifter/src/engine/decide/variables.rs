@@ -6,11 +6,12 @@
 //! simply used again is another variable: two short ones read better than one
 //! that means two things.
 
-use super::{webs::Webs, *};
+use super::{
+    operands::{CLOSE, COUNTS, EASY, MOVED, SEVERAL},
+    webs::Webs,
+    *,
+};
 use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
-
-/// What the opcodes of Roblox's bytecode are multiplied with.
-const ROBLOX: u8 = 203;
 
 #[derive(Default)]
 pub(super) struct Variables {
@@ -23,8 +24,11 @@ pub(super) struct Variables {
     ranged: Vec<ValueId>,
     /// (join, first and last block) of the choices that make one of its inputs.
     partial: Vec<(ValueId, BlockId, BlockId)>,
-    /// By register: what it held last, and the range that was written in.
+    /// By register below `top`: what it held last, and the range that was written
+    /// in.
     held: Vec<(ValueId, u32)>,
+    /// No register from here on holds anything.
+    top: usize,
     /// The same for what is read once, which may be no variable.
     passing: Vec<(ValueId, u32)>,
     /// By first value: the variable of all that belong together.
@@ -37,6 +41,11 @@ pub(super) struct Variables {
     stores: Vec<(VarId, OpId)>,
     /// Copies whose variable had the value before them.
     direct: Vec<OpId>,
+    /// Some store is one with the read of the old value.
+    pub compounds: bool,
+    /// Those that are a variable even if they are alone, in order; all of them if
+    /// that was not found out.
+    named: Vec<ValueId>,
     /// By first value: the last store into the variable.
     last: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
@@ -62,21 +71,26 @@ impl Variables {
         self.inside(ir, operands, plan);
         self.recorded(ir, operands, webs, plan);
         self.direct.clear();
+        self.compounds = false;
         if style != Style::Plain {
-            assign::Finder { ir, operands, webs, plan, inner: &self.inner, direct: &mut self.direct }.find();
+            let Self { inner, direct, compounds, .. } = self;
+            assign::Finder { ir, operands, webs, plan, inner, direct, compounds }.find();
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
-        } else if !program.exact {
+            self.named.clear();
+        } else if program.is_exact(ir.proto()) {
+            self.named.clear();
+        } else {
             self.evidence(program, ir, style, operands, webs, plan, ranges);
         }
-        if style != Style::Plain && !program.exact {
+        if style != Style::Plain && !program.is_exact(ir.proto()) {
             self.copies(ir, operands, webs, plan);
         }
         self.number(ir, operands, webs, plan);
         self.direct.iter().for_each(|copy| plan.acts[copy.index()] = Act::Forward);
         assign::finish(plan);
-        self.stores(ir, plan);
+        self.stores(ir, plan, webs.any());
         for (copy, of) in self.copied.drain(..) {
             plan.variable[copy.index()] = plan.variable[of.index()];
         }
@@ -86,7 +100,8 @@ impl Variables {
     /// shares one: two names for one thing.
     fn copies(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
         self.counts.clear();
-        for (at, op) in ir.ops.iter().enumerate() {
+        for &id in &operands.moves {
+            let (at, op) = (id.index(), ir.op(id));
             if op.code != LOP_MOVE || plan.acts[at] != Act::Store || op.writes.len() != 1 {
                 continue;
             }
@@ -105,18 +120,18 @@ impl Variables {
             let (copy, of) = (ValueId(op.writes.start), ir.reads[op.reads.start as usize]);
             let steady = |webs: &mut Webs, value: ValueId| {
                 self.counts[webs.root(value).index()] == 1
-                    && !operands.shared[value.index()]
+                    && !operands.of[value.index()].shared
                     && !matches!(ir.value(value).definition, Definition::Join { .. })
             };
-            let named = operands.forced[of.index()] || ir.value(of).definition == Definition::Parameter;
+            let named = operands.of[of.index()].forced || ir.value(of).definition == Definition::Parameter;
             let named = named && steady(webs, of);
             // Stored for the last time above. A closure would see what a loop
             // stores on its next turn.
             let root = webs.root(of).index();
             let done = self.counts[root] > 1
                 && self.last[root].index() < at
-                && !operands.shared[of.index()]
-                && !operands.captured[copy.index()]
+                && !operands.of[of.index()].shared
+                && !operands.of[copy.index()].captured
                 && !plan.chosen[of.index()].known();
             if (named || done) && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) {
                 plan.acts[at] = Act::Nothing;
@@ -172,14 +187,14 @@ impl Variables {
         for choice in &plan.choices {
             for &read in ir.operands(choice.head) {
                 self.inner[read.index()] |=
-                    operands.reader[read.index()] == choice.head && !operands.forced[read.index()];
+                    operands.of[read.index()].reader == choice.head && !operands.of[read.index()].forced;
             }
             // The boolean of its comparison is loaded above that.
             let (head, last) = (ir.op(choice.head).block, choice.last);
             if let Definition::Join { block, .. } = ir.value(choice.output).definition {
                 for (&edge, &input) in ir.entries(block).iter().zip(ir.inputs(choice.output)) {
                     let source = ir.edges[edge.index()].source;
-                    self.inner[input.index()] |= (head..=last).contains(&source) && !operands.forced[input.index()];
+                    self.inner[input.index()] |= (head..=last).contains(&source) && !operands.of[input.index()].forced;
                 }
             }
             let first = ir.block(head).ops.end.max(done);
@@ -203,7 +218,7 @@ impl Variables {
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
-            let free = !operands.forced[at];
+            let free = !operands.of[at].forced;
             let apart = match value.definition {
                 Definition::Parameter => false,
                 Definition::Result(_) => {
@@ -233,7 +248,7 @@ impl Variables {
         self.counts.resize(ir.values.len(), 0);
         let of_loop = |value: &Value| matches!(value.definition, Definition::Result(op) if matches!(ir.op(op).form, Form::For { .. }));
         for (at, value) in ir.values.iter().enumerate() {
-            if operands.shared[at] || operands.captured[at] || of_loop(value) {
+            if operands.of[at].shared || operands.of[at].captured || of_loop(value) {
                 self.counts[webs.root(ValueId(at as u32)).index()] = 1;
             }
         }
@@ -243,16 +258,17 @@ impl Variables {
                 || self.counts[webs.root(ValueId(at as u32)).index()] != 0
                 || match value.definition {
                     Definition::Parameter => false,
-                    Definition::Join { .. } => plan.chosen[at].known() && !operands.forced[at],
+                    Definition::Join { .. } => plan.chosen[at].known() && !operands.of[at].forced,
                     Definition::Result(op) => {
                         matches!(plan.acts[op.index()], Act::Nothing | Act::Statement)
-                            || !operands.forced[at] && self.part[ir.op(op).block.index()]
+                            || !operands.of[at].forced && self.part[ir.op(op).block.index()]
                             // One of many items, whose registers are used again
                             // before the table is there.
-                            || operands.uses[at] == 1 && operands.entry[operands.reader[at].index()].known()
-                            || !operands.forced[at]
+                            || operands.of[at].uses == 1
+                                && matches!(plan.acts[operands.of[at].reader.index()], Act::Entry(_))
+                            || !operands.of[at].forced
                                 && value.joined == 0
-                                && place::next(ir, plan, op, operands.reader[at])
+                                && place::next(ir, plan, op, operands.of[at].reader)
                     }
                 };
             if own {
@@ -266,12 +282,23 @@ impl Variables {
         }
     }
 
+    fn held(&self, reg: usize) -> (ValueId, u32) {
+        if reg < self.top { self.held[reg] } else { (ValueId::NONE, 0) }
+    }
+
+    fn put(&mut self, reg: usize, held: (ValueId, u32)) {
+        if reg >= self.top {
+            self.held[self.top..reg].fill((ValueId::NONE, 0));
+            self.top = reg + 1;
+        }
+        self.held[reg] = held;
+    }
+
     /// Without records: what the registers tell. A register belongs to a
     /// parameter for good, and an update stores into the variable it reads.
     /// Any other value is a store only if the compiler keeps the register of a
-    /// variable for all of its scope. That of Roblox gives it away as soon as
-    /// nothing reads the variable any more, and the scopes of an inlined
-    /// function end without a trace.
+    /// variable for all of its scope; the scopes of an inlined function end
+    /// without a trace.
     fn evidence(
         &mut self,
         program: &Program<'_>,
@@ -282,73 +309,110 @@ impl Variables {
         plan: &Plan,
         ranges: &Ranges,
     ) {
-        let keeps = style == Style::Tight || program.key != ROBLOX && !program.proto(ir.proto()).shares_lines;
-        self.held.clear();
-        self.held.resize(256, (ValueId::NONE, 0));
-        for reg in 0..ir.parameters {
-            self.held[usize::from(reg)] = (ValueId(u32::from(reg)), 0);
+        let keeps = style == Style::Tight || program.keeps_registers && !program.proto(ir.proto()).shares_lines;
+        let width = usize::from(program.function(ir.proto()).max_stack_size);
+        if self.held.len() < width {
+            self.held.resize(width, (ValueId::NONE, 0));
+        }
+        self.top = usize::from(ir.parameters);
+        for reg in 0..self.top {
+            self.held[reg] = (ValueId(reg as u32), 0);
         }
         self.passing.clear();
-        self.passing.resize(256, (ValueId::NONE, 0));
-        // No register from here on holds anything.
-        let mut top = usize::from(ir.parameters);
+        self.passing.resize(width, (ValueId::NONE, 0));
+        self.named.clear();
+        self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
+        let mut backwards = false;
+        // A register may go on with its variable wherever something is stored.
+        let mut odd = keeps || webs.any() || !self.inner.is_empty();
+        let mut closings = operands.closings.iter().copied().peekable();
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
-            let range = ranges.of[at];
+            let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
-                if !plan.chosen[join.index()].known() || operands.forced[join.index()] {
+                if !plan.chosen[join.index()].known() || operands.of[join.index()].forced {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
-                    top = top.max(usize::from(ir.value(join).reg.0) + 1);
+                    odd |= webs.any();
                 }
             }
-            for id in block.ops.range() {
-                let op = &ir.ops[id];
-                // What closures shared ends here, and its register is free, unless
-                // the next word is a way out from below it.
-                let leaves = id + 2 == block.ops.end as usize && matches!(plan.ends[at], End::Leave { .. } | End::Return);
-                if let Effect::Close(low) = op.effect
-                    && !leaves
-                {
-                    self.held[usize::from(low.0)..].fill((ValueId::NONE, 0));
+            let (first, last) = (block.ops.start as usize, block.ops.end as usize - 1);
+            for value in ir.ops[first].writes.start as usize..ir.ops[last].writes.end as usize {
+                while let Some(close) = closings.next_if(|close| ir.op(*close).writes.start as usize <= value) {
+                    self.close(ir, close, plan.ends[at]);
                 }
-                if plan.acts[id] == Act::Nothing && !matches!(op.form, Form::For { .. }) {
+                let Reading { uses, reader, told, .. } = operands.of[value];
+                // Nearly all: an operand of an operation right behind it. The
+                // registers above it are free.
+                let reg = usize::from(ir.values[value].reg.0);
+                if told & (CLOSE | EASY) == CLOSE | EASY && !odd && reg >= usize::from(ir.parameters) {
+                    self.top = self.top.min(reg);
+                    self.passing[reg] = if part { (ValueId::NONE, 0) } else { (ValueId(value as u32), range) };
                     continue;
                 }
-                for value in op.writes.range() {
-                    let reg = usize::from(ir.values[value].reg.0);
-                    if !operands.used(ir, ValueId(value as u32)) && !matches!(op.form, Form::For { .. }) {
-                        continue;
+                let header = told & COUNTS != 0;
+                if !operands.used(ir, ValueId(value as u32)) && !header {
+                    // What it takes to make it can be noticed.
+                    if operands.of[value].forced {
+                        self.named.push(ValueId(value as u32));
                     }
-                    // The register of a parameter is written by `p = ...` alone.
-                    operands.forced[value] |= reg < usize::from(ir.parameters)
-                        && operands.reader[value].known()
-                        && !self.is_inner(value)
-                        && !self.part[at];
-                    if self.replaces(program, ir, operands, plan, ranges, OpId(id as u32), range, keeps) {
-                        operands.forced[value] = true;
-                        // So the one before was a variable.
-                        let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
-                        if !self.held[reg].0.known() {
-                            operands.forced[passing.0.index()] = true;
-                            self.held[reg] = passing;
-                        }
-                    }
-                    // One that is read once may stand where it is read, and the
-                    // registers above such a one are free.
-                    let once = !operands.forced[value] && ir.values[value].joined == 0;
-                    if self.is_inner(value) || once && !operands.seen_through(ValueId(value as u32)) {
-                        self.held[reg.min(top)..top].fill((ValueId::NONE, 0));
-                        top = top.min(reg);
-                        let statement = !self.is_inner(value) && !self.part[at] && op.writes.len() == 1;
-                        self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
-                        continue;
-                    }
-                    let computed = (op.writes.len() == 1).then_some((op, plan));
-                    // The variables of a `for` are gone behind its body.
-                    let range = if let Form::For { .. } = op.form { ranges.of[at + 1] } else { range };
-                    self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
-                    top = top.max(reg + 1);
+                    continue;
                 }
+                // The register of a parameter is written by `p = ...` alone.
+                if reg < usize::from(ir.parameters) {
+                    operands.of[value].forced |= reader.known() && !self.is_inner(value) && !part;
+                }
+                let maker = ir.maker(ValueId(value as u32)).expect("what an operation makes");
+                if (keeps || told & MOVED != 0 || webs.any() && self.held(reg).0.known())
+                    && self.replaces(program, ir, operands, webs, plan, ranges, maker, range, keeps)
+                {
+                    operands.of[value].forced = true;
+                    // So the one before was a variable.
+                    let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
+                    if !self.held(reg).0.known() {
+                        operands.of[passing.0.index()].forced = true;
+                        self.named.push(passing.0);
+                        backwards = true;
+                        self.put(reg, passing);
+                    }
+                }
+                let forced = operands.of[value].forced;
+                if forced || header {
+                    self.named.push(ValueId(value as u32));
+                }
+                // One that is read once may stand where it is read, and the
+                // registers above such a one are free.
+                if !forced && uses <= 1 && ir.values[value].joined == 0 || self.is_inner(value) {
+                    self.top = self.top.min(reg);
+                    let statement = !self.is_inner(value) && !part && told & SEVERAL == 0;
+                    self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
+                    continue;
+                }
+                let computed = (told & SEVERAL == 0).then_some((ir.op(maker), plan));
+                // The variables of a `for` are gone behind its body.
+                let range = if header { ranges.of[at + 1] } else { range };
+                self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
+                odd |= webs.any();
             }
+            while let Some(close) = closings.next_if(|close| close.index() <= last) {
+                self.close(ir, close, plan.ends[at]);
+            }
+        }
+        if backwards {
+            self.named.sort_unstable();
+            self.named.dedup();
+        }
+        self.named.extend((ir.joins..ir.values.len() as u32).map(ValueId));
+    }
+
+    /// What closures shared ends here, and its register is free, unless the next
+    /// word is a way out from below it.
+    fn close(&mut self, ir: &Ir<'_>, close: OpId, end: End) {
+        let op = ir.op(close);
+        let leaves = close.0 + 2 == ir.block(op.block).ops.end && matches!(end, End::Leave { .. } | End::Return);
+        if let Effect::Close(Reg(low)) = op.effect
+            && !leaves
+            && usize::from(low) < self.top
+        {
+            self.held[usize::from(low)..self.top].fill((ValueId::NONE, 0));
         }
     }
 
@@ -361,6 +425,7 @@ impl Variables {
         program: &Program<'_>,
         ir: &Ir<'_>,
         operands: &Operands,
+        webs: &Webs,
         plan: &Plan,
         ranges: &Ranges,
         id: OpId,
@@ -369,11 +434,15 @@ impl Variables {
     ) -> bool {
         let op = ir.op(id);
         let value = op.writes.start as usize;
-        if op.writes.len() != 1 || operands.uses[value] != 1 || ir.values[value].joined != 0 {
+        if op.writes.len() != 1 || operands.of[value].uses != 1 || ir.values[value].joined != 0 {
             return false;
         }
         let reg = usize::from(ir.values[value].reg.0);
-        let held = self.held[reg];
+        // A copy made for a closure is in no register of the function.
+        if reg >= self.passing.len() {
+            return false;
+        }
+        let held = self.held(reg);
         // Only a call leaves its result above the variable it is for.
         let copied = (op.code == LOP_MOVE).then(|| ir.operands(id)[0]);
         let call = copied.and_then(|copied| ir.maker(copied)).filter(|&made| {
@@ -381,21 +450,38 @@ impl Variables {
         });
         let moved = call.is_some();
         let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
-        let reader = operands.reader[value];
+        let reader = operands.of[value].reader;
+        let is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
-            && !operands.captured[value]
-            && !(operands.captured[old.index()] && !operands.shared[old.index()])
+            && !operands.of[value].captured
+            && !(operands.of[old.index()].captured && !operands.of[old.index()].shared)
             && ranges.encloses(around, range)
-            && ranges.around(around) == ranges.around(range)
+            && (ranges.one_loop(ir, old, around, range) || is_step())
             // `return f(x)`, if that is all the same.
             && !(ir.op(reader).code == LOP_RETURN
                 && ir.op(reader).reads.len() == 1
                 && call.is_none_or(|call| place::gives_one(program, ir, call)))
-            && ((keeps || moved) && self.reads(ir, operands, plan, op, old, 8)
+            && ((keeps || moved || is_step()) && self.reads(ir, operands, webs, plan, op, old, 8)
                 // `x = f()`
                 || keeps && moved && held.0.known())
+    }
+
+    /// `x += a` above `x = x * b % c`: whether what is made of a value in the
+    /// register of a variable is the next value of that.
+    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &Webs, old: ValueId, mut value: ValueId) -> bool {
+        for _ in 0..32 {
+            if webs.one(value, old) {
+                return true;
+            }
+            let reader = operands.of[value.index()].reader;
+            if !reader.known() || ir.op(reader).writes.len() != 1 {
+                return false;
+            }
+            value = ValueId(ir.op(reader).writes.start);
+        }
+        false
     }
 
     /// Put a value into its register, and join it with the variable there if
@@ -414,17 +500,17 @@ impl Variables {
         let reg = ir.value(value).reg;
         let (old, around) = match reg.0 < ir.parameters {
             true => (ValueId(u32::from(reg.0)), 0),
-            false => self.held[usize::from(reg.0)],
+            false => self.held(usize::from(reg.0)),
         };
         // A closure takes a value only of a variable with no other.
-        let taken = |value: ValueId| operands.captured[value.index()] && !operands.shared[value.index()];
+        let taken = |value: ValueId| operands.of[value.index()].captured && !operands.of[value.index()].shared;
         // What a loop reads again on its next turn is not stored there.
         let updates = |(op, plan): (&Op, &Plan)| {
-            ranges.around(around) == ranges.around(range) && self.reads(ir, operands, plan, op, old, 8)
+            ranges.one_loop(ir, old, around, range) && self.reads(ir, operands, webs, plan, op, old, 8)
         };
         // A call put back can take a value its copy had taken before this one.
         let over = |old: ValueId| {
-            let last = operands.reader[old.index()];
+            let last = operands.of[old.index()].reader;
             let called = last.known() && matches!(ir.op(last).form, Form::Restored(_));
             !called || !ir.maker(value).is_some_and(|maker| last > maker)
         };
@@ -434,22 +520,31 @@ impl Variables {
             && (reg.0 < ir.parameters || !taken(old) && !taken(value) && (keeps || computed.is_some_and(updates)));
         if stored {
             webs.join(old, value);
-            self.held[usize::from(reg.0)] = (value, around);
-        } else {
-            self.held[usize::from(reg.0)] = (value, range);
         }
+        // What a loop leaves in a variable belongs to all of it.
+        let one = stored || old.known() && ranges.encloses(around, range) && webs.one(old, value);
+        self.put(usize::from(reg.0), (value, if one { around } else { range }));
     }
 
     /// Whether the expression an operation computes reads a value. What stands
     /// in a register of its own is a variable, and not part of it.
-    fn reads(&self, ir: &Ir<'_>, operands: &Operands, plan: &Plan, op: &Op, wanted: ValueId, depth: u32) -> bool {
+    fn reads(
+        &self,
+        ir: &Ir<'_>,
+        operands: &Operands,
+        webs: &Webs,
+        plan: &Plan,
+        op: &Op,
+        wanted: ValueId,
+        depth: u32,
+    ) -> bool {
         ir.reads[op.reads.range()].iter().any(|&read| {
-            read == wanted
+            webs.one(read, wanted)
                 || depth != 0
                     && ir.maker(read).is_some_and(|maker| {
                         matches!(plan.acts[maker.index()], Act::Place | Act::Forward)
-                            && place::evidence(ir, read, operands.reader[read.index()]) == place::Frame::Operand
-                            && self.reads(ir, operands, plan, ir.op(maker), wanted, depth - 1)
+                            && place::evidence(ir, read, operands.of[read.index()].reader) == place::Frame::Operand
+                            && self.reads(ir, operands, webs, plan, ir.op(maker), wanted, depth - 1)
                     })
         })
     }
@@ -458,51 +553,67 @@ impl Variables {
     fn number(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
         plan.variable.clear();
         plan.variable.resize(ir.values.len(), VarId::NONE);
-        self.counts.clear();
-        self.counts.resize(ir.values.len(), 0);
         // What nobody can notice and nobody reads is not stored.
         let silent = |plan: &Plan, value: &Value| {
             matches!(value.definition, Definition::Result(op)
                 if plan.acts[op.index()] == Act::Nothing && !matches!(ir.op(op).form, Form::For { .. }))
         };
-        self.names.clear();
-        self.names.resize(ir.values.len(), VarId::NONE);
-        for (at, value) in ir.values.iter().enumerate() {
-            if !silent(plan, value) {
-                self.counts[webs.root(ValueId(at as u32)).index()] += 1;
+        let joined = webs.any();
+        if joined || self.named.is_empty() {
+            self.named.clear();
+            self.named.extend((0..ir.values.len() as u32).map(ValueId));
+        }
+        if joined {
+            self.counts.clear();
+            self.counts.resize(ir.values.len(), 0);
+            self.names.clear();
+            self.names.resize(ir.values.len(), VarId::NONE);
+            for (at, value) in ir.values.iter().enumerate() {
+                if !silent(plan, value) {
+                    self.counts[webs.root(ValueId(at as u32)).index()] += 1;
+                }
             }
         }
-        for (at, value) in ir.values.iter().enumerate() {
+        for &id in &self.named {
+            let (at, value) = (id.index(), ir.value(id));
             if silent(plan, value) {
                 continue;
             }
-            let id = ValueId(at as u32);
-            let root = webs.root(id);
             let (own, home) = match value.definition {
                 Definition::Parameter => (true, Home::Parameter),
                 Definition::Result(op) => match ir.op(op).form {
                     Form::For { .. } => (true, Home::Loop(op)),
                     // Of several results those that nothing reads have none.
                     _ => (
-                        operands.forced[at]
+                        operands.of[at].forced
                             && plan.acts[op.index()] != Act::Statement
                             && (ir.op(op).writes.len() == 1 || operands.used(ir, id)),
                         Home::At(op),
                     ),
                 },
-                Definition::Join { .. } => (!plan.chosen[at].known() || operands.forced[at], Home::At(OpId::NONE)),
+                Definition::Join { .. } => (!plan.chosen[at].known() || operands.of[at].forced, Home::At(OpId::NONE)),
             };
-            if !own && self.counts[root.index()] < 2 {
+            let new = VarId(plan.vars.len() as u32);
+            let var = if joined {
+                let root = webs.root(id).index();
+                if !own && self.counts[root] < 2 {
+                    continue;
+                }
+                if !self.names[root].known() {
+                    self.names[root] = new;
+                }
+                self.names[root]
+            } else if own {
+                new
+            } else {
                 continue;
-            }
-            if !self.names[root.index()].known() {
-                self.names[root.index()] = VarId(plan.vars.len() as u32);
+            };
+            if var == new {
                 plan.vars.push(Var { home, reg: value.reg, range: RangeId::NONE, shared: false, invented: false });
             }
-            let var = self.names[root.index()];
             plan.variable[at] = var;
             let about = &mut plan.vars[var.index()];
-            about.shared |= operands.shared[at];
+            about.shared |= operands.of[at].shared;
             if !about.range.known() {
                 about.range = value.range;
             }
@@ -515,7 +626,7 @@ impl Variables {
     }
 
     /// Where the variables that take several values are stored.
-    fn stores(&mut self, ir: &Ir<'_>, plan: &Plan) {
+    fn stores(&mut self, ir: &Ir<'_>, plan: &Plan, joined: bool) {
         self.joint.clear();
         if !plan.multiples.is_empty() {
             self.joint.resize(ir.ops.len(), OpId::NONE);
@@ -525,10 +636,14 @@ impl Variables {
                 stores.iter().for_each(|store| self.joint[store.index()] = last);
             }
         }
-        let joint = std::mem::take(&mut self.joint);
         self.counts.clear();
-        self.counts.resize(plan.vars.len(), 0);
         self.stores.clear();
+        // Then each has one value, and one store.
+        if !joined && plan.choices.is_empty() {
+            return;
+        }
+        let joint = std::mem::take(&mut self.joint);
+        self.counts.resize(plan.vars.len(), 0);
         let store = |visit: &mut dyn FnMut(VarId, OpId)| {
             for reg in 0..ir.parameters {
                 visit(plan.variable[usize::from(reg)], OpId(0));
@@ -560,6 +675,11 @@ impl Variables {
         self.joint = joint;
     }
 
+    /// Whether some copy only says that its variable has the value already.
+    pub(super) fn copies_directly(&self) -> bool {
+        !self.direct.is_empty()
+    }
+
     pub(super) fn takes_several(&self, var: VarId) -> bool {
         self.counts.get(var.index()).is_some_and(|&count| count > 1)
     }
@@ -582,63 +702,29 @@ impl Variables {
     /// around all others and all reads; else above the statement that holds
     /// them all.
     pub(super) fn declare(&mut self, ir: &Ir<'_>, ranges: &Ranges, cells: &cells::Cells, plan: &mut Plan) {
-        self.common.clear();
-        self.common.resize(plan.vars.len(), u32::MAX);
         self.first.clear();
-        self.first.resize(plan.vars.len(), OpId::NONE);
-        let Self { common, first, joint, .. } = self;
-        let mut touch = |var: VarId, range: u32| {
-            if var.known() {
-                let common = &mut common[var.index()];
-                *common = if *common == u32::MAX { range } else { ranges.common(*common, range) };
-            }
-        };
-        let mut start = |var: VarId, op: OpId| {
-            let first = &mut first[var.index()];
-            *first = if first.known() { op.min(*first) } else { op };
-        };
-        for (at, value) in ir.values.iter().enumerate() {
-            let var = plan.variable[at];
-            if !var.known() {
-                continue;
-            }
-            match value.definition {
-                Definition::Parameter => touch(var, 0),
-                Definition::Result(op) => {
-                    let op = stands(plan, joint, op);
-                    touch(var, ranges.of[ir.op(op).block.index()]);
-                    start(var, op);
-                }
-                // What comes round a loop has to be there before it.
-                Definition::Join { block, .. } => {
-                    let choice = plan.chosen[at];
-                    if !choice.known() {
-                        touch(var, ranges.entering(plan, block));
-                    }
-                }
-            }
+        self.first.extend(plan.vars.iter().map(|var| match var.home {
+            Home::At(op) if op.known() => stands(plan, &self.joint, op),
+            _ => OpId::NONE,
+        }));
+        let several = self.stores.iter().copied();
+        let choices = plan.choices.iter().map(|choice| (plan.variable[choice.output.index()], choice.head));
+        for (var, op) in several.chain(choices.filter(|(var, _)| var.known())) {
+            let first = &mut self.first[var.index()];
+            *first = op.min(*first);
         }
-        for choice in &plan.choices {
-            let var = plan.variable[choice.output.index()];
-            if var.known() {
-                touch(var, ranges.of[ir.op(choice.head).block.index()]);
-                start(var, choice.head);
-            }
-        }
-        for op in &ir.ops {
-            for &read in &plan.reads[op.reads.range()] {
-                touch(plan.variable[read.index()], ranges.of[op.block.index()]);
-            }
-        }
-        for &(value, head) in &cells.kept {
-            touch(plan.variable[value.index()], ranges.entering(plan, head));
+        self.common.clear();
+        let one = ranges.ranges.len() == 1;
+        self.common.resize(plan.vars.len(), 0);
+        if !one {
+            self.reach(ir, ranges, cells, plan);
         }
         for (at, var) in plan.vars.iter_mut().enumerate() {
             if matches!(var.home, Home::Parameter | Home::Loop(_)) {
                 continue;
             }
             let (common, first) = (self.common[at], self.first[at]);
-            let range = ranges.of[ir.op(first).block.index()];
+            let range = if one { 0 } else { ranges.of[ir.op(first).block.index()] };
             var.home = if range == common {
                 Home::At(first)
             } else {
@@ -646,6 +732,45 @@ impl Variables {
             };
         }
         declare_together(ir, plan);
+    }
+
+    /// Find the innermost range around all that has to do with each variable.
+    fn reach(&mut self, ir: &Ir<'_>, ranges: &Ranges, cells: &cells::Cells, plan: &Plan) {
+        let of = |op: OpId| ranges.of[ir.op(op).block.index()];
+        for (common, &first) in self.common.iter_mut().zip(&self.first) {
+            if first.known() {
+                *common = of(first);
+            }
+        }
+        let common = &mut self.common;
+        let mut touch = |var: VarId, range: u32| {
+            if let Some(common) = common.get_mut(var.index())
+                && *common != range
+            {
+                *common = ranges.common(*common, range);
+            }
+        };
+        self.stores.iter().for_each(|&(var, op)| touch(var, of(op)));
+        for choice in &plan.choices {
+            touch(plan.variable[choice.output.index()], of(choice.head));
+        }
+        // What comes round a loop has to be there before it.
+        for (at, value) in ir.values.iter().enumerate().skip(ir.joins as usize) {
+            if let Definition::Join { block, .. } = value.definition
+                && !plan.chosen[at].known()
+            {
+                touch(plan.variable[at], ranges.entering(plan, block));
+            }
+        }
+        for (block, &range) in ir.blocks.iter().zip(&ranges.of) {
+            let reads = ir.ops[block.ops.start as usize].reads.start..ir.ops[block.ops.end as usize - 1].reads.end;
+            for read in &plan.reads[reads.start as usize..reads.end as usize] {
+                touch(plan.variable[read.index()], range);
+            }
+        }
+        for &(value, head) in &cells.kept {
+            touch(plan.variable[value.index()], ranges.entering(plan, head));
+        }
     }
 }
 
@@ -689,6 +814,18 @@ impl Ranges {
     pub(super) fn encloses(&self, outer: u32, inner: u32) -> bool {
         let (outer, inner) = (&self.ranges[outer as usize], &self.ranges[inner as usize]);
         outer.first <= inner.first && inner.end <= outer.end && outer.depth <= inner.depth
+    }
+
+    /// Whether a store in `range` stands in the loop where the variable of `old`
+    /// is declared, or where it got this value.
+    fn one_loop(&self, ir: &Ir<'_>, old: ValueId, around: u32, range: u32) -> bool {
+        let block = match ir.value(old).definition {
+            Definition::Join { block, .. } => block,
+            Definition::Result(op) => ir.op(op).block,
+            Definition::Parameter => return self.around(range).is_none(),
+        };
+        let wanted = self.around(range);
+        self.around(around) == wanted || self.around(self.of[block.index()]) == wanted
     }
 
     /// The innermost loop around a range.

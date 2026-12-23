@@ -1,12 +1,9 @@
-//! Icon modules (seen in Blox Fruits' material-icons packages) fill each entry
-//! by stores, `local v = {}; v.Image = ...; v.ImageRectOffset =
-//! Vector2.new(0, 0); Icons.home = v`. `Vector2.new` did not count as data,
-//! so the entries stayed statements while the outer table was moved past
-//! them one entry per fixed-point round: 85 s on 1,321 icons, and each
-//! entry's local hoisted above one long constructor. Each entry is a table that
-//! is filled and then stored, so all of it is one constructor in that order.
+//! Icon modules fill each entry by stores, `local v = {} v.Image = ... v.ImageRectOffset
+//! = Vector2.new(0, 0) Icons.home = v`. Each entry is a table that is filled and then
+//! stored, so all of it is one constructor, in that order and in linear time.
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/tables_filled_by_stores.luaubc");
@@ -59,4 +56,16 @@ fn items_behind_a_statement_are_stored_one_by_one() {
     let [read, call, first, second] = ["[true] = ", "(\"multi\", 3)", "[1] = -3\n", "[2] = table.unpack("]
         .map(|part| source.find(part).unwrap_or_else(|| panic!("no {part}: {source}")));
     assert!(read < call && call < first && first < second, "{source}");
+}
+
+/// `if b then list[2] = b end` is gone from the copy with nil for `b`, but the
+/// table has room for three items, and `#list` finds the third. Luau guesses
+/// that room only where no number is left out. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_list_with_a_hole_keeps_its_room() {
+    let bytecode = include_bytes!("fixtures/room_for_a_hole.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\nlocal v = { nil, nil, nil }\nv[1] = 1\nprint(3)\nv[3] = 3\nprint(#v)\n"), "{source}");
+    assert!(source.contains("\nlocal v2 = {}\nv2[1] = 1\nv2[2] = 2\n"), "{source}");
 }

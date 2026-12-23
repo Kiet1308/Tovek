@@ -6,7 +6,7 @@
 //! written and that Luau copied there. That code is printed already.
 
 use super::*;
-use crate::{deserializer::constant::Constant, engine::program::{self, is_name}, instruction::Instruction};
+use crate::{deserializer::constant::Constant, engine::program::is_name, instruction::Word};
 
 /// The locals of one block.
 const BLOCK: usize = 100;
@@ -56,7 +56,7 @@ impl Lost {
     /// or all it names in one piece.
     fn is_copied(&mut self, program: &Program, id: ProtoId) -> bool {
         let last = program.function(id).instructions.len() - 1;
-        if !program.lines_tell() {
+        if !program.lines_tell() || program.lines(id).is_empty() {
             let names = names(program, id);
             let mut after = (id.0 + 1..program.protos.len() as u32).map(ProtoId);
             return names.is_empty() || after.any(|other| self::names(program, other).windows(names.len()).any(|part| part == names));
@@ -87,17 +87,17 @@ fn names(program: &Program, id: ProtoId) -> Vec<usize> {
         Some(&Constant::String(name)) => Some(name),
         _ => None,
     };
-    let named = |word: &Instruction| match *word {
-        Instruction::BC { op_code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
-        Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
-        Instruction::AD { op_code: LOP_LOADK, d, .. } => string(d as usize),
+    let named = |word: &Word| match *word {
+        Word { code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
+        Word { code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
+        Word { code: LOP_LOADK, .. } => string(word.d() as usize),
         _ => None,
     };
     let mut names = Vec::new();
     let mut words = function.instructions.iter();
     while let Some(word) = words.next() {
         names.extend(named(word));
-        if program::opcode(*word).has_aux() {
+        if (*word).code.has_aux() {
             words.next();
         }
     }
@@ -121,7 +121,6 @@ impl Workspace {
                 register: u8::MAX,
                 ..Variable::default()
             });
-            self.holds.push(NO_FUNCTION);
         }
         let captures = List { start: captures as u32, len: (tree.bindings.len() - captures) as u32 };
         let function = closure::declare(program, tree, self, proto, FnId(0), Pc(0), captures);
@@ -152,23 +151,19 @@ impl Workspace {
             let mut debug = 0;
             if name == 0 {
                 unnamed += 1;
-                tree.texts.push(if unnamed == 1 { "unused".into() } else { format!("unused{unnamed}").into() });
+                tree.texts.push(&if unnamed == 1 { "unused".to_owned() } else { format!("unused{unnamed}") });
                 debug = (strings + tree.texts.len()) as u32;
             }
             tree.bindings.push(Local(tree.locals.len() as u32));
             tree.locals.push(Variable { debug, register: u8::MAX, ..Variable::default() });
-            self.holds.push(id);
-            tree.exprs.push(Expr::Function(id));
-            if !tree.expr_lines.is_empty() {
-                tree.expr_lines.push(Lines::default());
-            }
-            tree.args.push(Id(tree.exprs.len() as u32 - 1));
+            let function = tree.push(Expr::Function(id), Lines::default());
+            tree.args.push(function);
             let last = |all: usize| List { start: all as u32 - 1, len: 1 };
             block.push(Stmt::Declare { names: last(tree.bindings.len()), values: last(tree.args.len()) });
         }
         let main = tree.functions[0].body.range();
         let mut stmts = tree.stmts[main.clone()].to_vec();
-        let mut lines = tree.stmt_lines[main].to_vec();
+        let mut lines: Vec<_> = tree.stmt_lines[main].iter().map(|row| row.own).collect();
         let locals: u32 = stmts.iter().map(|stmt| if let Stmt::Declare { names, .. } = stmt { names.len } else { 0 }).sum();
         let most = blocks.iter().map(|block| block.1).max().expect("one is there");
         let returns = usize::from(matches!(stmts.last(), Some(Stmt::Return(_))));
@@ -187,7 +182,6 @@ impl Workspace {
 
 fn append(tree: &mut Tree, stmts: &[Stmt], lines: &[Lines]) -> List {
     let start = tree.stmts.len() as u32;
-    tree.stmts.extend_from_slice(stmts);
-    tree.stmt_lines.extend_from_slice(lines);
+    stmts.iter().zip(lines).for_each(|(&stmt, &own)| tree.say(stmt, own));
     List { start, len: stmts.len() as u32 }
 }

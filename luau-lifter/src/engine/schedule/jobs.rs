@@ -2,7 +2,7 @@
 //! closure expansion. A shared child is charged once per occurrence.
 //! Persist the parsed program until its owner runs, never parse it twice.
 
-use super::{BatchLimits, Mutex, files};
+use super::{BatchLimits, Mutex, files, locked};
 use crate::{
     DecompileFailure,
     engine::{Request, budget::Expansion, request, input::Input, isolated},
@@ -55,7 +55,7 @@ impl<'a> Ready<'a> {
 
     fn weight(&self) -> usize {
         let expansion = match &self.input {
-            Ok(Input::Program(program)) => program.expansion(),
+            Ok(Input::Program(program)) => program.facts.expansion,
             _ => Expansion::default(),
         };
         reservation(self.request.bytecode.len(), expansion)
@@ -121,13 +121,13 @@ pub(crate) fn requests<'a>(
             let job = Ready::read(request(start + index), limits);
             let size = job.weight();
             let Some(_hold) = Reservation::claim(&active, size, limits.parallel_work_bytes) else {
-                deferred.lock().push((index, size, Mutex::new(Some(job))));
+                locked(&deferred).push((index, size, Mutex::new(Some(job))));
                 return None;
             };
             Some(job.run(limits))
         });
         debug_assert_eq!(active.into_inner(), 0);
-        let mut deferred = deferred.into_inner();
+        let mut deferred = std::mem::take(&mut *locked(&deferred));
         if !deferred.is_empty() {
             deferred.sort_unstable_by_key(|(index, _, _)| *index);
             let costs = deferred
@@ -135,9 +135,7 @@ pub(crate) fn requests<'a>(
                 .map(|(_, size, _)| *size)
                 .collect::<Vec<_>>();
             let results = files(&costs, limits.parallel_work_bytes, |i| {
-                let job = deferred[i]
-                    .2
-                    .lock()
+                let job = locked(&deferred[i].2)
                     .take()
                     .expect("one owner per validated request");
                 job.run(limits)

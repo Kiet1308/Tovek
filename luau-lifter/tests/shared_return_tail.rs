@@ -1,12 +1,8 @@
-//! A `return` shared by a nested conditional and its enclosing one is emitted
-//! once, after the outer `if`, as the source wrote it.
+//! A `return` that a nested `if` shares with the one around it stands once, behind
+//! the outer one.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g0 --fflags=false shared_return_tail.luau`.
-//! The structurer never let a nested conditional guard to a one-statement
-//! terminal stop, even when the enclosing conditional had already chosen that
-//! block as its shared tail, so the outer attempt failed and the tail was
-//! cloned into every arm (Roblox PlayerModule `VehicleCamera`).
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/shared_return_tail.luaubc");
 

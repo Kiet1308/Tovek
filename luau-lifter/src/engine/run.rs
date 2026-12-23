@@ -5,16 +5,15 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide,
-    lab::stages::{Stage, timed},
-    names, print,
-    program::Program,
+    CallFrames, build, calls, check, decide, names, print,
+    program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    stages::{Stage, timed},
     tree::{FnId, Local, Tree},
 };
-use crate::deserializer::{chunk::Chunk, constant::Constant};
+use crate::deserializer::chunk::Chunk;
 
 pub(in crate::engine) struct Settings<'a> {
     pub key: u8,
@@ -49,7 +48,9 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    names: names::Workspace,
     tree: Tree,
+    print: print::Workspace,
 }
 
 #[derive(Default)]
@@ -64,19 +65,26 @@ thread_local! {
     static PLANNER: std::cell::RefCell<Planner> = std::cell::RefCell::default();
 }
 
-/// A function as far as it goes without the ones around it.
-type Planned<'a> = Result<(Ir<'a>, decide::Plan), Fault>;
+/// A function as far as it goes without the ones around it. Both are large, so
+/// they stay where they are from here on.
+type Planned<'a> = Result<Box<(Ir<'a>, decide::Plan)>, Fault>;
 
 impl Planner {
-    /// `raw`: the function without any call put back, if it is there already.
-    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, raw: Option<Ir<'a>>) -> Planned<'a> {
+    /// `built`: the function with its calls back, if it is there already.
+    fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
-        let ir = match raw {
-            Some(ir) if restored.is_empty() => Ok(ir),
-            _ => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
+        let ir = match built {
+            Some(built) => Ok(built.with(program, proto, restored)),
+            None => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
         };
         let planned = ir.and_then(|ir| self.planned(program, calls, ir));
-        if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) }
+        let planned = if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) };
+        planned.or_else(|fault| {
+            self.values.copies = true;
+            let planned = self.plain(program, proto, calls).map_err(|_| fault);
+            self.values.copies = false;
+            planned
+        })
     }
 
     /// A function as Luau left it: with the code it copied.
@@ -87,12 +95,14 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
-        ir.copied = calls.helpers.get(ir.proto().index()) == Some(&true);
+        ir.asked = calls.asked_in(ir.proto());
+        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
+        ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
         let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
         match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
-            Ok(plan) => Ok((ir, plan)),
+            Ok(plan) => Ok(Box::new((ir, plan))),
             Err(fault) => {
                 self.values.recycle(ir);
                 Err(fault)
@@ -111,43 +121,69 @@ impl Planner {
         }
     }
 
-    fn recycle(&mut self, (ir, plan): (Ir<'_>, decide::Plan)) {
+    fn recycle(&mut self, planned: Box<(Ir<'_>, decide::Plan)>) {
+        let (ir, plan) = *planned;
         self.values.recycle(ir);
         self.plans.recycle(plan);
     }
 }
 
 /// The calls that are put back.
-pub(in crate::engine) struct Calls<'a> {
-    pub recovered: calls::Recovered<'a>,
+pub(in crate::engine) struct Calls {
+    pub recovered: calls::Recovered,
     /// The functions they name, by the one that makes them and the word.
     named: Vec<Named>,
-    /// By function: whether one names it.
-    helpers: Vec<bool>,
+    /// By the function that makes them: see [`Ir::asked`].
+    homes: Vec<ProtoId>,
+    asked: Vec<(ProtoId, Pc)>,
+    /// Of the functions they name: the upvalues their copies held.
+    held: Vec<(ProtoId, u8)>,
+    /// See [`Ir::copied`].
+    copied: Vec<ProtoId>,
 }
 
-impl<'a> Calls<'a> {
-    pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
+impl Calls {
+    pub fn new(program: &Program, recovered: calls::Recovered) -> Self {
         let mut named = Vec::new();
+        let mut asked = Vec::new();
+        let mut held = Vec::new();
         let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
-                helpers.resize(program.protos.len(), false);
-                helpers[call.helper.index()] = true;
+                held.extend(call.held.iter().map(|&slot| (call.helper, slot)));
+                helpers.extend(program.replaceable.then_some(call.helper));
                 match call.callee {
                     Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
                         named.push(Named { home, pc, here: false });
-                        copied(program, &recovered, id, home, call.helper, &mut named);
+                        let inner = inside(program, id, home);
+                        asked.push((home, (inner, pc)));
+                        copied(program, &recovered, inner, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }
         // One that is named inside as well comes first.
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
-        Self { recovered, named, helpers }
+        held.sort_unstable();
+        asked.sort_unstable();
+        asked.dedup();
+        let (homes, asked) = asked.into_iter().unzip();
+        helpers.sort_unstable();
+        Self { recovered, named, homes, asked, held, copied: helpers }
+    }
+
+    pub fn asked_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
+        let start = self.homes.partition_point(|&other| other < home);
+        let end = self.homes.partition_point(|&other| other <= home);
+        &self.asked[start..end]
+    }
+
+    fn held_by(&self, helper: ProtoId) -> &[(ProtoId, u8)] {
+        let start = self.held.partition_point(|held| held.0 < helper);
+        let end = self.held.partition_point(|held| held.0 <= helper);
+        &self.held[start..end]
     }
 
     pub fn made_in(&self, home: ProtoId) -> &[Named] {
@@ -157,16 +193,8 @@ impl<'a> Calls<'a> {
     }
 }
 
-/// Luau may have copied the code of `home` along, with the function `caller` in
-/// it. There it calls the `helper` that this copy makes.
-fn copied(
-    program: &Program,
-    recovered: &calls::Recovered,
-    caller: ProtoId,
-    home: ProtoId,
-    helper: ProtoId,
-    named: &mut Vec<Named>,
-) {
+/// The function that `home` itself makes with `caller` inside.
+fn inside(program: &Program, caller: ProtoId, home: ProtoId) -> ProtoId {
     let mut inner = caller;
     while let Some(made) = program.creations(inner).find(|made| made.home <= home) {
         if made.home == home {
@@ -174,6 +202,19 @@ fn copied(
         }
         inner = made.home;
     }
+    inner
+}
+
+/// Luau may have copied the code of `home` along, with the function `inner` in
+/// it. There it calls the `helper` that this copy makes.
+fn copied(
+    program: &Program,
+    recovered: &calls::Recovered,
+    inner: ProtoId,
+    home: ProtoId,
+    helper: ProtoId,
+    named: &mut Vec<Named>,
+) {
     for other in program.creations(inner).filter(|made| made.home != home) {
         named.extend(program.creations(helper).filter(|made| {
             made.home == other.home
@@ -183,12 +224,12 @@ fn copied(
 }
 
 /// The source of a chunk.
-pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
-    let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
+pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
+    let program = timed(Stage::Facts, || Program::with(chunk, facts, settings.key, settings.replaceable));
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, chunk.bytes, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text
@@ -196,8 +237,14 @@ pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut W
 
 /// The same source, and all that [`super::report`] tells of it. `brief`:
 /// with short comments.
-pub(in crate::engine) fn seen(chunk: &Chunk, settings: &Settings, brief: bool, work: &mut Workspace) -> Result<Seen, Stop> {
-    let program = Program::new(chunk, settings.key, settings.replaceable);
+pub(in crate::engine) fn seen(
+    chunk: &Chunk,
+    facts: Facts,
+    settings: &Settings,
+    brief: bool,
+    work: &mut Workspace,
+) -> Result<Seen, Stop> {
+    let program = Program::with(chunk, facts, settings.key, settings.replaceable);
     let mut origins = Origins::default();
     let (tree, names) = named(&program, settings, work, Some(&mut origins))?;
     let spelling = spelling(&program, settings, &tree, &names);
@@ -213,9 +260,10 @@ pub(in crate::engine) fn named(
     work: &mut Workspace,
     origins: Option<&mut Origins>,
 ) -> Result<(Tree, names::Names), Stop> {
+    let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
-    let names = timed(Stage::Names, || names::assign(&mut tree, &input));
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
+    let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -225,14 +273,16 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build, tree } = work;
+    let Workspace { planner, build, tree, .. } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
         Default::default()
     };
-    let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
-    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
+    let mut built = std::mem::take(&mut recovered.built);
+    built.resize_with(program.protos.len(), || None);
+    let mut tree = std::mem::take(tree);
+    std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();
@@ -241,8 +291,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut ahead = Vec::new();
     if schedule::workers(functions.len(), words) > 1 {
         let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
-        ahead = schedule::functions(raw.drain(..).enumerate().collect(), words, weight, |(_, (id, raw))| {
-            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, raw)))
+        ahead = schedule::functions(built.drain(..).enumerate().collect(), words, weight, |(_, (id, built))| {
+            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, built)))
         });
     }
     build.begin(program, settings.no_nan, &mut tree);
@@ -252,22 +302,25 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         let refused = |fault| Stop::Refused(proto, fault);
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
-        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, raw.get_mut(proto.index()).and_then(Option::take)));
-        let (mut ir, mut plan) = planned.map_err(refused)?;
+        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
+        let mut planned = planned.map_err(refused)?;
         let first = Local(tree.locals.len() as u32);
-        if let Err(fault) = timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)) {
-            if ir.restored.is_empty() {
+        let mut write = |(ir, plan): &(Ir, decide::Plan), tree: &mut Tree| {
+            timed(Stage::Build, || build::function(program, ir, plan, FnId(at as u32), tree, build))
+        };
+        if let Err(fault) = write(&planned, &mut tree) {
+            if planned.0.restored.is_empty() {
                 return Err(refused(fault));
             }
-            planner.recycle((ir, plan));
-            (ir, plan) = planner.plain(program, proto, &calls).map_err(refused)?;
-            timed(Stage::Build, || build::function(program, &ir, &plan, FnId(at as u32), &mut tree, build)).map_err(refused)?;
+            planner.recycle(planned);
+            planned = planner.plain(program, proto, &calls).map_err(refused)?;
+            write(&planned, &mut tree).map_err(refused)?;
         }
         if let Some(origins) = origins.as_deref_mut() {
             origins.functions.push((first, Local(tree.locals.len() as u32)));
-            trace(&ir, &plan, first, origins);
+            trace(&planned.0, &planned.1, first, origins);
         }
-        planner.recycle((ir, plan));
+        planner.recycle(planned);
         at += 1;
     }
     build.finish(program, &mut tree);
@@ -310,17 +363,14 @@ fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
 
 /// How the constants of a chunk are written.
 fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::Names) -> print::Spelling {
-    let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
-        // A whole number is written as it is.
-        Constant::Number(number) if number.fract() != 0.0 => Some(number),
-        _ => None,
-    });
+    let vectors = !tree.vectors.is_empty();
     // No variable has that name.
-    let math = program.is_library(b"math")
+    let math = (vectors || !tree.fractions.is_empty())
+        && program.is_library(b"math")
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
-    let game = program.key == 203 && program.is_library(b"Vector3");
+    let game = vectors && program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    let mut spelling = print::Spelling::new(math, vector, true, numbers);
+    let mut spelling = print::Spelling::new(math, vector, true, tree.fractions.iter().copied());
     spelling.compact = settings.compact;
     spelling
 }

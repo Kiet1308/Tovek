@@ -1,0 +1,52 @@
+//! What Luau took apart is one thing again, and what an author wrote as
+//! several statements stays that.
+//!
+//! The accompanying source was compiled with `luau-compile --binary
+//! --fflags=true -O2 -g1 reads_easily.luau` 0.736.
+
+#[track_caller]
+fn has(part: &str) {
+    let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily.luaubc"), 1);
+    assert!(source.contains(part), "no\n{part}\nin\n{source}");
+}
+
+/// The end of the loop above has the line of its header, which is none of the
+/// statement below it.
+#[test]
+fn a_loop_below_a_loop_is_no_row_of_calls() {
+    has("\tfor i = 48, 57 do\n\t\ttable.insert(result, callback(i))\n\tend\n\n\ttable.insert(result, callback(43))\n");
+}
+
+/// Each lands in the register of the variable, where no operand would be.
+#[test]
+fn every_step_of_a_variable_is_a_statement() {
+    has("\t\tsum += p.left(i)\n\t\tsum += p.right(i + 17)\n\t\tsum -= p2\n");
+    has("\t\tv = bit32.bxor(v, buffer.readu8(buf, i))\n\t\tv = v * 16777619 % 4294967296\n");
+}
+
+/// Nobody writes `if not (price <= 0) then`, and `price > 0` is something else
+/// for what is no number.
+#[test]
+fn a_comparison_without_an_opposite_is_a_guard() {
+    has("\t\tif tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+    has("\t\tif not tool:IsA(\"Tool\") or tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+}
+
+/// They are stores into the variables the loop had, not into new ones.
+#[test]
+fn what_a_loop_leaves_goes_on_as_the_same_variables() {
+    has("\tend\n\tv, v2 = callback(v, v2, 3)\n\tv, v2 = callback2(v2, v, v)\n\tv, v2 = callback(v, v2, v)\n\treturn v + v2\n");
+}
+
+/// Closures that share both may look at them only between statements.
+#[test]
+fn a_swap_of_shared_variables_is_one_statement() {
+    has("\t\tp, value = value, p\n\telse\n");
+    has("\t\tlocal v = value\n\t\tvalue = callback(p)\n\t\tp = v\n");
+}
+
+/// The function does not open inside the brackets.
+#[test]
+fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
+    has("\tfirst = {\n\t\tinvoke = function(p, p2) return { \"first-\" .. tostring(p2.name), p2.price, p.count } end,\n\t},\n");
+}

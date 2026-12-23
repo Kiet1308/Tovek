@@ -1,18 +1,26 @@
-//! Only this module can admit a decoded chunk into the recovery pipeline.
+//! The way in: a script is read here, and refused if Luau could not have
+//! written it. No later stage looks for that again.
 
 mod graph;
+mod guards;
+
 use super::{
     Limits, budget,
-    lab::stages::{Stage, timed},
+    program::{Facts, GUARDED, Refused, facts},
+    stages::{Stage, timed},
 };
 use crate::{
-    DecompileDiagnostic, DecompileFailure, bytecode_validate,
+    DecompileDiagnostic, DecompileFailure,
     deserializer::{self, bytecode::Bytecode, chunk::Chunk},
-    validate_source_spellings,
 };
 pub(crate) use graph::validate_graph;
+pub(super) use guards::Guarded;
 
-pub(super) struct VerifiedChunk<'a>(Chunk<'a>, budget::Expansion);
+/// A chunk Luau could have written, and what the check of it saw.
+pub(super) struct VerifiedChunk<'a> {
+    pub chunk: Chunk<'a>,
+    pub facts: Facts,
+}
 
 pub(super) enum Input<'a> {
     CompilerMessage(String),
@@ -39,32 +47,18 @@ impl<'a> Input<'a> {
         }
         let decoded = timed(Stage::Read, || deserializer::deserialize(bytes, key))
             .map_err(|err| rejected("invalid_encoding", format!("deserialize: {err}")))?;
-        let chunk = match decoded {
+        let mut chunk = match decoded {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        timed(Stage::Validate, || {
-            let graph = |seen| validate_graph(&chunk.functions, chunk.main, seen).map_err(|err| rejected("prototype_graph", err));
-            if chunk.main >= chunk.functions.len() {
-                graph(&[])?;
+        let facts = timed(Stage::Facts, || match facts(&chunk) {
+            Err(refused) if refused.code == GUARDED => {
+                let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
+                Ok(Facts { guarded, ..facts(&chunk)? })
             }
-            let seen = bytecode_validate::validate(&chunk).map_err(|err| rejected("instruction", err))?;
-            let expansion = graph(&seen)?;
-            expansion.admit(limits)?;
-            validate_source_spellings(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
-            bytecode_validate::admit_open_call_order(&chunk, &seen)
-                .map_err(|err| rejected("open_call_order", err))?;
-            Ok(Self::Program(VerifiedChunk(chunk, expansion)))
-        })
-    }
-}
-
-impl<'a> VerifiedChunk<'a> {
-    pub fn expansion(&self) -> budget::Expansion {
-        self.1
-    }
-
-    pub(super) fn into_chunk(self) -> Chunk<'a> {
-        self.0
+            other => other,
+        }).map_err(|refused| rejected(refused.code, refused.message))?;
+        facts.expansion.admit(limits)?;
+        Ok(Self::Program(VerifiedChunk { chunk, facts }))
     }
 }

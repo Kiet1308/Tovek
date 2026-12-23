@@ -4,6 +4,7 @@
 use super::{
     compare::*,
     constant::{Const, Part, Pool, Rule, parts, unescaped},
+    ends::Handed,
     side::{Ask, Held, Question, Side},
 };
 use crate::{
@@ -66,29 +67,30 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// Whether the next operation of the caller has the operands of this one.
     /// Takes nothing back if not.
-    fn matches(&mut self, op: OpId, spot: Spot) -> Option<()> {
-        let swapped = self.swapped(op, spot.next);
-        for index in 0..operands(self.helper, op) {
-            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, index ^ usize::from(swapped)));
+    /// `entries`: its operands.
+    fn matches(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<()> {
+        let swapped = self.swapped(op, entries, spot.next);
+        for (index, &entry) in entries.iter().enumerate() {
+            let seen = self.seen(spot.next, index ^ usize::from(swapped));
             self.unify(entry, seen)?;
         }
         Some(())
     }
 
     /// Of two numbers the compiler puts the constant behind: `0 + x` is `x + 0`.
-    fn swapped(&self, op: OpId, theirs: OpId) -> bool {
+    fn swapped(&self, op: OpId, entries: &[Entry<'a>], theirs: OpId) -> bool {
         let codes = (self.helper.ir.op(op).code, self.caller.ir.op(theirs).code);
         matches!(codes, (LOP_ADD, LOP_ADDK) | (LOP_MUL, LOP_MULK))
-            && self.constant(self.resolve(self.operand(op, 0)))
-            && !self.constant(self.resolve(self.operand(op, 1)))
+            && self.constant(entries[0])
+            && !self.constant(entries[1])
             // Without lines somebody may have written it like that.
             && (!self.caller.ir.lines.is_empty()
                 || self.caller.ir.value(self.caller.ir.operands(theirs)[0]).kind == Kind::Number)
     }
 
-    fn could_match(&mut self, op: OpId, spot: Spot) -> bool {
+    fn could_match(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> bool {
         let mark = self.mark();
-        let matches = self.matches(op, spot).is_some();
+        let matches = self.matches(op, entries, spot).is_some();
         self.undo(mark);
         matches
     }
@@ -176,16 +178,18 @@ impl<'a> Compare<'_, 'a, '_> {
             && key(self.caller, spot.next) == key(self.helper, op);
         if same {
             let mark = self.mark();
-            let matches = self.same_test(op, asks, spot).is_some();
+            let matches = self.same_test(op, asks, entries, spot).is_some();
             if matches && folds && assume.is_none() {
                 // It may as well be another one, behind the copy.
                 self.undo(mark);
                 return Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)]));
             }
-            if matches && question.value.is_none() {
-                return self.part(op, spot);
-            }
             if matches {
+                self.synchronize(op, spot)?;
+                let spot = Spot { cells: self.after_noise(spot), ..spot };
+                if question.value.is_none() {
+                    return self.part(op, spot);
+                }
                 let entry = self.made(spot.next, 0);
                 self.write(op, 0, entry);
                 return self.pass(op, spot).map(Turn::On);
@@ -208,9 +212,9 @@ impl<'a> Compare<'_, 'a, '_> {
     }
 
     /// The compiler puts the constant of `==` last, wherever the source has it.
-    fn same_test(&mut self, op: OpId, asks: Ask, spot: Spot) -> Option<()> {
+    fn same_test(&mut self, op: OpId, asks: Ask, entries: &[Entry<'a>], spot: Spot) -> Option<()> {
         let mark = self.mark();
-        if self.matches(op, spot).is_some() {
+        if self.matches(op, entries, spot).is_some() {
             return Some(());
         }
         self.undo(mark);
@@ -218,8 +222,8 @@ impl<'a> Compare<'_, 'a, '_> {
             return None;
         }
         for index in 0..2 {
-            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, 1 - index));
-            if self.unify(entry, seen).is_none() {
+            let seen = self.seen(spot.next, 1 - index);
+            if self.unify(entries[index], seen).is_none() {
                 self.undo(mark);
                 return None;
             }
@@ -257,7 +261,7 @@ impl<'a> Compare<'_, 'a, '_> {
                 return self.next_round(op, spot);
             }
             LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORNLOOP | LOP_FORGLOOP => {
-                return if same { self.around(op, spot) } else { None };
+                return if same { self.around(op, entries, spot) } else { None };
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
                 if !same {
@@ -290,7 +294,7 @@ impl<'a> Compare<'_, 'a, '_> {
         if !same {
             return None;
         }
-        self.matches(op, spot)?;
+        self.matches(op, entries, spot)?;
         self.finish_operation(op, spot)
     }
 
@@ -341,12 +345,22 @@ impl<'a> Compare<'_, 'a, '_> {
         }
         let mut at = self.caller.before(spot.next);
         at.upto += 1;
-        self.contents(at, NOWHERE)
+        let cells = self.contents(at, NOWHERE);
+        // Not what the operation puts there itself: that the function has to
+        // store.
+        let ir = &self.caller.ir;
+        let written = &ir.values[ir.op(spot.next).writes.range()];
+        for (index, &(_, reg)) in self.cells.iter().enumerate() {
+            if written.iter().any(|value| value.reg == reg) {
+                self.now.entries[cells as usize + index] = Entry::Unknown;
+            }
+        }
+        cells
     }
 
     /// The header of a `for` or its step.
-    fn around(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        self.matches(op, spot)?;
+    fn around(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
+        self.matches(op, entries, spot)?;
         self.synchronize(op, spot)?;
         let writes = self.helper.ir.op(op).writes.len();
         if writes != self.caller.ir.op(spot.next).writes.len() {
@@ -402,14 +416,14 @@ impl<'a> Compare<'_, 'a, '_> {
                     _ => known(first),
                 };
                 if let Some(truth) = self.truth(first) {
-                    return if same && self.could_match(op, spot) { None } else { done(self, result(truth)) };
+                    return if same && self.could_match(op, entries, spot) { None } else { done(self, result(truth)) };
                 }
                 let assume = self.now.assume.take();
                 if let Entry::Parameter(at) = first
                     && self.open(first)
                     && assume != Some(Assume::Same)
                 {
-                    if assume.is_none() && same && self.could_match(op, spot) {
+                    if assume.is_none() && same && self.could_match(op, entries, spot) {
                         return Some(Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)])));
                     }
                     return Some(Some(self.fork(op, spot, &Self::either(at))));
@@ -433,7 +447,7 @@ impl<'a> Compare<'_, 'a, '_> {
         {
             return None;
         }
-        if assume.is_none() && same && self.could_match(op, spot) {
+        if assume.is_none() && same && self.could_match(op, entries, spot) {
             if entries.iter().all(|&entry| self.known(entry).is_some()) {
                 return None;
             }
@@ -750,7 +764,6 @@ impl<'a> Compare<'_, 'a, '_> {
                     let made = self.entry(self.helper.ir.operands(op)[0], self.helper.before(op));
                     matches!(made, Entry::Same(held) if self.made_at(held.value) == Some(place))
                 }
-                Callee::Own => false,
             },
             _ => match self.operand(op, 0) {
                 Entry::Function(slot) => self.functions.ours[usize::from(slot)] == Some(place),
@@ -778,19 +791,53 @@ impl<'a> Compare<'_, 'a, '_> {
     fn arguments_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
         // What a written call does not pass is nil, one put back does not say.
         let handed = |side: &Side<'a>, op: OpId| match side.ir.op(op).form {
-            Form::Restored(_) => (side.handed(op), None),
-            _ => (side.ir.operands(op)[1..].iter().map(|&value| Some(Ok(value))).collect(), Some(Err(Const::Nil))),
+            Form::Restored(_) => (side.handed(op), Handed::Nothing),
+            _ => {
+                let values = side.ir.operands(op)[1..].iter();
+                (values.map(|&value| Handed::Value(value)).collect(), Handed::Constant(Const::Nil))
+            }
         };
         let ((ours, no_more), (theirs, nor_there)) = (handed(self.helper, op), handed(self.caller, spot.next));
         for index in 0..ours.len().max(theirs.len()) {
             let our = ours.get(index).copied().unwrap_or(no_more);
             let their = theirs.get(index).copied().unwrap_or(nor_there);
-            let Some((our, their)) = our.zip(their) else { continue };
-            let entry = our.map_or_else(Entry::Own, |value| self.entry(value, self.helper.before(op)));
-            let seen = their.map_or_else(constant_seen, |value| self.look(value, self.caller.before(spot.next)));
-            self.unify(entry, seen)?;
+            let entry = match our {
+                Handed::Value(value) => Some(self.entry(value, self.helper.before(op))),
+                Handed::Constant(constant) => Some(Entry::Own(constant)),
+                Handed::Unsaid => None,
+                Handed::Nothing => continue,
+            };
+            let seen = match their {
+                Handed::Value(value) => Some(self.look(value, self.caller.before(spot.next))),
+                Handed::Constant(constant) => Some(constant_seen(constant)),
+                Handed::Unsaid => None,
+                Handed::Nothing => continue,
+            };
+            match (entry, seen) {
+                (Some(entry), Some(seen)) => self.unify(entry, seen)?,
+                (Some(entry), None) => self.is_false(entry)?,
+                (None, Some(seen)) => seen.constant.filter(|constant| !constant.truth()).map(|_| ())?,
+                (None, None) => {}
+            }
         }
         Some(())
+    }
+
+    /// Whether a value is nil or `false`, as far as the compiler knew.
+    fn is_false(&mut self, entry: Entry<'a>) -> Option<()> {
+        match self.resolve(entry) {
+            Entry::Own(constant) | Entry::Given(constant) => (!constant.truth()).then_some(()),
+            Entry::Parameter(at) if self.now.truthy >> at & 1 == 0 => {
+                self.now.falsy |= 1 << at;
+                self.now.constant |= 1 << at;
+                Some(())
+            }
+            Entry::Folded(fold) => {
+                self.now.equations.push((fold, Const::Boolean(false)));
+                Some(())
+            }
+            _ => None,
+        }
     }
 
     /// The same function on both sides, called with the same arguments.

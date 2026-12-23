@@ -3,7 +3,10 @@
 //! variable comes from. All of it is read off the finished tree and the places
 //! the printer noted. Nothing here can change the text.
 
+mod capture_effects;
 mod provenance;
+
+use capture_effects::CaptureEffects;
 
 use super::{
     names::Names,
@@ -13,7 +16,6 @@ use super::{
     tree::*,
 };
 use crate::{
-    capture_effects::CaptureEffects,
     deserializer::chunk::Chunk,
     upvalue_analysis::{
         self, BindingReference, DecompiledPosition, DecompiledSpan, Emitted, EmittedPlace, EmittedSyntaxKind,

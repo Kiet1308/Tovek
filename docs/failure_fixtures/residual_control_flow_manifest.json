@@ -19,16 +19,7 @@
       "file": "ReplicatedStorage/Part_Icles/Emit.lua",
       "fixture_sha256": "21e608c5bcba1563d60d06b212606cf63700a1ba4677586fdfe81be5b4c0f380",
       "bytecode_sha256": "1244e04cecaa6e56fc00eb0cb481adea1d3a396e9138416ffeb221af85ff1c09",
-      "bytecode_version": 9,
-      "expected_refusal": {
-        "reason": "cannot preserve open call results across an operation without a tuple-order proof",
-        "prototype": 2,
-        "pc": 1149,
-        "modes": [
-          "default",
-          "strict"
-        ]
-      }
+      "bytecode_version": 9
     },
     {
       "file": "ReplicatedStorage/Shared/Information/Abilities.lua",
@@ -46,16 +37,7 @@
       "file": "StarterPlayer/StarterCharacterScripts/Animate.client.lua",
       "fixture_sha256": "4ce85ae6fb3713ff8537fac52696149b0c533c305a59fb0cf74193a80b9290e4",
       "bytecode_sha256": "ee5ea32bb814d948bbf9fbcd67ac0318f9760c4fec6004faf276e96e0a2712d9",
-      "bytecode_version": 9,
-      "expected_refusal": {
-        "reason": "cannot preserve open call results across an operation without a tuple-order proof",
-        "prototype": 6,
-        "pc": 58,
-        "modes": [
-          "default",
-          "strict"
-        ]
-      }
+      "bytecode_version": 9
     },
     {
       "file": "StarterPlayer/StarterPlayerScripts/PlayerModule/ControlModule/ClickToMoveController.lua",

@@ -5,11 +5,11 @@
 //! whether the value has a name of its own, and how much it would add there.
 
 use super::{
-    operands::{frame, framed},
+    operands::{CLOSE, FRESH, frame, framed},
     order::*,
     *,
 };
-use crate::{builtins, deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
+use crate::{builtins, deserializer::constant::Constant, instruction::Word, op_code::OpCode::*};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,7 +25,7 @@ const SHORT: u16 = 8;
 const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
-const DEEP: u8 = 100;
+pub(super) const DEEP: u8 = 100;
 
 /// A value that may stand at its reader.
 struct Asked {
@@ -33,70 +33,56 @@ struct Asked {
     end: OpId,
     reader: OpId,
     value: ValueId,
-    seen: Seen,
+    from: From,
 }
 
 impl Walk<'_, '_> {
-    /// Whether a value that is whole at `end` stands at its reader, and if so,
+    /// Whether a value that is whole at `end`, `depth` operations deep, stands at
+    /// its reader, and if so,
     /// whether it is an operand in the source for certain.
-    pub(super) fn stands(&mut self, end: OpId, from: From, value: ValueId, seen: &Seen) -> Option<bool> {
+    pub(super) fn stands(&mut self, depth: u8, end: OpId, from: From, value: ValueId) -> Option<bool> {
         let ir = self.ir;
-        let reader = self.operands.reader[value.index()];
+        let reader = self.operands.of[value.index()].reader;
         // A choice goes on the straight line of its first test.
         let maker = match from {
             From::Op(maker) => maker,
             From::Choice(choice) => self.plan.choices[choice.index()].head,
         };
-        let (made, read) = (ir.op(maker).block, ir.op(reader).block);
-        let forwards = self.plan.acts[maker.index()] == Act::Forward;
-        // A copy of a variable means the variable, unless that may be stored
-        // before some turn of a loop reads it.
-        if forwards && self.copies_variable(maker) {
-            let steady = made == read || self.plan.straight(made, read) || seen.expires == OpId::NONE && seen.last == 0;
-            return steady.then_some(false);
-        }
-        if self.operands.seen_through(value) {
-            return (ir.op(maker).code == LOP_GETUPVAL).then_some(false);
-        }
-        if made != read && !self.plan.straight(made, read) {
-            // A constant says the same wherever it is written, and so does a
-            // function nobody can replace. `f(1, v)` has both in the frame
-            // while tests choose `v`.
-            let fixed = |maker: OpId| {
-                let op = ir.op(maker);
-                is_constant(ir, maker)
-                    || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
-            };
-            let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
-            return framed.then_some(false);
-        }
-        if seen.depth >= DEEP
-            || self.reads_badly(maker, reader, value)
-        {
-            return None;
-        }
-        if self.style == Style::Plain {
-            let stays = self.variables.part[made.index()]
-                || self.operands.entry[reader.index()].known()
-                || next(ir, self.plan, end, reader);
-            return stays.then_some(false);
+        let made = ir.op(maker).block;
+        let pending = self.is_pending(end);
+        let told = self.operands.of[value.index()].told;
+        // Nearly all are read by an operation right behind them, for which only
+        // the registers and lines matter.
+        let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
+        if close {
+            if told & FRESH != 0 && self.reads_badly(maker, reader, value) {
+                return None;
+            }
+            if pending || framed(ir, reader, value) {
+                return (self.program.is_exact(ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
+            }
+        } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
+            return stands;
         }
         // All variables are recorded: this is none.
-        if self.program.exact {
+        if self.program.is_exact(self.ir.proto()) {
             return Some(true);
         }
-        // `return { ... }`, `return a + b`: a name in between would say nothing.
-        if ir.op(reader).code == LOP_RETURN && ir.op(reader).reads.len() == 1 {
-            if self.is_table(maker) {
+        let forwards = self.plan.acts[maker.index()] == Act::Forward;
+        if !close {
+            // `return { ... }`, `return a + b`: a name in between would say nothing.
+            if ir.op(reader).code == LOP_RETURN && ir.op(reader).reads.len() == 1 {
+                if self.is_table(maker) {
+                    return Some(false);
+                }
+                if !ir.op(maker).closure.known() && !self.gives_many(from) && self.is_next(end, reader) {
+                    return Some(false);
+                }
+            }
+            // `local b = a` alone reads `a`: one name is enough.
+            if ir.op(reader).code == LOP_MOVE && self.plan.acts[reader.index()] == Act::Store && !ir.op(maker).closure.known() {
                 return Some(false);
             }
-            if !ir.op(maker).closure.known() && !self.gives_many(from) && self.is_next(end, reader) {
-                return Some(false);
-            }
-        }
-        // `local b = a` alone reads `a`: one name is enough.
-        if ir.op(reader).code == LOP_MOVE && self.plan.acts[reader.index()] == Act::Store && !ir.op(maker).closure.known() {
-            return Some(false);
         }
         let mut evidence = self.frame(value, reader);
         // `x = f()` moves the result down to `x`. A function that was copied
@@ -107,8 +93,15 @@ impl Walk<'_, '_> {
         if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
-        let waits = self.top(end).copied();
-        if evidence == Frame::Operand || waits.is_some_and(|waiting| waiting.pending > end) {
+        // An argument is copied at once, also for a call Luau copies.
+        if self.is_snapshot(maker, reader)
+            && ir.op(reader).code != LOP_RETURN
+            && !matches!(ir.op(reader).form, Form::Restored(_))
+            && !framed(ir, reader, value)
+        {
+            return None;
+        }
+        if evidence == Frame::Operand || pending {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
         let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
@@ -121,19 +114,70 @@ impl Walk<'_, '_> {
             if self.is_snapshot(maker, reader) {
                 return None;
             }
-            let asked = Asked { maker, end, reader, value, seen: *seen };
-            return self.reads_well(&asked, waits).then_some(false);
+            let asked = Asked { maker, end, reader, value, from };
+            // Whether a value says what it is takes the longest to find out.
+            let named = ir.op(maker).closure.known();
+            return (self.reads_well(&asked) && (named || !self.has_name(value))).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
     }
 
+    /// The same for what is no operand of an operation in its own block: copies,
+    /// what other blocks read, and what no register tells about.
+    fn apart(&mut self, end: OpId, from: From, maker: OpId, value: ValueId, depth: u8) -> Option<Option<bool>> {
+        let ir = self.ir;
+        let reader = self.operands.of[value.index()].reader;
+        let (made, read) = (ir.op(maker).block, ir.op(reader).block);
+        let straight = made == read || self.plan.straight(made, read);
+        // A copy of a variable means the variable, unless that may be stored
+        // before some turn of a loop reads it.
+        if self.plan.acts[maker.index()] == Act::Forward && self.copies_variable(maker) {
+            let steady = || {
+                let copied = self.plan.reads[ir.op(maker).reads.start as usize];
+                self.plan.var(copied).is_some_and(|var| !var.shared)
+                    && !self.variables.next_store(self.plan.variable[copied.index()], maker).known()
+            };
+            return Some((straight || steady()).then_some(false));
+        }
+        if self.operands.seen_through(value) {
+            return Some((ir.op(maker).code == LOP_GETUPVAL).then_some(false));
+        }
+        if !straight {
+            // A constant says the same wherever it is written, and so does a
+            // function nobody can replace. `f(1, v)` has both in the frame
+            // while tests choose `v`, and `{ [1] = v }` has its key.
+            let fixed = |maker: OpId| {
+                let op = ir.op(maker);
+                is_constant(ir, maker)
+                    || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
+            };
+            let is_key = || {
+                matches!(self.plan.acts[reader.index()], Act::Entry(_))
+                    && ir.op(reader).code == LOP_SETTABLE
+                    && ir.operands(reader)[1] == value
+            };
+            let placed = matches!(from, From::Op(maker) if fixed(maker)) && (framed(ir, reader, value) || is_key());
+            return Some(placed.then_some(false));
+        }
+        if depth >= DEEP || self.reads_badly(maker, reader, value) {
+            return Some(None);
+        }
+        if self.style == Style::Plain {
+            let stays = self.variables.part[made.index()]
+                || matches!(self.plan.acts[reader.index()], Act::Entry(_))
+                || next(ir, self.plan, end, reader);
+            return Some(stays.then_some(false));
+        }
+        None
+    }
+
     /// Where Luau copies this function again, an upvalue is a variable that its
     /// reader takes behind the calls in between: they may have stored into it.
+    /// The copies it made before tell whether the source held the value.
     fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
         let ir = self.ir;
-        ir.copied
-            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+        matches!(ir.op(maker).effect, Effect::ReadUpvalue(slot) if ir.held.iter().any(|held| held.1 == slot))
             && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 
@@ -154,7 +198,7 @@ impl Walk<'_, '_> {
             // `({ Init = f }).Init()`
             LOP_GETTABLEKS if first => {
                 let field = ir.op(reader).writes.start as usize;
-                let next = self.operands.reader[field];
+                let next = self.operands.of[field].reader;
                 next.known()
                     && matches!(ir.op(next).code, LOP_CALL | LOP_NAMECALL)
                     && ir.operands(next).first() == Some(&ValueId(field as u32))
@@ -180,28 +224,30 @@ impl Walk<'_, '_> {
     /// F1, but that `x = v + b` into an old `x` below says nothing, nor does
     /// the table of `t[k] += v`, which stays for the store.
     fn frame(&self, value: ValueId, reader: OpId) -> Frame {
-        let op = self.ir.op(reader);
-        if self.is_compound(reader) {
+        let evidence = evidence(self.ir, value, reader);
+        if evidence == Frame::Open || self.is_compound(reader) {
             return Frame::Open;
         }
-        let stores = op.writes.len() == 1
+        let op = self.ir.op(reader);
+        let stores = evidence == Frame::Operand
+            && op.writes.len() == 1
             && op.code != LOP_MOVE
             && self.variables.takes_several(self.plan.variable[op.writes.start as usize]);
-        match evidence(self.ir, value, reader) {
-            Frame::Operand if stores && !framed(self.ir, reader, value) => Frame::Open,
-            evidence => evidence,
-        }
+        if stores && !framed(self.ir, reader, value) { Frame::Open } else { evidence }
     }
 
     /// Whether an operation reads the old value of a compound assignment.
     fn is_compound(&self, read: OpId) -> bool {
         let ir = self.ir;
+        if !self.variables.compounds {
+            return false;
+        }
         let mut reader = read;
         for _ in 0..3 {
             if !matches!(self.plan.acts[reader.index()], Act::Place | Act::Forward) || ir.op(reader).writes.len() != 1 {
                 return false;
             }
-            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+            reader = self.operands.of[ir.op(reader).writes.start as usize].reader;
             if !reader.known() {
                 return false;
             }
@@ -273,15 +319,14 @@ impl Walk<'_, '_> {
     }
 
     /// P2: whether what may well be a variable reads better in place.
-    fn reads_well(&self, asked: &Asked, waits: Option<Waiting>) -> bool {
+    fn reads_well(&mut self, asked: &Asked) -> bool {
         let ir = self.ir;
-        let &Asked { maker, end, reader, value, seen } = asked;
+        let &Asked { maker, end, reader, value, from } = asked;
         if ir.op(maker).closure.known() {
             return self.named_by_reader(maker, reader);
         }
         // `return (f())` makes the reader stop.
-        if self.has_name(value)
-            || self.takes_parentheses(maker, reader)
+        if self.takes_parentheses(maker, reader)
             || ir.op(reader).code == LOP_RETURN && self.gives_many(From::Op(maker))
         {
             return false;
@@ -290,6 +335,8 @@ impl Walk<'_, '_> {
         if self.is_table(maker) && self.stored_by_name(reader, value) && self.is_next(end, reader) {
             return !self.is_one_of_several(reader);
         }
+        self.look(OpId(end.0 + 1));
+        let seen = self.seen(from);
         if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
@@ -301,15 +348,24 @@ impl Walk<'_, '_> {
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
         }
-        let mut nodes = seen.nodes;
-        let mut at = waits;
-        while let Some(waiting) = at {
-            if waiting.reader == reader {
-                nodes = nodes.saturating_add(self.seen(waiting.from).nodes);
-            }
-            at = self.waiting(waiting.below).copied();
-        }
-        nodes <= STATEMENT
+        self.beside(reader, value, end).fold(seen.nodes, |nodes, other| nodes.saturating_add(other.nodes)) <= STATEMENT
+    }
+
+    /// The other operands of a reader that are there already and stand in place.
+    fn beside(&self, reader: OpId, value: ValueId, end: OpId) -> impl Iterator<Item = Seen> + '_ {
+        let operands = self.ir.operands(reader);
+        operands.iter().enumerate().filter_map(move |(at, &read)| {
+            let last = self.operands.of[read.index()].reader == reader && read != value && !operands[..at].contains(&read);
+            let from = self.operand(read).1.filter(|_| last)?;
+            let whole = match from {
+                From::Op(maker) => match self.plan.acts[maker.index()] {
+                    Act::Literal(literal) => self.plan.literals[literal.index()].last,
+                    _ => maker,
+                },
+                From::Choice(choice) => self.ir.end(self.plan.choices[choice.index()].last),
+            };
+            (whole < end).then(|| self.seen(from))
+        })
     }
 
     /// Whether a copy is one of several variables with new tables a call takes:
@@ -322,7 +378,7 @@ impl Walk<'_, '_> {
             copy.and_then(|copy| ir.maker(ir.operands(copy)[0])).is_some_and(table)
         };
         let Some(value) = ir.op(copy).writes.range().next() else { return false };
-        let reader = self.operands.reader[value];
+        let reader = self.operands.of[value].reader;
         reader.known()
             && matches!(ir.op(reader).code, LOP_CALL | LOP_NAMECALL)
             && ir.operands(reader).iter().filter(|value| copied(value)).count() > 1
@@ -362,7 +418,7 @@ impl Walk<'_, '_> {
             if self.operands.seen_through(value) {
                 return false;
             }
-            reader = self.operands.reader[value.index()];
+            reader = self.operands.of[value.index()].reader;
         }
         let op = ir.op(reader);
         if let Form::For { numeric: false, .. } = op.form {
@@ -396,7 +452,7 @@ impl Walk<'_, '_> {
     fn is_text(&self, mut reader: OpId) -> bool {
         let ir = self.ir;
         while self.plan.acts[reader.index()] == Act::Forward {
-            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+            reader = self.operands.of[ir.op(reader).writes.start as usize].reader;
         }
         ir.op(reader).code == LOP_NAMECALL
             && matches!(ir.constant(reader), Some(&Constant::String(name)) if self.program.string(name) == Some(b"format"))
@@ -447,7 +503,7 @@ impl Walk<'_, '_> {
 
     /// The last name of an import.
     fn import(&self, load: OpId) -> Option<&[u8]> {
-        let Instruction::AD { aux: path, .. } = self.ir.word(load) else { return None };
+        let path = self.ir.word(load).aux;
         let index = path >> [0, 20, 10, 0][(path >> 30) as usize] & 1023;
         match self.ir.constants.get(index as usize) {
             Some(&Constant::String(name)) => self.program.string(name),
@@ -477,10 +533,10 @@ impl Walk<'_, '_> {
                 }
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
                     value = ValueId(ir.op(reader).writes.start);
-                    if self.operands.uses[value.index()] != 1 || ir.value(value).joined != 0 {
+                    if self.operands.of[value.index()].uses != 1 || ir.value(value).joined != 0 {
                         return false;
                     }
-                    reader = self.operands.reader[value.index()];
+                    reader = self.operands.of[value.index()].reader;
                 }
                 _ => return false,
             }
@@ -507,7 +563,7 @@ pub(super) fn gives_one(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool 
 
 /// The library function an import is, if nobody can change it.
 pub(super) fn library<'a>(program: &Program<'a>, ir: &Ir<'_>, load: OpId) -> Option<builtins::Path<'a>> {
-    let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
+    let Word { code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
     if !program.fixed_import(program.function(ir.proto()), path) {
         return None;
     }
