@@ -59,13 +59,6 @@ pub(super) fn kind_of(constant: Option<&Constant>) -> Kind {
     }
 }
 
-/// Those that are told by their operands.
-const DERIVED: Ops = Ops::of(&[
-    LOP_MOVE, LOP_AND, LOP_OR, LOP_LENGTH, LOP_MINUS, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_POWK,
-    LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_CONCAT,
-    LOP_JUMPIFEQ, LOP_JUMPIFNOTEQ, LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE,
-]);
-
 /// What an operation on one or two values does and gives, by their kinds. If
 /// it has one, `right` is the same as `left`: its constant is of the right kind.
 #[inline(always)]
