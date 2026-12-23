@@ -28,6 +28,8 @@ mod closure_captured_local;
 mod closure_over_the_value_before;
 #[path = "collapsed_conditional_stays_ssa.rs"]
 mod collapsed_conditional_stays_ssa;
+#[path = "combined_features.rs"]
+mod combined_features;
 #[path = "constructors_waiting_for_fields.rs"]
 mod constructors_waiting_for_fields;
 #[path = "continue_past_final_break.rs"]

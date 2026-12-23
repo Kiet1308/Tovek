@@ -164,6 +164,11 @@ const CONTROL: Ops = Ops::of(&[
     LOP_FORGPREP_INEXT,
 ]);
 
+/// A comparison that makes a value is no control, and nobody may read it.
+fn controls(op: &Op) -> bool {
+    CONTROL.has(op.code) && !matches!(op.form, Form::Boolean(_))
+}
+
 /// The second operand of `AND` and `OR` may say nothing, and one operand can be
 /// all that a `for` goes over.
 const PARTICULAR: Ops =
@@ -237,7 +242,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         if act != Act::Nothing {
             self.operation(id, op, act)?;
         } else if !op.reads.is_empty() || op.consumes.known() {
-            if CONTROL.has(op.code) {
+            if controls(op) {
                 self.gather(id, op, act)?;
                 // What a choice is made of does not wait, so it is looked at now.
                 if self.is_inside(op.block) {
@@ -426,7 +431,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         for id in (self.unseen.0..to.0).map(OpId) {
             let (op, act) = (self.ir.op(id), self.plan.acts[id.index()]);
             let reads = !op.reads.is_empty() || op.consumes.known();
-            if act == Act::Nothing && !(reads && CONTROL.has(op.code)) {
+            if act == Act::Nothing && !(reads && controls(op)) {
                 continue;
             }
             match self.sight(id, op, act) {
