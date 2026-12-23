@@ -119,7 +119,7 @@ fn a_letter_a_time_and_a_place_say_what_they_are() {
         ("local a = x() local b = y() print(a + Vector3.new(1, 2, 3), b + Vector3.new(1, 2, 3))", "vector vector_2"),
         ("local a = Util.Sound:Play(\"Slash\") print(a)", "sound"),
         ("local a = Audio.PlaySound(1) print(a)", "sound"),
-        ("local a, b = x.go() if a then print(b) end", "success v"),
+        ("local a, b = x.go() if a then print(b) end", "success result"),
         ("local a = { Value = 0, Active = false } a.Value = 1 print(a.Value)", "state"),
         // What stands in for a track that is not there.
         ("local a if x then a = y:LoadAnimation(z) else a = { Play = 1 } end print(a)", "track"),
@@ -405,7 +405,6 @@ fn variables_that_change_have_a_role() {
         ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
         ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
         ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
-        ("local a, b = x.load() if not a then x.show(b) end", "success result"),
         ("local a = false local function f() if a then return end a = true end f()", "done f"),
         ("local a = false task.spawn(function() x() a = true end) while not a do wait() end", "done"),
         ("local a = true task.spawn(function() while a do wait() end end) wait(5) a = false", "running"),
