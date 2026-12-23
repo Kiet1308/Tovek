@@ -303,6 +303,11 @@ impl<'w> Namer<'w> {
         self.type_word(local).is_some() || self.annotation(local).is_some()
     }
 
+    /// Whether the bytecode records a parameter as one of a type.
+    pub(super) fn is_of(&self, local: Local, tag: u8) -> bool {
+        self.tag(local).is_some_and(|known| known & !LBC_TYPE_OPTIONAL_BIT == tag)
+    }
+
     /// What its recorded type calls a variable nothing else names.
     pub(super) fn type_word(&mut self, local: Local) -> Option<Word> {
         if let Some(hint) = self.tree.locals[local.index()].hint.checked_sub(1) {

@@ -496,6 +496,13 @@ impl Builder<'_, '_> {
         let variable = |at: usize| self.work.variable[at];
         let end = pc + 1;
         let (at, to) = (at as usize, self.work.jumps[last].pc);
+        // What a `for` makes ends with it, and no jump takes it along.
+        if exit != NOWHERE && exit <= to && word(pc).b > 1 {
+            let step = [exit - 2, exit - 1].map(word).into_iter().find(|step| matches!(step.code, LOP_FORNLOOP | LOP_FORGLOOP));
+            if step.is_some_and(|step| step.a <= word(pc).a) {
+                return Stood::No;
+            }
+        }
         let before = self.above(pc);
         let copied = self.region(before).is_some();
         let jumped = if copied { None } else { self.jump_at(before).map(|at| self.work.jumps[at]) };
