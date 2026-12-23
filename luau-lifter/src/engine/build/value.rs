@@ -128,7 +128,7 @@ impl Builder<'_, '_> {
     /// An operation as an expression, its operands taken where they wait.
     pub(super) fn value(&mut self, id: OpId) -> Id {
         let ir = self.ir;
-        let op = *ir.op(id);
+        let op = ir.op(id);
         let lines = self.lines(id);
         let word = Word::from(ir.word(id));
         if let Form::Restored(call) = op.form {
@@ -215,7 +215,7 @@ impl Builder<'_, '_> {
                 };
                 if code == LOP_POWK
                     && let Expr::Number(exponent) = self.tree.expr(right)
-                    && let Some(base) = self.folded(self.plan.operands(&op)[0], left)
+                    && let Some(base) = self.folded(self.plan.operands(op)[0], left)
                     && let Some(number) = power(base, exponent)
                 {
                     return self.push(Expr::Number(number), Lines::default());

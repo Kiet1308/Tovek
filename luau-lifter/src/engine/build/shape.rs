@@ -108,7 +108,7 @@ impl Builder<'_, '_> {
         let test = self.condition(test, true);
         let line = self.line(head);
         let lines = if matches!(stmt, Stmt::Return(_)) { self.lines(head) } else { Lines::default() };
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         let mut shaper = self.shaper();
         let start = shaper.drafts.len();
         shaper.drafts.push(Draft { stmt, lines, span: lines, size: 1, leaves: true });
@@ -119,7 +119,7 @@ impl Builder<'_, '_> {
     pub(super) fn close_idle(&mut self, test: NodeId, head: OpId) {
         let test = self.condition(test, true);
         let line = self.line(head);
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         self.shaper().idle(test, line, IDLE_DEPTH);
     }
 
@@ -130,7 +130,7 @@ impl Builder<'_, '_> {
             LoopKind::Forever => NONE,
             LoopKind::For => unreachable!("closed where its header is known"),
         };
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         let mut shaper = self.shaper();
         match kind {
             LoopKind::While { .. } => shaper.enclose(start, Around::Loop, test, |body| Stmt::While { test, body }),
