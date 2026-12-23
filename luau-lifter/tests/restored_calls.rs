@@ -54,8 +54,8 @@ fn joined_strings_and_fields_of_a_template_are_taken_apart() {
 fn a_loop_the_compiler_wrote_out_counts_again() {
     assert_eq!(
         function(&decompile(), "lists"),
-        "function v.lists(count, b)\n\
-         \treturn fill(3, b), fill(count, 0) -- inferred equivalent call\n\
+        "function v.lists(count, p)\n\
+         \treturn fill(3, p), fill(count, 0) -- inferred equivalent call\n\
          end\n"
     );
 }

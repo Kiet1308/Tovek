@@ -1010,6 +1010,11 @@ impl Namer<'_> {
         {
             best.offer([w::a, w::b, w::t][index], 46);
         }
+        if parameters.len() >= 4
+            && let Some(&word) = self.pool.curve(name, parameters.len()).get(index)
+        {
+            best.offer(word, 50);
+        }
         if index + 1 == parameters.len()
             && parameters.len() <= 2
             && let Some(name) = self.pool.of_setter(name)

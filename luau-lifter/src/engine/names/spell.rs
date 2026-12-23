@@ -371,7 +371,7 @@ impl Speller<'_, '_> {
     fn guess(&mut self, local: Local) {
         let binding = self.namer.binding(local);
         let named = self.namer.on.named[local.index()];
-        let mut base = if named.rank == 0 {
+        let mut base = if named.rank == 0 || matches!(named.name, w::a | w::b) && self.stands_alone(local) {
             if binding.home.is_parameter() { w::p } else { w::v }
         } else {
             self.beside_builtins(local, named.name)
@@ -406,6 +406,15 @@ impl Speller<'_, '_> {
             }
         }
         self.count(local, base);
+    }
+
+    /// Whether `b` has no `a` beside it: something else named that one.
+    fn stands_alone(&self, local: Local) -> bool {
+        let tree = self.namer.tree;
+        let binding = self.namer.binding(local);
+        let parameters = &tree.bindings[tree.functions[binding.function as usize].parameters.range()];
+        binding.home.is_parameter()
+            && parameters.iter().filter(|other| matches!(self.namer.on.named[other.index()].name, w::a | w::b)).count() < 2
     }
 
     /// A guess that is spelled like a builtin takes another word, but for
