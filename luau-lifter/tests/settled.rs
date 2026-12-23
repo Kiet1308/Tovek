@@ -55,3 +55,14 @@ fn a_machine_that_says_something_stays_one() {
     assert!(source.contains("\twhile kind ~= \"stop\" do\n\t\tif kind == \"start\" then\n"), "{source}");
     assert!(source.contains("\t\telseif v == 1 and char == \" \" then\n\t\t\tv = 0\n"), "{source}");
 }
+
+/// `settled_corners`: a call that is put back begins where the test of an upvalue
+/// would stand, and behind a machine without an end a test that has an answer
+/// leads to one place.
+#[test]
+fn what_looks_like_a_test_may_be_none() {
+    let source = output(include_bytes!("fixtures/settled_corners_O2.luaubc"));
+    assert!(source.contains("\t\treport((log(1))) -- inferred equivalent call\n"), "{source}");
+    let source = output(include_bytes!("fixtures/settled_corners_O1.luaubc"));
+    assert!(source.contains("\t\twhile true do\n\t\t\tif v ~= 3 and v == 1 then\n\t\t\t\tv = 5\n"), "{source}");
+}

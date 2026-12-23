@@ -101,7 +101,11 @@ impl Builder<'_, '_> {
         let given = &Cell::new(false);
         let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, 0, given));
         let constants: Vec<Option<Known>> = constants.collect();
-        let first = self.ir.operands(test)[0];
+        // A call may have been put back in its place.
+        let first = match self.ir.operands(test).first() {
+            Some(&first) if JUMPS.has(op.code) || op.code == LOP_FORNPREP => first,
+            _ => return Asks::Nothing,
+        };
         let asks = match (op.code, &constants[..]) {
             (LOP_FORNPREP, &[Some(Known::Number(first)), Some(Known::Number(limit)), Some(Known::Number(step))]) => {
                 step > 0.0 && first > limit || step < 0.0 && first < limit
