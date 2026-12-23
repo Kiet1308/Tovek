@@ -107,7 +107,7 @@ impl Builder<'_, '_> {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
         let made = self.tree.expr(expr);
-        if self.program.exact && self.stores(var) == 1 {
+        if self.program.is_exact(self.ir.proto()) && self.stores(var) == 1 {
             self.work.folded.note(local, made);
         }
         self.tree.locals[local.index()].constant = matches!(

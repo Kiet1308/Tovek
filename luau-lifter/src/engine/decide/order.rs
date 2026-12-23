@@ -85,6 +85,9 @@ pub(super) struct Waiting {
     pub pending: OpId,
     /// The one that waited before it, in [`Order::waiting`].
     pub below: u32,
+    /// The next below it that waits still, for statements from this operation on:
+    /// those in between were read by then.
+    near: (u32, OpId),
 }
 
 const NOBODY: u32 = u32::MAX;
@@ -864,7 +867,40 @@ impl<'x, 'a> Walk<'x, 'a> {
                 return Err(Again::From(again));
             }
         }
+        if let Act::Literal(literal) = self.plan.acts[maker.index()]
+            && self.plan.var(value).is_some_and(|var| var.shared)
+            && let Some(entry) = self.noticed_entry(literal)
+            && self.is_taken(self.plan.variable[value.index()], maker)
+        {
+            self.order.closes.push(entry);
+        }
         self.statement(end, From::Op(end), Span { start: value.0, end: value.0 + 1 })
+    }
+
+    /// Whether a closure made above has a variable.
+    fn is_taken(&self, var: VarId, at: OpId) -> bool {
+        let ir = self.ir;
+        let above = &ir.closures[..ir.closures.partition_point(|site| site.op < at)];
+        above.iter().flat_map(|site| &ir.captures[site.captures.range()]).any(|capture| {
+            matches!(*capture, Capture::Shared(value) if self.plan.variable[value.index()] == var)
+        })
+    }
+
+    /// Of a table that goes right into a variable closures share, where a copied
+    /// function made it: the first entry behind something that can be noticed.
+    /// The closures have the table by then, without it.
+    fn noticed_entry(&self, literal: LiteralId) -> Option<OpId> {
+        let ir = self.ir;
+        let mut from = self.plan.literals[literal.index()].table.0 + 1;
+        self.plan.literal(literal).iter().copied().find(|&entry| {
+            let above = std::mem::replace(&mut from, entry.0 + 1)..entry.0;
+            let shared = |&read: &ValueId| self.plan.var(self.operand(read).0).is_some_and(|var| var.shared);
+            above.map(OpId).any(|op| {
+                !matches!(ir.op(op).effect, Effect::Pure | Effect::Allocate) || ir.operands(op).iter().any(shared)
+            })
+                || ir.operands(entry)[1..].iter().any(shared)
+                || self.raises(entry)
+        })
     }
 
     /// `t[k] += v` is `t[k] = old + v` once the old value or the new one has a
@@ -971,7 +1007,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         if self.careful {
             let below = self.top(end).map_or(OpId(0), |waiting| waiting.pending);
             let pending = if certain { below.max(reader) } else { below };
-            self.order.waiting.push(Waiting { from, end, reader, pending, below: self.top });
+            self.order.waiting.push(Waiting { from, end, reader, pending, below: self.top, near: (NOBODY, OpId::NONE) });
             self.top = self.order.waiting.len() as u32 - 1;
             return;
         }
@@ -1023,13 +1059,15 @@ impl<'x, 'a> Walk<'x, 'a> {
             self.stored(id, ValueId(value as u32), &mut seen);
         }
         let mut again = OpId::NONE;
-        let mut at = self.top;
+        let (mut at, mut above) = (self.top, NOBODY);
         while let Some(&waiting) = self.waiting(at) {
-            let Waiting { from, reader, below, .. } = waiting;
-            at = below;
+            let Waiting { from, reader, below, near, .. } = waiting;
+            let here = std::mem::replace(&mut at, if near.1 <= id { near.0 } else { below });
             if reader <= id {
                 continue;
             }
+            self.set_near(above, here, id);
+            above = here;
             let breaks = |other: &Seen| other.first < seen.last || other.expires <= id;
             let Some(literal) = self.unfinished(&waiting) else {
                 if breaks(&self.seen(from)) {
@@ -1063,7 +1101,14 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
             }
         }
+        self.set_near(above, NOBODY, id);
         if again.known() { Err(Again::From(again)) } else { Ok(()) }
+    }
+
+    fn set_near(&mut self, above: u32, near: u32, from: OpId) {
+        if let Some(above) = self.order.waiting.get_mut(above as usize) {
+            above.near = (near, from);
+        }
     }
 
     /// A literal that waits for more entries.

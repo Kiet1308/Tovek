@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import socket
+import struct
 import tarfile
 import tempfile
 import time
@@ -48,9 +49,32 @@ def smoke_server(server, bytecode, expected):
                 result = json.load(response)
             assert result['count'] == 2 and result['ok_count'] == 1, result
             assert result['results'][0]['ok'] and not result['results'][1]['ok'], result
+            # The same batch as raw bytes: version 1, key 1, no flags.
+            body = b'MDB1' + bytes([1, 1, 0, 0]) + struct.pack('<I', 2) + b''.join(
+                struct.pack('<I', len(part)) + part for part in (b'valid', bytecode, b'invalid', b'bad'))
+            request = urllib.request.Request('http://127.0.0.1:3000/decompile/batch', data=body,
+                                             headers={'Content-Type': 'application/octet-stream'})
+            with urllib.request.urlopen(request, timeout=30) as response:
+                raw = json.load(response)
+            assert [row['ok'] for row in raw['results']] == [True, False], raw
+            assert raw['results'][0]['decompilation'] == result['results'][0]['decompilation'], raw
+            assert raw['results'][0]['decompilation'].strip() == expected.decode('utf-8').replace('\r\n', '\n').strip(), raw
         finally:
             process.terminate()
             process.wait(timeout=10)
+
+
+def display_name(tag):
+    """What the binaries of a tag call themselves. The first V2 build was
+    `v2-v0.1` ("V2 v0.1") and the beta of V3 `v3-beta` ("V3 Beta"); all others
+    are the version itself: `v2.1` is "V2.1", `v3.0` "V3"."""
+    if tag == 'v3-beta':
+        return 'V3 Beta'
+    if re.fullmatch(r'v2-v\d+\.\d+(?:\.\d+)?', tag):
+        return 'V2 ' + tag.removeprefix('v2-')
+    if re.fullmatch(r'v[23]\.\d+(?:\.\d+)?', tag):
+        return 'V' + re.sub(r'^3(?:\.0)+$', '3', tag.removeprefix('v'))
+    raise ValueError(f'expected a release tag such as v2.1 or v3.0, not {tag}')
 
 
 def main():
@@ -61,17 +85,10 @@ def main():
     parser.add_argument('--bin-dir', type=pathlib.Path, required=True)
     parser.add_argument('--out', type=pathlib.Path, required=True)
     args = parser.parse_args()
-    # Two tag schemes: the first V2 build was `v2-v0.1` ("V2 v0.1"); later
-    # releases use the product version directly, e.g. `v2.1` ("V2.1"). The beta
-    # of V3 is `v3-beta` ("V3 Beta").
-    if re.fullmatch(r'v2-v\d+\.\d+(?:\.\d+)?', args.tag):
-        display = 'V2 ' + args.tag.removeprefix('v2-')
-    elif re.fullmatch(r'v2\.\d+(?:\.\d+)?', args.tag):
-        display = 'V' + args.tag.removeprefix('v')
-    elif args.tag == 'v3-beta':
-        display = 'V3 Beta'
-    else:
-        parser.error('expected a release tag such as v2.1, v2-v0.1 or v3-beta')
+    try:
+        display = display_name(args.tag)
+    except ValueError as error:
+        parser.error(str(error))
     suffix = '.exe' if args.platform.startswith('windows') else ''
     cli = (args.bin_dir / ('luau-lifter' + suffix)).resolve()
     server = (args.bin_dir / ('web-server' + suffix)).resolve()

@@ -1117,7 +1117,9 @@ impl Namer<'_> {
             if self.pool.bare_collection(collection) {
                 best.offer(w::item, 26);
             } else if let Some(name) = self.pool.element(collection) {
-                best.offer(name, 47);
+                // Named after a guess, it is one as well.
+                let rank = self.called(over).map_or(47, |(_, rank)| rank.clamp(26, 47));
+                best.offer(name, rank);
             }
         }
     }

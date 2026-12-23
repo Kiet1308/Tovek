@@ -42,4 +42,16 @@ function M.paid(list, paid)
 	end
 end
 
+function M.mixed(mix, spread, list)
+	local high, low = 1, 2
+	for i = 1, #list do
+		high, low = mix(high, low, list[i])
+		high, low = spread(high, low, 7)
+	end
+	high, low = mix(high, low, 3)
+	high, low = spread(low, high, high)
+	high, low = mix(high, low, high)
+	return high + low
+end
+
 return M

@@ -71,10 +71,10 @@ impl Variables {
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
-        } else if !program.exact {
+        } else if !program.is_exact(ir.proto()) {
             self.evidence(program, ir, style, operands, webs, plan, ranges);
         }
-        if style != Style::Plain && !program.exact {
+        if style != Style::Plain && !program.is_exact(ir.proto()) {
             self.copies(ir, operands, webs, plan);
         }
         self.number(ir, operands, webs, plan);
@@ -376,7 +376,7 @@ impl Variables {
         program: &Program<'_>,
         ir: &Ir<'_>,
         operands: &Operands,
-        webs: &mut Webs,
+        webs: &Webs,
         plan: &Plan,
         ranges: &Ranges,
         id: OpId,
@@ -398,28 +398,28 @@ impl Variables {
         let moved = call.is_some();
         let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
         let reader = operands.reader[value];
-        let mut is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
+        let is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
             && !operands.captured[value]
             && !(operands.captured[old.index()] && !operands.shared[old.index()])
             && ranges.encloses(around, range)
-            && (ranges.around(around) == ranges.around(range) || is_step())
+            && (ranges.one_loop(ir, old, around, range) || is_step())
             // `return f(x)`, if that is all the same.
             && !(ir.op(reader).code == LOP_RETURN
                 && ir.op(reader).reads.len() == 1
                 && call.is_none_or(|call| place::gives_one(program, ir, call)))
-            && ((keeps || moved || is_step()) && self.reads(ir, operands, plan, op, old, 8)
+            && ((keeps || moved || is_step()) && self.reads(ir, operands, webs, plan, op, old, 8)
                 // `x = f()`
                 || keeps && moved && held.0.known())
     }
 
     /// `x += a` above `x = x * b % c`: whether what is made of a value in the
     /// register of a variable is the next value of that.
-    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, old: ValueId, mut value: ValueId) -> bool {
+    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &Webs, old: ValueId, mut value: ValueId) -> bool {
         for _ in 0..32 {
-            if webs.root(value) == webs.root(old) {
+            if webs.one(value, old) {
                 return true;
             }
             let reader = operands.reader[value.index()];
@@ -453,7 +453,7 @@ impl Variables {
         let taken = |value: ValueId| operands.captured[value.index()] && !operands.shared[value.index()];
         // What a loop reads again on its next turn is not stored there.
         let updates = |(op, plan): (&Op, &Plan)| {
-            ranges.around(around) == ranges.around(range) && self.reads(ir, operands, plan, op, old, 8)
+            ranges.one_loop(ir, old, around, range) && self.reads(ir, operands, webs, plan, op, old, 8)
         };
         // A call put back can take a value its copy had taken before this one.
         let over = |old: ValueId| {
@@ -468,19 +468,30 @@ impl Variables {
         if stored {
             webs.join(old, value);
         }
-        self.put(usize::from(reg.0), (value, if stored { around } else { range }));
+        // What a loop leaves in a variable belongs to all of it.
+        let one = stored || old.known() && ranges.encloses(around, range) && webs.one(old, value);
+        self.put(usize::from(reg.0), (value, if one { around } else { range }));
     }
 
     /// Whether the expression an operation computes reads a value. What stands
     /// in a register of its own is a variable, and not part of it.
-    fn reads(&self, ir: &Ir<'_>, operands: &Operands, plan: &Plan, op: &Op, wanted: ValueId, depth: u32) -> bool {
+    fn reads(
+        &self,
+        ir: &Ir<'_>,
+        operands: &Operands,
+        webs: &Webs,
+        plan: &Plan,
+        op: &Op,
+        wanted: ValueId,
+        depth: u32,
+    ) -> bool {
         ir.reads[op.reads.range()].iter().any(|&read| {
-            read == wanted
+            webs.one(read, wanted)
                 || depth != 0
                     && ir.maker(read).is_some_and(|maker| {
                         matches!(plan.acts[maker.index()], Act::Place | Act::Forward)
                             && place::evidence(ir, read, operands.reader[read.index()]) == place::Frame::Operand
-                            && self.reads(ir, operands, plan, ir.op(maker), wanted, depth - 1)
+                            && self.reads(ir, operands, webs, plan, ir.op(maker), wanted, depth - 1)
                     })
         })
     }
@@ -752,6 +763,18 @@ impl Ranges {
     pub(super) fn encloses(&self, outer: u32, inner: u32) -> bool {
         let (outer, inner) = (&self.ranges[outer as usize], &self.ranges[inner as usize]);
         outer.first <= inner.first && inner.end <= outer.end && outer.depth <= inner.depth
+    }
+
+    /// Whether a store in `range` stands in the loop where the variable of `old`
+    /// is declared, or where it got this value.
+    fn one_loop(&self, ir: &Ir<'_>, old: ValueId, around: u32, range: u32) -> bool {
+        let block = match ir.value(old).definition {
+            Definition::Join { block, .. } => block,
+            Definition::Result(op) => ir.op(op).block,
+            Definition::Parameter => return self.around(range).is_none(),
+        };
+        let wanted = self.around(range);
+        self.around(around) == wanted || self.around(self.of[block.index()]) == wanted
     }
 
     /// The innermost loop around a range.

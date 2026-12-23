@@ -60,13 +60,13 @@ impl Walk<'_, '_> {
                 return None;
             }
             if pending || told & FRAMED != 0 {
-                return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
+                return (self.program.is_exact(self.ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
             return stands;
         }
         // All variables are recorded: this is none.
-        if self.program.exact {
+        if self.program.is_exact(self.ir.proto()) {
             return Some(true);
         }
         let forwards = self.plan.acts[maker.index()] == Act::Forward;
@@ -147,14 +147,19 @@ impl Walk<'_, '_> {
         if !straight {
             // A constant says the same wherever it is written, and so does a
             // function nobody can replace. `f(1, v)` has both in the frame
-            // while tests choose `v`.
+            // while tests choose `v`, and `{ [1] = v }` has its key.
             let fixed = |maker: OpId| {
                 let op = ir.op(maker);
                 is_constant(ir, maker)
                     || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
             };
-            let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
-            return Some(framed.then_some(false));
+            let is_key = || {
+                self.operands.entry[reader.index()].known()
+                    && ir.op(reader).code == LOP_SETTABLE
+                    && ir.operands(reader)[1] == value
+            };
+            let placed = matches!(from, From::Op(maker) if fixed(maker)) && (framed(ir, reader, value) || is_key());
+            return Some(placed.then_some(false));
         }
         if depth >= DEEP || self.reads_badly(maker, reader, value) {
             return Some(None);

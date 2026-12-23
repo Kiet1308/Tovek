@@ -2,7 +2,7 @@
 //! several statements stays that.
 //!
 //! The accompanying source was compiled with `luau-compile --binary
-//! --fflags=false -O2 -g1 reads_easily.luau`.
+//! --fflags=true -O2 -g1 reads_easily.luau` 0.736.
 
 #[track_caller]
 fn has(part: &str) {
@@ -28,6 +28,12 @@ fn every_step_of_a_variable_is_a_statement() {
 /// for what is no number.
 #[test]
 fn a_comparison_without_an_opposite_is_a_guard() {
-    has("\t\tif item.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+    has("\t\tif tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
     has("\t\tif not tool:IsA(\"Tool\") or tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+}
+
+/// They are stores into the variables the loop had, not into new ones.
+#[test]
+fn what_a_loop_leaves_goes_on_as_the_same_variables() {
+    has("\tend\n\tv, v2 = callback(v, v2, 3)\n\tv, v2 = callback2(v2, v, v)\n\tv, v2 = callback(v, v2, v)\n\treturn v + v2\n");
 }
