@@ -903,20 +903,24 @@ pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> 
         return false;
     }
     let Expr::String(text) = tree.expr(object) else { return false };
-    let Ok(text) = std::str::from_utf8(tree.text(strings, text)) else { return false };
+    let mut rest = tree.text(strings, text);
+    if std::str::from_utf8(rest).is_err() {
+        return false;
+    }
     let mut places = 0;
-    let mut rest = text.chars();
-    while let Some(c) = rest.next() {
-        match c {
-            '%' => match rest.next() {
-                Some('%') => {}
-                Some('*') => places += 1,
-                _ => return false,
-            },
-            '\n' | '\r' | '\t' | '\x0C' => {}
-            c if super::literal::hides(c) => return false,
-            _ => {}
-        }
+    while !rest.is_empty() {
+        let taken = match *rest {
+            [b'%', b'%', ..] => 2,
+            [b'%', b'*', ..] => {
+                places += 1;
+                2
+            }
+            [b'%', ..] => return false,
+            [b'\n' | b'\r' | b'\t' | b'\x0C', ..] => 1,
+            _ if super::literal::hides(rest) => return false,
+            _ => 1,
+        };
+        rest = &rest[taken..];
     }
     places == args.len()
 }
