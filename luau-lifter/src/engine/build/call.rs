@@ -30,17 +30,16 @@ impl Builder<'_, '_> {
             self.tree.args[list.range()][list.len as usize - 1] = one;
         }
         let guarded = self.guarded(id, first);
-        let expr = if op.code == LOP_NAMECALL {
+        let call = if op.code == LOP_NAMECALL {
             let name = self.name(id, value::key_of(ir.word(id)));
-            Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }
+            self.push(Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }, lines)
         } else {
             // The word above says that the source has no parentheses.
             let constructs = id.0 != 0 && ir.word(OpId(id.0 - 1)).code == LOP_FINCONSTRUCT;
             let marks =
                 CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), constructs, single: false };
-            Expr::Call { callee: first, args: list.start, count, marks }
+            self.push(Expr::Call { callee: first, args: list.start, count, marks }, lines)
         };
-        let call = self.push(expr, lines);
         self.tree.restored.extend(guarded.map(|function| (call, function)));
         // Any other call takes it as it was.
         if let Some(last) = shown
@@ -80,12 +79,18 @@ impl Builder<'_, '_> {
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
+        // All results of a call are one expression where they stand.
+        let mut several = false;
         for argument in &call.arguments {
             let expr = match *argument {
                 Place::Made { .. } | Place::Entered { .. } => {
                     let id = self.read(id, read);
                     read += 1;
-                    self.work.list.push(id);
+                    if self.work.list[base..].last() == Some(&id) && self.gives_many(id) {
+                        several = true;
+                    } else {
+                        self.work.list.push(id);
+                    }
                     continue;
                 }
                 Place::Nil | Place::Nothing | Place::Unsaid => Expr::Nil,
@@ -112,7 +117,7 @@ impl Builder<'_, '_> {
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)), call.arguments.last() == Some(&Place::Rest));
+        self.cut_last(base, Some((id, callee)), several || call.arguments.last() == Some(&Place::Rest));
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };

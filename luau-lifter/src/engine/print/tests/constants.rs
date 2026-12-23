@@ -322,7 +322,7 @@ fn spelled_numbers_give_the_same_bits() {
         bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()),
     );
     for math in [true, false] {
-        let spelling = Spelling::new(math, Constructor::Create, false, numbers.iter().copied());
+        let spelling = Spelling::new(math, Constructor::Create, false, &numbers);
         let alone = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &spelling);
         let beside = texts(
             |b| numbers.iter().map(|&number| b.binary(b.global("x"), Binary::Mul, b.number(number))).collect(),
@@ -334,6 +334,12 @@ fn spelled_numbers_give_the_same_bits() {
             assert!(whole && same(computed(factor), number), "{number:?}: {}", beside[at]);
             assert!(same(computed(&alone[at]), number), "{number:?}: {}", alone[at]);
             assert!(math || !alone[at].contains("math") && !factor.contains("math"), "{factor}");
+            // Every half of a degree up to two turns, and every turn up to a hundred.
+            let halves = (number * (360.0 / PI)).round();
+            let turns = (number / PI).round();
+            let angle = (1.0..=1440.0).contains(&halves.abs()) && halves / 2.0 * (PI / 180.0) == number
+                || (1.0..=100.0).contains(&turns.abs()) && turns * PI == number;
+            assert!(!math || !angle || alone[at].contains("math"), "{number:?}: {}", alone[at]);
         }
     }
 }
@@ -341,7 +347,7 @@ fn spelled_numbers_give_the_same_bits() {
 #[test]
 fn fractions_take_the_denominator_the_source_had() {
     let over = |numbers: &[f64], number: f64| {
-        texts(|b| vec![b.number(number)], &Spelling::new(false, Constructor::Create, false, numbers.iter().copied()))
+        texts(|b| vec![b.number(number)], &Spelling::new(false, Constructor::Create, false, numbers))
             .remove(0)
     };
     let alone = |number: f64| over(&[number], number);
@@ -364,7 +370,7 @@ fn fractions_take_the_denominator_the_source_had() {
 /// A spelling is an expression: it groups, and a line may go on behind it.
 #[test]
 fn spellings_get_the_parentheses_they_need() {
-    let spelling = Spelling::new(true, Constructor::Create, false, [8.0 / 11.0, 1.0 / 3.0]);
+    let spelling = Spelling::new(true, Constructor::Create, false, &[8.0 / 11.0, 1.0 / 3.0]);
     let shown = |build: fn(&Build) -> Id| texts(|b| vec![build(b)], &spelling).remove(0);
     assert_eq!(shown(|b| b.binary(b.number(1.0 / 3.0), Binary::Pow, b.number(2.0))), "(1 / 3) ^ 2");
     assert_eq!(shown(|b| b.binary(b.global("x"), Binary::Sub, b.number(-8.0 / 11.0))), "x - -8 / 11");
@@ -402,7 +408,7 @@ fn spellings_get_the_parentheses_they_need() {
 
 #[test]
 fn the_bits_a_library_takes_are_hexadecimal() {
-    let spelling = Spelling::new(false, Constructor::Create, true, []);
+    let spelling = Spelling::new(false, Constructor::Create, true, &[]);
     let shown = |name: &str, number: f64| {
         let call = |b: &Build| b.call(b.path(name), &[b.global("x"), b.number(number)]);
         texts(|b| vec![call(b)], &spelling).remove(0)
@@ -425,7 +431,7 @@ fn the_bits_a_library_takes_are_hexadecimal() {
 #[test]
 fn vectors_are_made_by_the_constructor_of_their_host() {
     let shown = |parts: [f64; 4], vector: Constructor, math: bool| {
-        let spelling = Spelling::new(math, vector, false, []);
+        let spelling = Spelling::new(math, vector, false, &[]);
         let vector = |b: &Build| {
             b.0.borrow_mut().tree.vectors.push(parts);
             let count = b.0.borrow().tree.vectors.len() as u32;

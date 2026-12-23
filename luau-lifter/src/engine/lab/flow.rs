@@ -52,7 +52,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
                     wrong.get_or_insert(error);
                 }
             }
-            values.recycle(ir);
+            values.recycle(*ir);
         }
         if mode == "flow" { Ok(out) } else { wrong.map_or(Ok(out), Err) }
     }))

@@ -318,20 +318,19 @@ impl Variables {
         for reg in 0..self.top {
             self.held[reg] = (ValueId(reg as u32), 0);
         }
-        self.passing.clear();
-        self.passing.resize(width, (ValueId::NONE, 0));
+        refill(&mut self.passing, width, (ValueId::NONE, 0));
         self.named.clear();
         self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
         let mut backwards = false;
-        // A register may go on with its variable wherever something is stored.
-        let mut odd = keeps || webs.any() || !self.inner.is_empty();
+        // Some variable has several values.
+        let mut joined = webs.any();
         let mut closings = operands.closings.iter().copied().peekable();
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
                 if !plan.chosen[join.index()].known() || operands.of[join.index()].forced {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
-                    odd |= webs.any();
+                    joined = webs.any();
                 }
             }
             let (first, last) = (block.ops.start as usize, block.ops.end as usize - 1);
@@ -340,12 +339,15 @@ impl Variables {
                     self.close(ir, close, plan.ends[at]);
                 }
                 let Reading { uses, reader, told, .. } = operands.of[value];
-                // Nearly all: an operand of an operation right behind it. The
-                // registers above it are free.
+                // Nearly all: an operand of an operation right behind it, in a
+                // register no variable is in. The registers above it are free.
                 let reg = usize::from(ir.values[value].reg.0);
-                if told & (CLOSE | EASY) == CLOSE | EASY && !odd && reg >= usize::from(ir.parameters) {
+                if (told & (CLOSE | EASY) == CLOSE | EASY) & (reg >= usize::from(ir.parameters)) & !keeps
+                    && !(joined && self.held(reg).0.known())
+                {
                     self.top = self.top.min(reg);
-                    self.passing[reg] = if part { (ValueId::NONE, 0) } else { (ValueId(value as u32), range) };
+                    self.passing[reg] =
+                        if part || self.is_inner(value) { (ValueId::NONE, 0) } else { (ValueId(value as u32), range) };
                     continue;
                 }
                 let header = told & COUNTS != 0;
@@ -361,7 +363,7 @@ impl Variables {
                     operands.of[value].forced |= reader.known() && !self.is_inner(value) && !part;
                 }
                 let maker = ir.maker(ValueId(value as u32)).expect("what an operation makes");
-                if (keeps || told & MOVED != 0 || webs.any() && self.held(reg).0.known())
+                if (keeps || told & MOVED != 0 || joined && self.held(reg).0.known())
                     && self.replaces(program, ir, operands, webs, plan, ranges, maker, range, keeps)
                 {
                     operands.of[value].forced = true;
@@ -390,7 +392,7 @@ impl Variables {
                 // The variables of a `for` are gone behind its body.
                 let range = if header { ranges.of[at + 1] } else { range };
                 self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
-                odd |= webs.any();
+                joined = webs.any();
             }
             while let Some(close) = closings.next_if(|close| close.index() <= last) {
                 self.close(ir, close, plan.ends[at]);
@@ -551,8 +553,7 @@ impl Variables {
 
     /// Give a number to each variable and tell every value its own.
     fn number(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
-        plan.variable.clear();
-        plan.variable.resize(ir.values.len(), VarId::NONE);
+        refill(&mut plan.variable, ir.values.len(), VarId::NONE);
         // What nobody can notice and nobody reads is not stored.
         let silent = |plan: &Plan, value: &Value| {
             matches!(value.definition, Definition::Result(op)
@@ -644,34 +645,28 @@ impl Variables {
         }
         let joint = std::mem::take(&mut self.joint);
         self.counts.resize(plan.vars.len(), 0);
-        let store = |visit: &mut dyn FnMut(VarId, OpId)| {
-            for reg in 0..ir.parameters {
-                visit(plan.variable[usize::from(reg)], OpId(0));
-            }
-            for (at, value) in ir.values[..ir.joins as usize].iter().enumerate() {
-                let var = plan.variable[at];
-                if var.known()
-                    && let Definition::Result(op) = value.definition
-                {
-                    visit(var, stands(plan, &joint, op));
-                }
-            }
-            for choice in &plan.choices {
-                let var = plan.variable[choice.output.index()];
-                if var.known() {
-                    visit(var, choice.head);
-                }
+        let mut store = |var: VarId, op: OpId| {
+            if var.known() {
+                self.counts[var.index()] += 1;
+                self.stores.push((var, op));
             }
         };
-        store(&mut |var, _| self.counts[var.index()] += 1);
-        if self.counts.iter().any(|&count| count > 1) {
-            store(&mut |var, op| {
-                if self.counts[var.index()] > 1 {
-                    self.stores.push((var, op));
-                }
-            });
-            self.stores.sort_unstable();
+        for reg in 0..ir.parameters {
+            store(plan.variable[usize::from(reg)], OpId(0));
         }
+        for (value, &var) in ir.values[..ir.joins as usize].iter().zip(&plan.variable) {
+            if let Definition::Result(op) = value.definition
+                && var.known()
+            {
+                store(var, stands(plan, &joint, op));
+            }
+        }
+        for choice in &plan.choices {
+            store(plan.variable[choice.output.index()], choice.head);
+        }
+        let Self { counts, stores, .. } = self;
+        stores.retain(|&(var, _)| counts[var.index()] > 1);
+        stores.sort_unstable();
         self.joint = joint;
     }
 
@@ -713,9 +708,8 @@ impl Variables {
             let first = &mut self.first[var.index()];
             *first = op.min(*first);
         }
-        self.common.clear();
         let one = ranges.ranges.len() == 1;
-        self.common.resize(plan.vars.len(), 0);
+        refill(&mut self.common, plan.vars.len(), 0);
         if !one {
             self.reach(ir, ranges, cells, plan);
         }
@@ -762,15 +756,23 @@ impl Variables {
                 touch(plan.variable[at], ranges.entering(plan, block));
             }
         }
-        for (block, &range) in ir.blocks.iter().zip(&ranges.of) {
-            let reads = ir.ops[block.ops.start as usize].reads.start..ir.ops[block.ops.end as usize - 1].reads.end;
-            for read in &plan.reads[reads.start as usize..reads.end as usize] {
-                touch(plan.variable[read.index()], range);
-            }
-        }
         for &(value, head) in &cells.kept {
             touch(plan.variable[value.index()], ranges.entering(plan, head));
         }
+        // Most reads are of no variable, or of one all of the function has. Both
+        // are asked at once: what has no variable is one more of those.
+        let none = common.len();
+        common.push(0);
+        for (block, &range) in ir.blocks.iter().zip(&ranges.of) {
+            let reads = ir.ops[block.ops.start as usize].reads.start..ir.ops[block.ops.end as usize - 1].reads.end;
+            for read in &plan.reads[reads.start as usize..reads.end as usize] {
+                let common = &mut common[plan.variable[read.index()].index().min(none)];
+                if (*common != 0) & (*common != range) {
+                    *common = ranges.common(*common, range);
+                }
+            }
+        }
+        common.truncate(none);
     }
 }
 

@@ -21,19 +21,28 @@ pub struct Word {
     pub aux: u32,
 }
 
-/// By the number of the operation: what it is, unless there is none.
-const CODES: [Option<OpCode>; 256] = {
-    let mut all = [None; 256];
+/// What the first byte of a word says.
+#[derive(Clone, Copy)]
+struct Said {
+    code: OpCode,
+    known: bool,
+    /// All bits if the next word belongs to it.
+    second: u32,
+}
+
+/// A debugger put it over another one: read as a NOP.
+const PATCHED: usize = 97;
+
+const SAID: [Said; 256] = {
+    let mut all = [Said { code: LOP_NOP, known: false, second: 0 }; 256];
     let mut at = 0;
     while at < ALL.len() {
-        all[at] = Some(ALL[at]);
+        all[at] = Said { code: ALL[at], known: true, second: if ALL[at].has_aux() { u32::MAX } else { 0 } };
         at += 1;
     }
+    all[PATCHED].known = true;
     all
 };
-
-/// A debugger put it over another one.
-const PATCHED: usize = 97;
 
 impl Word {
     /// What stands for the second word of an operation.
@@ -65,27 +74,36 @@ impl Word {
         }
     }
 
-    /// The words of a function, each opcode multiplied with `key`.
+    /// The words of a function, each opcode multiplied with `key`. Nobody can guess
+    /// which operation comes next, so all words are treated alike: each may be
+    /// the second one of what was read before it.
     pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static &'static str> {
+        let Some((&first, rest)) = words.split_first() else { return Ok(Vec::new()) };
+        // All bits if the next word is a second one.
+        let mut second = 0;
+        let mut known = true;
+        let mut read = |word: [u8; 4]| {
+            // As a word of its own a second one is all zeros, which is a NOP.
+            let word = u32::from_le_bytes(word) & !second;
+            let [code, a, b, c] = word.to_le_bytes();
+            let said = SAID[usize::from(code.wrapping_mul(key))];
+            second = said.second;
+            known &= said.known;
+            (Self::bc(said.code, a, b, c), second)
+        };
         let mut all = Vec::with_capacity(words.len());
-        let mut words = words.iter();
-        while let Some(&[code, a, b, c]) = words.next() {
-            let code = code.wrapping_mul(key);
-            let Some(code) = CODES[usize::from(code)] else {
-                if usize::from(code) != PATCHED {
-                    return Err(&"an unknown operation");
-                }
-                all.push(Self::NOP);
-                continue;
-            };
-            if code.has_aux() {
-                let &aux = words.next().ok_or(&"the second word of an operation is missing")?;
-                all.extend([Self { code, a, b, c, aux: u32::from_le_bytes(aux) }, Self::NOP]);
-            } else {
-                all.push(Self::bc(code, a, b, c));
-            }
+        let (mut before, mut takes) = read(first);
+        all.extend(rest.iter().map(|&word| {
+            let done = Self { aux: u32::from_le_bytes(word) & takes, ..before };
+            (before, takes) = read(word);
+            done
+        }));
+        all.push(before);
+        match (known, takes) {
+            (false, _) => Err(&"an unknown operation"),
+            (_, 0) => Ok(all),
+            _ => Err(&"the second word of an operation is missing"),
         }
-        Ok(all)
     }
 }
 

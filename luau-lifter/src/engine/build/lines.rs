@@ -79,8 +79,10 @@ impl Builder<'_, '_> {
     }
 
     /// Whether anything from the word `begin` up to `end` stands below a line.
+    /// Seldom does anything of the statement so far.
     fn goes_below(&self, begin: u32, end: usize, line: u32) -> bool {
-        Lines::of(self.ir.lines, begin as usize..end).last > line
+        let known = begin >= self.since && self.ir.foreign.is_empty();
+        !(known && self.more.last <= line) && Lines::of(self.ir.lines, begin as usize..end).last > line
     }
 
     /// The register behind the last one that open results start in.

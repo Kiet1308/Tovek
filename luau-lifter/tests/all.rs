@@ -60,6 +60,7 @@ mod loops_leaving_through_another;
 mod method_and_shared_return;
 mod module_methods;
 mod moved_argument_read_again;
+mod moved_blocks;
 mod names_from_how_values_are_used;
 mod names_from_later_stores;
 mod names_in_scope;

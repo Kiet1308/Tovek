@@ -67,7 +67,7 @@ enum Open {
     /// `start`: its first draft; `other`: the first of its `else`, once that
     /// is reached.
     If { test: NodeId, head: OpId, arm: BlockId, split: BlockId, after: BlockId, start: usize, other: Option<usize> },
-    Loop { kind: LoopKind, latch: BlockId, start: usize },
+    Loop { kind: LoopKind, head: BlockId, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
     Choice { id: ChoiceId, last: BlockId },
@@ -179,9 +179,11 @@ impl Counts {
     fn of(&mut self, ir: &Ir, plan: &Plan, var: VarId) -> (u32, u32) {
         if !std::mem::replace(&mut self.known, true) {
             self.all.clear();
-            self.all.resize(plan.vars.len(), (0, 0));
-            for (variable, value) in plan.variable.iter().zip(&ir.values).filter(|(variable, _)| variable.known()) {
-                let (stores, reads) = &mut self.all[variable.index()];
+            // The last place takes those without a variable.
+            let none = plan.vars.len();
+            self.all.resize(none + 1, (0, 0));
+            for (variable, value) in plan.variable.iter().zip(&ir.values) {
+                let (stores, reads) = &mut self.all[variable.index().min(none)];
                 *stores += 1;
                 *reads += value.reads;
             }
@@ -235,21 +237,18 @@ pub(super) struct Builder<'x, 'a> {
     first: Local,
     /// Whether closures share any.
     shares: bool,
-    /// The word the statement being read begins at, and lines it has beside
-    /// those of its words.
+    /// The word the statement being read begins at, and the lines of it so far.
     since: u32,
     more: Lines,
-    /// How far the walk is.
+    /// How far the walk is, and the lines of that operation.
     op: OpId,
+    here: Lines,
     next_before: usize,
     next_scope: usize,
     /// The next operation that one of these two or the end of the innermost
     /// scope waits for.
     next_start: u32,
     next_close: u32,
-    /// Whether every word has its own line: no function was copied here, and
-    /// control gets everywhere.
-    plain: bool,
     next_loop: usize,
     next_tail: usize,
     /// Classes that no statement has taken yet.
@@ -281,11 +280,11 @@ pub(in crate::engine) fn function<'a>(
         since: 0,
         more: Lines::default(),
         op: OpId(0),
+        here: Lines::default(),
         next_before: 0,
         next_scope: 0,
         next_start: 0,
         next_close: u32::MAX,
-        plain: ir.foreign.is_empty() && ir.blocks.iter().all(|block| block.live),
         next_loop: 0,
         next_tail: 0,
         classes: 0,
@@ -399,7 +398,9 @@ impl Builder<'_, '_> {
             // A script has no list to name them in.
             let all = self.tree.leaf(Expr::VarArg);
             let values = self.list(&[all]);
-            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+            let stmt = Stmt::Declare { names: parameters, values };
+            let row = self.tree.row(stmt, Lines::default());
+            self.work.drafts.push(Draft { stmt, row, span: Lines::default(), size: 1, leaves: false });
         }
         self.hint();
     }
@@ -443,7 +444,9 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
+            self.here = if self.ir.foreign.is_empty() { self.lines_as_recorded(op) } else { self.lines_of(op) };
             self.op = op;
+            self.more.include(self.here);
             if at >= self.next_start {
                 self.begin_statement(op);
             }
@@ -540,7 +543,7 @@ impl Builder<'_, '_> {
                     self.work.open.pop();
                     self.close_if(test, head, start, other);
                 }
-                Open::Loop { kind, latch, start } => {
+                Open::Loop { kind, latch, start, .. } => {
                     if block <= latch {
                         break;
                     }
@@ -621,7 +624,7 @@ impl Builder<'_, '_> {
                 }
                 self.declare_alone(self.local_of(var));
             }
-            self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
+            self.work.open.push(Open::Loop { kind, head: block, latch, start: self.work.drafts.len() });
         }
     }
 
@@ -874,7 +877,7 @@ impl Builder<'_, '_> {
     /// that it is told apart where it is made.
     #[inline(always)]
     pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
-        let mut span = self.seen();
+        let mut span = self.more;
         self.begins(self.ir.op(self.op).end);
         span.include(lines);
         // A call put back stands somewhere below the statement before it.
@@ -887,6 +890,7 @@ impl Builder<'_, '_> {
         self.work.drafts.push(Draft { stmt, row, span, size, leaves });
     }
 
+    #[inline(always)]
     pub(super) fn push(&mut self, expr: Expr, lines: Lines) -> Id {
         self.tree.push(expr, lines)
     }
@@ -933,36 +937,29 @@ impl Builder<'_, '_> {
         if self.ir.foreign.is_empty() { self.ir.recorded(op) } else { self.ir.about(op).0 }
     }
 
-    /// The lines of the operations of the statement so far.
-    fn seen(&self) -> Lines {
-        let end = self.ir.op(self.op).end.0;
-        let mut lines = self.more;
-        if self.since >= end || self.ir.lines.is_empty() {
-        } else if self.plain {
-            lines.include(Lines::of(self.ir.lines, self.since as usize..end as usize));
-        } else {
-            for op in (self.ir.by_pc[self.since as usize].0..=self.op.0).map(OpId) {
-                if self.ir.block(self.ir.op(op).block).live {
-                    lines.include(self.lines(op));
-                }
-            }
-        }
-        lines
+    /// The lines of the words of an operation. Most ask for the one at hand.
+    pub(super) fn lines(&self, op: OpId) -> Lines {
+        if op == self.op { self.here } else { self.lines_of(op) }
     }
 
-    /// The lines of the words of an operation.
-    pub(super) fn lines(&self, op: OpId) -> Lines {
+    fn lines_of(&self, op: OpId) -> Lines {
+        match self.ir.free(op) {
+            Some((first, last)) => Lines { first, last },
+            None => self.lines_as_recorded(op),
+        }
+    }
+
+    /// Inlined for the walk, which asks for every operation.
+    #[inline(always)]
+    fn lines_as_recorded(&self, op: OpId) -> Lines {
         if self.ir.lines.is_empty() {
             return Lines::default();
-        }
-        if !self.ir.foreign.is_empty() && self.ir.line(op) == 0 {
-            let (first, last) = self.ir.about(op);
-            return Lines { first, last };
         }
         // The words of one instruction have one line, and what stands between
         // the first and the last of several lies between them.
         let op = self.ir.op(op);
-        let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
+        let words = &self.ir.lines[op.pc.index()..op.end.index()];
+        let (Some(&first), Some(&last)) = (words.first(), words.last()) else { return Lines::default() };
         let mut lines = Lines::at(first);
         lines.include(Lines::at(last));
         lines

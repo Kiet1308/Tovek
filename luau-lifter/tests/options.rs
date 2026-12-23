@@ -39,7 +39,9 @@ fn every_option_bit_does_what_it_says_or_nothing() {
     // A call that is put back is a frame that was not there.
     let copied = all(NO_DEINLINE);
     assert_eq!(all(PRESERVE_CALL_FRAMES), copied);
-    assert!(copied.iter().flat_map(|(_, done)| done).all(|source| !source.contains("inferred")));
+    // The VM itself had copied those of `guarded_calls`, and they are in its code.
+    let by_compiler = copied.iter().filter(|(path, _)| !path.to_string_lossy().contains("guarded_calls"));
+    assert!(by_compiler.flat_map(|(_, done)| done).all(|source| !source.contains("inferred")));
     for used in
         [DONT_REUSE_VAR, ASSUME_NO_NAN, COMPACT_STYLE, NO_DEINLINE, PRESERVE_BUILTIN_ARITY, RELAX_CALL_FRAMES]
     {

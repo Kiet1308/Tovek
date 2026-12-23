@@ -3,10 +3,11 @@
 
 mod graph;
 mod guards;
+mod layout;
 
 use super::{
     Limits, budget,
-    program::{self, Facts, GUARDED, Ops, Refused, facts},
+    program::{self, Facts, GUARDED, MISPLACED, Ops, Refused, facts},
     stages::{Stage, timed},
 };
 use crate::{
@@ -21,6 +22,7 @@ use crate::{
 };
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
+pub(super) use layout::mend;
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
@@ -65,6 +67,7 @@ impl<'a> Input<'a> {
                 let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 Ok(Facts { guarded, ..facts(&chunk)? })
             }
+            Err(refused) if refused.code == MISPLACED && mend(&mut chunk) => facts(&chunk).map_err(|_| refused),
             other => other,
         }).map_err(|refused| rejected(refused.code, refused.message))?;
         if chunk.version == CLASSES && facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {

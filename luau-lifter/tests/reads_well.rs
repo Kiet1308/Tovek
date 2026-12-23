@@ -26,7 +26,7 @@ fn one_thing_has_one_name() {
         has(&source, "\telseif last ~= last then\n\t\tlast = 1\n\tend\n");
         // Each step of a variable is a statement, and so is an exchange.
         has(&source, "\traw = string.upper(raw)\n\traw = string.reverse(raw)\n");
-        has(&source, " = v3, v2\n");
+        has(&source, " = v2, v\n");
         // `or false`, `or nil`
         assert!(!source.contains(" or "), "{source}");
     }
@@ -36,7 +36,7 @@ fn one_thing_has_one_name() {
 #[test]
 fn tables_look_as_they_are_written() {
     let source = text(include_bytes!("fixtures/reads_well.luaubc"));
-    has(&source, ".name = name\n\tv4.size = size\n");
+    has(&source, ".name = name\n\tv3.size = size\n");
     has(&source, "= { 0.5, 1, 2 }\n");
 }
 

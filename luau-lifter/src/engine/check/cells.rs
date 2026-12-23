@@ -112,15 +112,7 @@ impl Checker<'_, '_> {
         }
         if let Effect::Close(from) = op.effect {
             self.settled_cells(id)?;
-            while let Some(&Cell { reg, var, .. }) = self.work.cells.last()
-                && reg >= from
-            {
-                self.work.cells.pop();
-                self.state = NONE;
-                if var != BOTH {
-                    self.close(var, id);
-                }
-            }
+            self.close_cells(from, id);
         }
         if op.closure.known() && self.printed(id) {
             for &capture in self.ir.taken(op) {
@@ -138,6 +130,18 @@ impl Checker<'_, '_> {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn close_cells(&mut self, from: Reg, at: OpId) {
+        while let Some(&Cell { reg, var, .. }) = self.work.cells.last()
+            && reg >= from
+        {
+            self.work.cells.pop();
+            self.state = NONE;
+            if var != BOTH {
+                self.close(var, at);
+            }
+        }
     }
 
     /// `x = a and b` computes `a` in the register of `x`, as it will again.

@@ -17,6 +17,9 @@
 
 use super::*;
 
+/// Luau copies functions that cost no more, whatever they are given.
+const COPIED: usize = 25;
+
 /// Gives each function that stands at several places a variable.
 pub(super) fn once(tree: &mut Tree, again: &mut Vec<FnId>) {
     again.sort_unstable();
@@ -102,8 +105,35 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
                     && local.index() >= top
                     && held.is_none_or(|held| held.index() != at && !one[held.index()])
         };
-        if takes.is_empty() || tree.bindings[takes.clone()].iter().any(keeps) {
-            one[at] = takes.is_empty();
+        if let Some(kept) = tree.bindings[takes.clone()].iter().copied().find(keeps) {
+            // A call that was put back takes the function it calls, and maybe
+            // nothing is left that changes. With lines only what the compiler
+            // copied is a call, and it copies it again.
+            let calls = !tree.restored.is_empty() && tree.expr_lines.is_empty() && function.parent != FnId(0);
+            let mut changes = !calls || made(tree, &function) != Some(LOP_NEWCLOSURE);
+            if !changes {
+                let outside = |local: &Local| {
+                    let holder = holds.get(local.index()).and_then(|held| tree.functions.get(held.index()));
+                    tree.bindings[takes.clone()].contains(local) || holder.is_some_and(|held| held.parent.index() < at)
+                };
+                visit(tree, vec![Part::Block(function.body)], true, &mut |id, expr| {
+                    changes = changes || match expr {
+                        Expr::Local(local) => outside(&local) && keeps(&local),
+                        Expr::Call { .. } => tree.restored.binary_search_by_key(&id, |call| call.0).is_ok_and(|call| {
+                            let called = tree.functions[tree.restored[call].1.index()];
+                            tree.bindings[called.captures.range()].iter().any(keeps) && cost(tree, called.body) <= COPIED
+                        }),
+                        _ => false,
+                    };
+                });
+            }
+            one[at] = false;
+            if !changes {
+                named.push((FnId(at as u32), kept));
+            }
+            continue;
+        }
+        if takes.is_empty() {
             continue;
         }
         if made(tree, &function) != Some(LOP_NEWCLOSURE) || tree.bindings[takes.clone()].contains(&NO_LOCAL) {
@@ -199,6 +229,28 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     }
     added.sort_by_key(|new| new.0);
     tree.insert(&added);
+}
+
+/// What a copy of some code costs Luau at the most, loops aside.
+fn cost(tree: &Tree, body: List) -> usize {
+    let mut cost = 0;
+    let mut open = vec![body];
+    while let Some(body) = open.pop() {
+        cost += 2 * body.range().len();
+        open.extend(tree.block(body).iter().flat_map(|&stmt| blocks(tree, stmt)));
+    }
+    visit(tree, vec![Part::Block(body)], false, &mut |_, expr| {
+        cost += match expr {
+            Expr::Table { items } => 10 + items.range().len(),
+            Expr::Function(_) => 10,
+            Expr::Call { count, .. } | Expr::Method { count, .. } => 4 + usize::from(count),
+            Expr::Select { arms, .. } => arms.range().len(),
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Global(_) | Expr::Unary { .. } | Expr::Binary { .. } => 1,
+            Expr::And(list) | Expr::Or(list) => list.range().len(),
+            _ => 0,
+        };
+    });
+    cost
 }
 
 /// The variables that live in a loop of the script.

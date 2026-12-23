@@ -72,12 +72,14 @@ pub(super) struct Proof<'c, 'a> {
     left: usize,
 }
 
-/// How much work all proofs of a chunk may take, about a word each.
-const STEPS: usize = 1 << 23;
+/// How much work all proofs of a chunk may take for a word of it, about a word
+/// each: a copy costs what the function and the rest of its caller do.
+const STEPS: usize = 1 << 9;
 
 impl<'c, 'a> Proof<'c, 'a> {
     pub fn new(chunk: &'c Chunk<'a>, callers: &'c [Caller]) -> Self {
-        Self { chunk, callers, left: STEPS }
+        let words: usize = chunk.functions.iter().map(|function| function.instructions.len()).sum();
+        Self { chunk, callers, left: words.max(1 << 14) * STEPS }
     }
 
     /// Look at all copies, inner ones first, until one is not `right`: that one.

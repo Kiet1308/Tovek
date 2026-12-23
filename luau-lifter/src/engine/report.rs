@@ -163,7 +163,7 @@ impl Seen {
     fn called(&self, call: Id) -> (FnId, usize) {
         let restored = &self.tree.restored;
         let at = restored.binary_search_by_key(&call, |&(call, _)| call).expect("a call that was put back");
-        let Expr::Call { count, .. } = self.tree.expr(call) else { unreachable!("a call") };
+        let (Expr::Call { count, .. } | Expr::Method { count, .. }) = self.tree.expr(call) else { unreachable!("a call") };
         (restored[at].1, usize::from(count))
     }
 

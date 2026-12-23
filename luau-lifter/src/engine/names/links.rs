@@ -191,7 +191,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         }
     }
     for at in 0..namer.on.elements.len() {
-        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at]) {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 34) {
             links.of(collection)[3].hear(WRITTEN, Some(named), namer.pool);
         }
     }
@@ -256,15 +256,18 @@ impl Namer<'_> {
 
     /// The collection a variable is one of, and what the name of that one says
     /// the collection is: `childNames` if a loop takes each `childName` out.
-    fn taken_out_of(&mut self, one: Local) -> Option<(Local, Named)> {
+    pub(super) fn taken_out_of(&mut self, one: Local, least: u8) -> Option<(Local, Named)> {
         let named = self.on.named[one.index()];
-        if named.rank < 34 {
+        if named.rank < least {
             return None;
         }
         let binding = self.binding(one);
         let from = match binding.home {
             Home::Each(statement, 1) if sure(named) => self.iterated(statement)?,
-            Home::Local { .. } if binding.only != NONE => match self.tree.expr(binding.only) {
+            Home::Local { .. } if binding.only != NONE => match match self.tree.expr(binding.only) {
+                Expr::Or(list) => self.tree.expr(self.tree.list(list)[0]),
+                only => only,
+            } {
                 Expr::Index { base, key } if sure(named) && !matches!(self.bare(key), Expr::String(_)) => base,
                 _ => return None,
             },
@@ -272,7 +275,8 @@ impl Namer<'_> {
         };
         let from = self.local(from).filter(|from| self.on.named[from.index()].rank < SETTLED)?;
         // A list of instances is one of more than anything.
-        if super::state::vague(self.pool, named.name) && named.name != w::instance {
+        let kind = named.name == w::instance || least < 34 && matches!(named.name, w::key | w::item);
+        if super::state::vague(self.pool, named.name) && !kind {
             return None;
         }
         Some((from, Named { name: self.pool.many(named.name)?, ..named }))

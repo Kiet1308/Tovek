@@ -261,8 +261,9 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             order.ends.sort_unstable();
         }
-        plan.reversed.resize(count, false);
-        plan.reads.extend_from_slice(&ir.reads);
+        refill(&mut plan.reversed, count, false);
+        // The walk comes by every read.
+        refill(&mut plan.reads, ir.reads.len(), ValueId::NONE);
         let shares = ir.captures.iter().any(|capture| matches!(capture, Capture::Shared(_)));
         Self {
             program,
@@ -303,12 +304,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 Err(_) if self.order.stuck => return,
                 Err(Again::From(from)) if self.careful => {
                     let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
-                    // Forged code reads a place of a compound store elsewhere.
-                    let Some(&Waiting { below, .. }) = self.order.waiting.get(waited) else {
-                        self.order.stuck = true;
-                        return;
-                    };
-                    self.top = below;
+                    // Of an assignment with several targets nothing came to wait
+                    // from there on: then it is the last of all, or `NOBODY`.
+                    let below = self.order.waiting.get(waited).map(|waiting| waiting.below);
+                    self.top = below.unwrap_or((waited as u32).wrapping_sub(1));
                     self.order.waiting.truncate(waited);
                     self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
                     self.decided = self.decided.min(from);
@@ -373,18 +372,21 @@ impl<'x, 'a> Walk<'x, 'a> {
         if !self.careful && self.is_inside(op.block) {
             return Err(Again::Carefully);
         }
-        if act != Act::Nothing {
-            self.operation(id, op, act)?;
-        } else if !op.reads.is_empty() || op.consumes.known() {
+        match act {
+            Act::Place | Act::Forward if op.writes.len() == 1 => {
+                let taken = self.gather(id, op, act)?;
+                self.value(id, id, taken)?;
+            }
+            Act::Nothing if op.reads.is_empty() && !op.consumes.known() => {}
             // A comparison nobody needs the boolean of moves no control.
-            if CONTROL.has(op.code) && !matches!(op.form, Form::Boolean(_)) {
+            Act::Nothing if CONTROL.has(op.code) && !matches!(op.form, Form::Boolean(_)) => {
                 self.gather(id, op, act)?;
                 if !self.chooses(op.block) {
                     self.statement(id, From::Op(id), Span::default())?;
                 }
-            } else {
-                self.look_through(op.reads.range());
             }
+            Act::Nothing => self.look_through(op.reads.range()),
+            _ => self.operation(id, op, act)?,
         }
         if !self.order.ends.is_empty() && id == ir.end(op.block) {
             while let Some(&(last, _, choice)) = self.order.ends.get(self.next)
@@ -413,10 +415,10 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
     }
 
+    /// Anything else than an expression with one value.
     fn operation(&mut self, id: OpId, op: &Op, act: Act) -> Result<(), Again> {
         let taken = self.gather(id, op, act)?;
         match act {
-            Act::Place | Act::Forward if op.writes.len() == 1 => return self.value(id, id, taken),
             Act::Multiple(_) => return self.statement(id, From::Op(id), Span::default()),
             Act::Literal(literal) => {
                 let last = self.plan.literals[literal.index()].last;
@@ -502,20 +504,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
         let mut from = reads.start;
         match act {
-            Act::Nothing | Act::Place | Act::Forward | Act::Store | Act::Statement | Act::Literal(_) => {
-                // A closure takes variables, not what is in them.
-                if op.closure.known() {
-                    if ir.evaluated(op) != 0 {
-                        return None;
-                    }
-                    self.look_through(reads.clone());
-                    from = reads.end;
-                }
-            }
             Act::Entry(literal) => {
                 for at in (from + 1..reads.end).rev() {
                     self.take_last(at, &mut taken)?;
                 }
+                self.plan.reads[from] = ir.reads[from];
                 let table = &mut self.order.whole[ir.reads[from].index()];
                 if table.last >= taken.first {
                     return None;
@@ -531,6 +524,15 @@ impl<'x, 'a> Walk<'x, 'a> {
                 from = reads.end - 1;
             }
             Act::Multiple(_) => return None,
+            // A closure takes variables, not what is in them.
+            _ if op.closure.known() => {
+                if ir.evaluated(op) != 0 {
+                    return None;
+                }
+                self.look_through(reads.clone());
+                from = reads.end;
+            }
+            _ => {}
         }
         // The function of a library call is read behind the arguments.
         let mut late = op.code == LOP_CALL && op.builtin.is_some();
@@ -564,13 +566,15 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Whether an operation reads a shared variable at another time than its
     /// position tells: with all operands there what the source copies in between,
-    /// or by a copy from before the others what the source reads in place.
+    /// or by a copy from before the others what the source reads in place, which
+    /// may be a copy of another one.
     fn minds_shared(&self, id: OpId, op: &Op) -> bool {
         let framed = self.has_frame(id, op);
         self.ir.reads[op.reads.range()].iter().enumerate().any(|(index, &read)| {
             let (value, copy) = self.operand(read);
+            let again = |copy| matches!(copy, Some(From::Op(copy)) if self.operand(self.ir.operands(copy)[0]).1.is_some());
             self.plan.var(value).is_some_and(|var| var.shared)
-                && copy.is_none() == (framed && self.ir.copies_operand(id, index))
+                && (copy.is_none() == (framed && self.ir.copies_operand(id, index)) || again(copy))
         })
     }
 
@@ -668,9 +672,9 @@ impl<'x, 'a> Walk<'x, 'a> {
         let mut last = None;
         for index in (from + behind..count).chain(from..from + behind.min(count)) {
             let index = if turned { 1 - index } else { index };
-            // `in f()` is one call for all the operands.
+            // `in f()` is one call for all the operands, `helper(a, f())` for the last.
             let made = self.operand(ir.operands(id)[index]).1;
-            if made.is_some() && made == last && matches!(op.form, Form::For { .. }) {
+            if made.is_some() && made == last && ir.takes_rest(id) {
                 self.plan.reads[reads.start + index] = ir.operands(id)[index];
                 continue;
             }
