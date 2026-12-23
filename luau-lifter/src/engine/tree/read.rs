@@ -148,8 +148,7 @@ impl Parser {
             self.eat(";");
         }
         let start = self.tree.stmts.len() as u32;
-        self.tree.stmts.extend(&own);
-        self.tree.stmt_lines.extend(&lines);
+        own.iter().zip(&lines).for_each(|(&stmt, &line)| self.tree.say(stmt, line));
         List { start, len: own.len() as u32 }
     }
 
@@ -347,7 +346,7 @@ impl Parser {
                 let name = self.name();
                 let name = self.text(name);
                 let args = self.arguments();
-                value = self.push(Expr::Method { object: value, name, args: args.start, count: args.len as u16 });
+                value = self.push(Expr::Method { object: value, name, args: args.start, count: args.len as u16, restored: false });
             } else if self.at("(") || self.at("!(") || self.at("{") && matches!(self.tree.expr(value), Expr::Method { .. }) {
                 let marks = CallMarks { restored: self.eat("!"), ..CallMarks::default() };
                 let args = self.arguments();

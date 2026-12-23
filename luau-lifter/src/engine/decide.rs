@@ -142,11 +142,18 @@ pub(in crate::engine) struct Tail {
 pub(in crate::engine) enum How {
     /// `if not found then tail end`, with a flag the exits set. Several tails
     /// can have one: an exit out of more than one statement skips the rest of
-    /// each. The first of them declares it, `false`, above its body.
+    /// each. The first tail with a flag declares it, `false`, above its body.
     Flag(VarId),
     /// `if found then break end`: the exits of the loop `body..tail` go on out
     /// of the loop around it. Skips nothing by itself: `join` is `tail`.
     Further(VarId),
+}
+
+impl How {
+    pub fn flag(self) -> VarId {
+        let (Self::Flag(flag) | Self::Further(flag)) = self;
+        flag
+    }
 }
 
 /// Where a variable is declared.
@@ -433,7 +440,7 @@ pub(in crate::engine) fn decide(
         }
     }
     work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
-    limits::scopes(ir, &work.operands, &work.variables, &work.ranges, &mut plan)?;
+    limits::scopes(ir, program.function(ir.proto()).max_stack_size, &work.operands, &work.variables, &work.ranges, &mut plan)?;
     plan.make_flags();
     Ok(plan)
 }

@@ -161,7 +161,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
             List { start: tree.args.len() as u32 - names.len, len: names.len }
         };
         added.push((at, Stmt::Declare { names, values: List::EMPTY }));
-        tree.stmts[at] = Stmt::Assign { targets, values };
+        tree.say_instead(at, Stmt::Assign { targets, values });
     }
     // Luau folded what the function did with the variable, all of it: then
     // nothing but this says that it has one.
@@ -175,8 +175,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         let body = tree.functions[function.index()].body;
         if body.is_empty() {
             tree.functions[function.index()].body = List { start: tree.stmts.len() as u32, len: 1 };
-            tree.stmts.push(says);
-            tree.stmt_lines.push(Lines::default());
+            tree.say(says, Lines::default());
         } else {
             added.push((body.start as usize, says));
         }

@@ -626,14 +626,15 @@ def score(args):
         rebuilt_dir = folder / "rebuilt"
         rebuilt_dir.mkdir(exist_ok=True)
 
-        def rebuilt(sha, level, vector=False):
-            """The output compiled again, or None."""
+        def rebuilt(sha, level, debug, vector=False):
+            """The output compiled again at the level of its input, or None. `-g2`
+            keeps locals that `-g1` folds: a closure is new or shared by that."""
             if receipts.get(sha, {}).get("status") != "output":
                 return None
-            target = rebuilt_dir / f"{sha}-O{level}{'v' if vector else ''}.luaubc"
+            target = rebuilt_dir / f"{sha}-O{level}g{debug}{'v' if vector else ''}.luaubc"
             if target.exists():
                 return target if target.stat().st_size else None
-            raw = compile_raw(compiler, folder / (sha + ".luau"), level, 1, vector=vector)
+            raw = compile_raw(compiler, folder / (sha + ".luau"), level, debug, vector=vector)
             # Two cases can share an input: the file appears whole or not at all.
             temporary = target.with_name(f"{target.name}.{os.getpid()}.{threading.get_ident()}.tmp")
             temporary.write_bytes(raw or b"")
@@ -648,20 +649,20 @@ def score(args):
 
         def run_case(case):
             if case["suite"] in ("run", "strip"):
-                chunks = [rebuilt(s, case["opt"]) for s in (case["input"], *case["modules"])]
+                chunks = [rebuilt(s, case["opt"], case["debug"]) for s in (case["input"], *case["modules"])]
                 if any(c is None for c in chunks):
                     return False
                 before = [out / "inputs" / (s + ".luaubc") for s in (case["input"], *case["modules"])]
                 return compare(vm, drivers[case["drivers"]], before, chunks)[0] == "pass"
             if case["suite"] == "emi":
-                chunk = rebuilt(case["input"], case["opt"])
+                chunk = rebuilt(case["input"], case["opt"], case["debug"])
                 if chunk is None:
                     return False
                 modules = [out / "inputs" / (s + ".luaubc") for s in case["fixed_modules"]]
                 before = [out / "inputs" / (case["input"] + ".luaubc"), *modules]
                 return compare(vm, drivers[case["drivers"]], before, [chunk, *modules])[0] == "pass"
             if case["suite"] == "fuzz":
-                chunk = rebuilt(case["input"], case["opt"], vector=True)
+                chunk = rebuilt(case["input"], case["opt"], case["debug"], vector=True)
                 if chunk is None:
                     return False
                 try:
@@ -673,12 +674,12 @@ def score(args):
             return None
 
         def valid_case(case):
-            return rebuilt(case["input"], case["opt"], vector=case["suite"] == "fuzz") is not None
+            return rebuilt(case["input"], case["opt"], case["debug"], vector=case["suite"] == "fuzz") is not None
 
         def readable_case(case):
             key = case["source"]
             sha = case["input"]
-            if rebuilt(sha, case["opt"]) is None:
+            if rebuilt(sha, case["opt"], case["debug"]) is None:
                 return key, None
             output = folder / (sha + ".luau")
             try:

@@ -216,16 +216,14 @@ fn field<S: Values>(of: &mut S, base: S::Value, key: Word) -> Option<Own> {
 
 /// A value read under a key.
 fn keyed(pool: &mut Pool, key: Word) -> Option<Own> {
-    pool.derived(By::Field, key, |pool, key| {
-        let rank = match key {
-            // The parent of a tool may be known for what it is.
-            w::Parent => PARENT,
-            // Whatever is done with it says more.
-            _ if words::vague_key(pool.str(key)) => MEANINGFUL,
-            _ => 60,
-        };
-        made(pool.camel(key), rank)
-    })
+    let rank = match key {
+        // The parent of a tool may be known for what it is.
+        w::Parent => PARENT,
+        // Whatever is done with it says more.
+        _ if words::vague_key(key) => MEANINGFUL,
+        _ => 60,
+    };
+    made(pool.camel(key), rank)
 }
 
 /// One of the two things `x and a or b` gives.
@@ -597,7 +595,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
             w::byte => own(w::byte, 40),
             _ => {
                 let pool = of.pool();
-                let result = pool.result_of(pool.str(name));
+                let result = pool.result_of(name);
                 described(pool, result)
             }
         };
@@ -615,7 +613,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::NOTHING, _)) => By::Global,
         Some(_) => By::Member,
     };
-    of.pool().derived(by, name, |pool, name| called_for(pool, name, by))
+    of.pool().gives(by, name)
 }
 
 /// The theme of a context of one.
@@ -628,39 +626,6 @@ fn theme<S: Values>(of: &mut S, context: S::Value, depth: usize) -> Option<Own> 
         Some(theme) => made(words::camel(theme).map(|name| pool.word(&name)), 60),
         None => own(w::context, 40),
     }
-}
-
-/// What a function gives by its name alone.
-fn called_for(pool: &mut Pool, name: Word, by: By) -> Option<Own> {
-    let text = pool.str(name);
-    if let Some(used) = words::of_hook(text) {
-        return made(words::camel(used).map(|name| pool.word(&name)), 44);
-    }
-    if let Some(asked) = words::of_predicate(words::public(text)) {
-        return made(words::camel(asked).map(|name| pool.word(&name)), 60);
-    }
-    if let Some((made, sure)) = pool.maker(name) {
-        let rank = match made {
-            // `findChild(x, "Drop")`: what it looks for says more, if anything does.
-            w::child | w::descendant => 20,
-            // Everything on a screen is one: where it is put says which.
-            w::element => 40,
-            _ if sure => 60,
-            _ => 40,
-        };
-        return own(made, rank);
-    }
-    let text = pool.str(name);
-    if let Some(done) = pool.of_change(text) {
-        return own(pool.word(&done), 40);
-    }
-    if let By::Variable = by {
-        // Of a variable only a verb or a type says what it makes: `callback()`
-        // does not.
-        return made(pool.of_type_call(text).map(|name| pool.word(&name)), 41);
-    }
-    let result = pool.result_of(text);
-    described(pool, result).or_else(|| if let By::Global = by { None } else { given(pool, name) })
 }
 
 fn described(pool: &Pool, result: Option<Word>) -> Option<Own> {
@@ -847,31 +812,7 @@ fn method<S: Values>(
     if count != 0 && sets(of.pool().str(method)) {
         return at(of, object, depth + 1).map(|own| Own { rank: own.rank.min(40), ..own });
     }
-    of.pool().derived(By::Method, method, method_for)
-}
-
-/// What a method gives by its name alone.
-fn method_for(pool: &mut Pool, method: Word) -> Option<Own> {
-    let text = pool.str(method);
-    if let Some(got) = text.strip_prefix("Get").filter(|rest| !rest.is_empty()) {
-        return made(words::camel(words::unqualified(got)).map(|name| pool.word(&name)), 60);
-    }
-    if let Some((made, sure)) = pool.maker(method) {
-        return own(made, if sure { 54 } else { 40 });
-    }
-    if let Some(done) = pool.of_change(pool.str(method)) {
-        return own(pool.word(&done), 40);
-    }
-    given(pool, method)
-}
-
-/// The name of a callee read as what it gives.
-fn given(pool: &mut Pool, callee: Word) -> Option<Own> {
-    let name = pool.draft(|pool, name| pool.of_callee(pool.str(callee), name))?;
-    // `merged` of `mergeDeep` says what was done, `computed` of `Computed` what
-    // it is.
-    let noun = !pool.participle(name) || pool.str(callee).to_ascii_lowercase().ends_with(pool.str(name));
-    Some(Own { name, rank: 24, noun })
+    of.pool().gives(By::Method, method)
 }
 
 /// `touchedConnection` of `part.Touched:Connect(...)`.
