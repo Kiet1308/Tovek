@@ -21,7 +21,8 @@ pub(in crate::engine) struct Refused {
     pub message: String,
 }
 
-type Checked<T> = Result<T, Refused>;
+/// In a box, so that an answer fits the registers.
+type Checked<T> = Result<T, Box<Refused>>;
 
 /// What all functions say, before what they say of each other.
 #[derive(Default)]
@@ -140,7 +141,7 @@ struct Walk<'c> {
 /// Look at every function of a chunk.
 pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
     let functions = &chunk.functions;
-    let graph = || validate_graph(functions, chunk.main).map_err(|message| Refused { code: "prototype_graph", message });
+    let graph = || validate_graph(functions, chunk.main).map_err(|message| Box::new(Refused { code: "prototype_graph", message }));
     let Some(main) = functions.get(chunk.main) else {
         graph()?;
         unreachable!("there is no main function");
@@ -186,18 +187,18 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
     Ok(walk.facts)
 }
 
-fn refused(message: String) -> Refused {
-    Refused { code: "instruction", message }
+fn refused(message: String) -> Box<Refused> {
+    Box::new(Refused { code: "instruction", message })
 }
 
 impl<'c> Walk<'c> {
     #[cold]
-    fn error(&self, pc: usize, what: &str) -> Refused {
+    fn error(&self, pc: usize, what: &str) -> Box<Refused> {
         refused(format!("prototype {}, pc {pc}: invalid {what}", self.id))
     }
 
     #[cold]
-    fn of_function(&self, what: &str) -> Refused {
+    fn of_function(&self, what: &str) -> Box<Refused> {
         refused(format!("prototype {}: {what}", self.id))
     }
 
@@ -260,7 +261,7 @@ impl<'c> Walk<'c> {
 
     /// What nothing may jump to, as a person would call it.
     #[cold]
-    fn jumped_into(&self, at: usize) -> Refused {
+    fn jumped_into(&self, at: usize) -> Box<Refused> {
         let mut start = at;
         while self.inner.has(start) {
             start -= 1;
@@ -715,7 +716,7 @@ impl<'c> Walk<'c> {
                         "prototype {}, pc {pc}: cannot preserve open call results across an operation without a tuple-order proof",
                         self.id
                     );
-                    return Err(Refused { code: "open_call_order", message });
+                    return Err(Box::new(Refused { code: "open_call_order", message }));
                 }
             }
         }

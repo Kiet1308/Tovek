@@ -160,9 +160,9 @@ impl<'a> Function<'a> {
         let type_info = FunctionTypeInfo::parse(reader.string()?);
         let words = reader.number()?;
         if words == 0 {
-            return Err("a function without code");
+            return Err(&"a function without code");
         }
-        let code = reader.take(words.checked_mul(4).ok_or("a list is longer than the bytecode")?)?;
+        let code = reader.take(words.checked_mul(4).ok_or(&"a list is longer than the bytecode")?)?;
         let instructions = Word::read_all(code.as_chunks().0, encode_key)?;
         let constants = reader.list(|reader| Constant::parse(reader, version))?;
         let functions = reader.list(Reader::number)?;
@@ -173,7 +173,7 @@ impl<'a> Function<'a> {
             let gap = reader.byte()?;
             // The VM shifts 32 bits.
             if gap >= 32 {
-                return Err("lines too far apart");
+                return Err(&"lines too far apart");
             }
             let offsets = reader.take(words)?;
             lines = Some(Lines { gap, offsets, steps: reader.take((((words - 1) >> gap) + 1) * 4)?.as_chunks().0 });
@@ -196,7 +196,7 @@ impl<'a> Function<'a> {
         if version >= 11 {
             for _ in 0..reader.count()? {
                 if reader.byte()? != 0 {
-                    return Err("feedback of an unknown kind");
+                    return Err(&"feedback of an unknown kind");
                 }
                 reader.number()?;
             }
