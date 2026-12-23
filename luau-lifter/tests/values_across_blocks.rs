@@ -39,7 +39,7 @@ fn a_chosen_value_is_an_operand_of_the_chain_around_it() {
     let source = Request::new(include_bytes!("fixtures/select_inside_a_chain.luaubc"), 1)
         .execute_with_report(&mut report).unwrap().source;
     assert!(report.functions.iter().all(|row| row.path == "region"), "{source}");
-    assert!(source.contains("\treturn p and (if p2 then p3 else p4) or p5\n"), "{source}");
+    assert!(source.contains("\treturn flag and (if flag2 then p else p2) or p3\n"), "{source}");
     assert!(source.contains("\tprint(\"items:\", p and (if p > 1 then p2 else p3) or p4)\n"), "{source}");
 }
 
@@ -278,7 +278,7 @@ fn a_second_name_of_a_loop_variable_is_the_same_variable() {
 fn a_value_a_loop_leaves_behind_is_declared_above_it() {
     outputs(include_bytes!("fixtures/value_between_loop_arms.luaubc"), |source| {
         assert!(source.contains("if callback and first(items) then true else false -- inferred equivalent call\n"), "{source}");
-        assert!(source.contains("\tif p and first(items) then -- inferred equivalent call\n"), "{source}");
+        assert!(source.contains("\tif flag and first(items) then -- inferred equivalent call\n"), "{source}");
     });
     let mut job = Request::new(include_bytes!("fixtures/value_between_loop_arms.luaubc"), 1);
     job.settings = DecompileOptions { no_deinline: true, ..Default::default() }.into();

@@ -15,7 +15,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\tif not self:Has() then\n\t\tModule.set(self, value)\n\t\treturn\n\tend\n\n\tself.value = value\n",
         "\tif self:Has() then\n\t\tModule.set(self, value)\n\telse\n\t\tself.value = value\n\t\tself.open()\n\tend\n",
         "\t\treturn false\n\tend\n\treturn true\n",
-        "\tif p then\n\t\treturn p2.a\n\telseif p2 then\n\t\treturn p2.b\n\tend\n\treturn nil\n",
+        "\tif flag then\n\t\treturn p.a\n\telseif p then\n\t\treturn p.b\n\tend\n\treturn nil\n",
         "\tif p == 1 then\n\t\treturn p2.a\n\tend\n\n\tif p == 2 then\n\t\treturn p2.b\n\tend\n\treturn nil\n",
         "\tif p2 == nil then\n\t\tp2 = \"Button\"\n\tend\n",
         "\tlocal v = value\n\tif v ~= nil then\n\t\tv = v[key]\n\tend\n\treturn v\n",

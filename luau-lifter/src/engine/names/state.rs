@@ -1124,17 +1124,21 @@ impl Namer<'_> {
     /// `nameSet`, `byName` or `dict` for one that is looked into by other keys.
     pub(super) fn container(&mut self, local: Local) -> Option<Word> {
         let binding = self.binding(local);
-        if !binding.home.is_local() {
-            return None;
-        }
-        let mut table = if binding.only != NONE { binding.only } else { self.cleared(local)? };
-        match self.callee(table) {
-            Some((w::table, w::create)) => return Some(w::list),
-            Some((w::table, w::freeze)) => table = *self.arguments(table).first()?,
-            _ => {}
-        }
-        let Expr::Table { items } = self.bare(table) else { return None };
-        let items = &self.tree.items[items.range()];
+        let items: &[Item] = match binding.home {
+            // What it holds is not there to see.
+            Home::Parameter(_) if binding.has(any(&[Kind::Index, Kind::IndexSet])) => &[],
+            Home::Local { .. } => {
+                let mut table = if binding.only != NONE { binding.only } else { self.cleared(local)? };
+                match self.callee(table) {
+                    Some((w::table, w::create)) => return Some(w::list),
+                    Some((w::table, w::freeze)) => table = *self.arguments(table).first()?,
+                    _ => {}
+                }
+                let Expr::Table { items } = self.bare(table) else { return None };
+                &self.tree.items[items.range()]
+            }
+            _ => return None,
+        };
         if !items.is_empty() && items.iter().all(|item| item.key == Key::Next) {
             return Some(w::list);
         }
@@ -1146,7 +1150,7 @@ impl Namer<'_> {
             return Some(if stored.any(|used| self.source.bytes(used.name) == b"new") { w::class } else { w::functions });
         }
         let record = binding.has(any(&[Kind::Field, Kind::FieldSet, Kind::Receiver]));
-        if record && !items.is_empty() {
+        if record && (!items.is_empty() || binding.home.is_parameter()) {
             return None;
         }
         let mut keys = Agreed::Unseen;
@@ -1171,6 +1175,14 @@ impl Namer<'_> {
                             continue;
                         }
                         return Some(w::list);
+                    }
+                    // `object[Internal]` is a field nobody else knows.
+                    if binding.home.is_parameter()
+                        && let Some(key) = self.local(key)
+                        && let name = self.name(key).0
+                        && self.pool.is(name, CAPITALIZED)
+                    {
+                        return None;
                     }
                     let name = match self.bare(key) {
                         Expr::Local(key) => Some(self.name(key).0).filter(|&name| !vague(self.pool, name) && name != w::text),

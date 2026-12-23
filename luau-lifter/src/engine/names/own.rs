@@ -301,6 +301,12 @@ pub(super) fn either(pool: &mut Pool, one: Own, other: Own) -> Option<Own> {
     if !one.noun || !other.noun {
         return None;
     }
+    // `parent:FindFirstChild(name) or Instance.new("Folder")`: any child is one.
+    if one.name == w::child || other.name == w::child {
+        let known = if one.name == w::child { other } else { one };
+        let instance = !matches!(known.name, w::cframe | w::position | w::vector3 | w::vector2 | w::color);
+        return instance.then_some(Own { rank, ..known });
+    }
     let of = |name| if matches!(name, w::black | w::white | w::red | w::green | w::blue | w::yellow) { w::color } else { name };
     let end = pool.shared_end(of(one.name), of(other.name))?;
     let end = if pool.constant(end) { words::no_constant(pool.str(end)).map(|name| pool.word(&name))? } else { end };

@@ -140,10 +140,10 @@ fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_wri
     assert_eq!(report.functions.len(), 7);
     assert!(source.contains("if not ("), "{source}");
     let chosen = binding(&trace, "v");
-    assert!(source.contains("local v = if p then callback() else callback2()\n"), "{source}");
+    assert!(source.contains("local v = if flag then callback() else callback2()\n"), "{source}");
     assert_eq!(chosen["definition_pcs"].as_array().unwrap().len(), 2, "{chosen}");
     // The parameter keeps what it was given where the test fails.
-    assert!(source.contains("if p then\n\t\tvalue = callback()\n\tend\n\treturn value\n"), "{source}");
+    assert!(source.contains("if flag then\n\t\tvalue = callback()\n\tend\n\treturn value\n"), "{source}");
     for value in trace["final_bindings"].as_array().unwrap().iter().filter(|row| row["name"] == "value") {
         assert_eq!(value["definition_pcs"].as_array().unwrap().len(), 1, "{value}");
     }

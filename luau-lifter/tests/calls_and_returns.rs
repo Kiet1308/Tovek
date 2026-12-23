@@ -57,7 +57,7 @@ fn a_return_copied_into_an_arm_is_written_once() {
 #[test]
 fn a_variable_read_after_a_call_is_not_read_before_it() {
     outputs(include_bytes!("fixtures/reads_before_a_call.luaubc"), |source| {
-        assert!(source.contains("local v2 = if p then 0 else bump()") && source.contains("\treturn v + v2\n"), "{source}");
+        assert!(source.contains("local v2 = if flag then 0 else bump()") && source.contains("\treturn v + v2\n"), "{source}");
     });
 }
 
@@ -115,8 +115,8 @@ fn an_if_with_nothing_in_it_is_still_one() {
         assert!(source.contains("\t\tif v < 3 then\n\t\tend\n"), "{source}");
         assert!(source.contains(" = value.open == nil or value.open\n"), "{source}");
         // `not not flag` is a boolean, `flag` need not be one.
-        assert!(source.contains("if p then true else false"), "{source}");
-        assert!(source.contains("if p then value.other else false"), "{source}");
+        assert!(source.contains("if flag then true else false"), "{source}");
+        assert!(source.contains("if flag then value.other else false"), "{source}");
     });
 }
 
@@ -135,7 +135,7 @@ fn loop_variables_and_copied_returns_are_planned_as_regions() {
         assert!(source.contains("\telseif p == 3 then\n\t\tv = data.c\n\tend\n\treturn v\n"), "{source}");
         assert!(source.contains("\tend)\n\treturn connection\n"), "{source}");
         assert!(source.contains("\treturn p.name and { name = p.name } or nil\n"), "{source}");
-        assert!(source.contains(" or not p and state.written == written then\n\t\treturn\n"), "{source}");
+        assert!(source.contains(" or not flag and state.written == written then\n\t\treturn\n"), "{source}");
     });
 }
 

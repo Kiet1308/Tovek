@@ -41,12 +41,12 @@ fn long_choices_are_statements_and_hang_in_the_compact_style() {
     for bytes in [include_bytes!("fixtures/readable_if_final_names_O0g1.luaubc").as_slice(),
         include_bytes!("fixtures/readable_if_final_names_O2g1.luaubc").as_slice()] {
         let source = decompile(bytes);
-        assert!(source.contains(&format!("\tlocal {long}\n\tif p then\n\t\t{long} = p2 * ")), "{source}");
-        assert!(source.contains(&format!("\n\telse\n\t\t{long} = p3 * ")), "{source}");
+        assert!(source.contains(&format!("\tlocal {long}\n\tif flag then\n\t\t{long} = p * ")), "{source}");
+        assert!(source.contains(&format!("\n\telse\n\t\t{long} = p2 * ")), "{source}");
         let compact = luau_lifter::try_decompile_bytecode_with_options(bytes, 1, None, options).unwrap();
         // The final name leaves no room for the arms.
-        assert!(compact.contains(&format!("\tlocal {long} = if p\n\t\tthen p2 * ")), "{compact}");
-        assert!(compact.contains("\n\t\telse p3 * "), "{compact}");
+        assert!(compact.contains(&format!("\tlocal {long} = if flag\n\t\tthen p * ")), "{compact}");
+        assert!(compact.contains("\n\t\telse p2 * "), "{compact}");
         for line in source.lines().chain(compact.lines()) {
             let columns = line.chars().map(|ch| if ch == '\t' { 4 } else { 1 }).sum::<usize>();
             assert!(columns <= 120, "{columns} columns: {line}");

@@ -428,6 +428,14 @@ impl Namer<'_> {
     /// The kind of the one value a variable has, by how it is made.
     fn kind_of(&mut self, local: Local) -> Option<Word> {
         let binding = self.binding(local);
+        if binding.home.is_parameter() {
+            // `if x then`, `x == "Sword"`
+            return if !binding.has_other_than(any(&[Kind::Tested])) {
+                Some(w::flag)
+            } else {
+                self.census.uses(local).iter().any(|&used| self.meets_a_text(used)).then_some(w::kind)
+            };
+        }
         if !binding.home.is_local() || binding.only == NONE {
             return None;
         }
