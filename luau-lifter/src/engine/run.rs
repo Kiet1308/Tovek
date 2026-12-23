@@ -229,9 +229,10 @@ pub(in crate::engine) fn in_order<T>(
     facts: Facts,
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
+    let mut guarded = facts.guarded.clone();
     match write(chunk, facts) {
-        Err(Stop::Refused(proto, fault)) if input::mend(chunk) => {
-            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, facts).ok());
+        Err(Stop::Refused(proto, fault)) if input::mend(chunk, &mut guarded) => {
+            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, Facts { guarded, ..facts }).ok());
             again.ok_or(Stop::Refused(proto, fault))
         }
         done => done,
@@ -279,7 +280,7 @@ pub(in crate::engine) fn named(
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
-    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
+    let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
