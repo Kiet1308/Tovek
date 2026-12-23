@@ -219,6 +219,9 @@ impl Workspace {
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
         exports::find(program, tree);
+        if !program.guarded.is_empty() {
+            call::finish(tree);
+        }
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
@@ -312,7 +315,9 @@ pub(in crate::engine) fn function<'a>(
     tree.functions[function.index()].body = body;
     let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
     for &(_, called) in &tree.restored[calls..] {
-        tree.functions[called.index()].restored += 1;
+        if let Some(helper) = tree.functions.get_mut(called.index()) {
+            helper.restored += 1;
+        }
     }
     Ok(())
 }

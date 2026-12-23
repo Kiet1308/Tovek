@@ -92,6 +92,7 @@ impl Seen {
                     comments.push(row);
                 }
                 What::Call(call) => {
+                    let Some((helper, _)) = self.called(call) else { continue };
                     // None: it is called through the table that has it.
                     let callee = match tree.expr(call) {
                         Expr::Call { callee, .. } => match tree.expr(callee) {
@@ -105,7 +106,7 @@ impl Seen {
                     if event_id == next {
                         events.push(json!({
                             "event_id": event_id,
-                            "callee_prototype": tree.functions[self.called(call).0.index()].proto,
+                            "callee_prototype": tree.functions[helper.index()].proto,
                         }));
                     }
                     occurrences.push(json!({

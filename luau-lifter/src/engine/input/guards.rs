@@ -14,7 +14,8 @@
 //! No source asks for the number of a function, and none needs to: the copy
 //! does what the call does. So the call alone is what stood there. That is
 //! proven here, by running the function and its copy side by side on the same
-//! values, before anything but the call is taken out.
+//! values, before anything but the call is taken out. Only of a function of
+//! another script there is nothing to prove it with.
 
 mod act;
 mod proof;
@@ -27,7 +28,7 @@ use crate::{
     op_code::OpCode::{self, *},
 };
 use proof::Proof;
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// A call the VM had put a copy beside.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -35,7 +36,8 @@ pub(in crate::engine) struct Guarded {
     /// The function with the call, and the CALL or NAMECALL.
     pub caller: usize,
     pub pc: usize,
-    pub callee: usize,
+    /// None: one of another script, which the VM copies as well.
+    pub callee: Option<usize>,
 }
 
 /// How many registers a function can have.
@@ -66,7 +68,7 @@ struct Caller {
     lands: Vec<(usize, usize)>,
 }
 
-/// Take out all copies, or say which one is none.
+/// Take out all copies, or say which one is none of the function it is for.
 pub(super) fn fold(chunk: &mut Chunk<'_>) -> Result<Vec<Guarded>, String> {
     let mut callers = Vec::new();
     for (id, function) in chunk.functions.iter().enumerate() {
@@ -76,39 +78,21 @@ pub(super) fn fold(chunk: &mut Chunk<'_>) -> Result<Vec<Guarded>, String> {
     }
     let mut proof = Proof::new(chunk, &callers);
     let count = chunk.functions.len();
-    // The numbers of a chunk follow each other, in the order of its functions.
-    let mut starts: Option<Vec<usize>> = None;
-    proof.each(|proof, copy| {
-        let number = copy.guard.number as usize;
-        match &mut starts {
-            Some(starts) => starts.retain(|&start| number.checked_sub(start).is_some_and(|callee| proof.holds(copy, callee))),
-            None => {
-                let all = (0..count).filter_map(|callee| number.checked_sub(callee));
-                starts = Some(all.filter(|&start| proof.holds(copy, number - start)).collect());
-            }
-        }
-        starts.as_ref().is_some_and(|starts| !starts.is_empty())
-    });
-    let start = starts.and_then(|starts| starts.last().copied());
-    // A chunk that was loaded function by function has them in another order.
-    let mut known: FxHashMap<u32, usize> = FxHashMap::default();
+    let start = numbering(&mut proof, count);
+    let mut known: FxHashMap<u32, Option<usize>> = FxHashMap::default();
     let mut found = Vec::new();
     let wrong = proof.each(|proof, copy| {
         let number = copy.guard.number;
-        let callee = match (start, known.get(&number)) {
-            (Some(start), _) => Some(number as usize - start),
-            (None, Some(&callee)) => Some(callee).filter(|&callee| proof.holds(copy, callee)),
-            (None, None) => (0..count).find(|&callee| proof.holds(copy, callee)),
-        };
-        if let Some(callee) = callee {
-            known.insert(number, callee);
-            found.push(Guarded { caller: copy.caller.id, pc: copy.guard.slow, callee });
-        }
-        callee.is_some()
+        let own = start.and_then(|start| function(number, start, count));
+        // Scripts have the same function where one was copied out of the other.
+        let mut find = || own.into_iter().chain(0..count).find(|&callee| proof.holds(copy, callee));
+        let callee = *known.entry(number).or_insert_with(&mut find);
+        found.push(Guarded { caller: copy.caller.id, pc: copy.guard.slow, callee });
+        callee.or(own).is_none_or(|callee| proof.holds(copy, callee))
     });
     if let Some((caller, pc)) = wrong {
         return Err(format!(
-            "prototype {caller}, pc {pc}: the VM copied a function there that this script does not have, or the copy does something else"
+            "prototype {caller}, pc {pc}: the VM copied a function there, and the copy does something else"
         ));
     }
     for Caller { id, mut plain, .. } in callers {
@@ -132,6 +116,42 @@ fn step(code: &[Word], head: usize) -> Option<usize> {
     (head + 1..code.len()).find(|&pc| {
         (code[pc].code, code[pc].a) == (LOP_FORNLOOP, code[head].a) && (target(code, pc) == Some(head + 1) || exit == pc + 1)
     })
+}
+
+/// The function with this number, if the ones of the chunk start there.
+fn function(number: u32, start: usize, count: usize) -> Option<usize> {
+    (number as usize).checked_sub(start).filter(|&callee| callee < count)
+}
+
+/// Where the numbers of the chunk start. They follow each other in the order of
+/// its functions, and most copies have to agree on it: a function of another
+/// script may do the same as one of these. None too if the chunk was loaded
+/// function by function.
+fn numbering(proof: &mut Proof<'_, '_>, count: usize) -> Option<usize> {
+    let mut seen = FxHashSet::default();
+    let mut starts: Vec<(usize, i32)> = Vec::new();
+    proof.each(|proof, copy| {
+        let number = copy.guard.number;
+        if !seen.insert(number) {
+            return true;
+        }
+        let (mut inside, mut fits) = (starts.is_empty(), false);
+        for (start, votes) in &mut starts {
+            if let Some(callee) = function(number, *start, count) {
+                let holds = proof.holds(copy, callee);
+                *votes += if holds { 1 } else { -1 };
+                (inside, fits) = (true, fits | holds);
+            }
+        }
+        if inside && !fits {
+            let others = (0..count).filter_map(|callee| (number as usize).checked_sub(callee));
+            let others: Vec<usize> = others.filter(|&start| starts.iter().all(|known| known.0 != start)).collect();
+            starts.extend(others.into_iter().filter(|&start| proof.holds(copy, number as usize - start)).map(|start| (start, 1)));
+        }
+        starts.retain(|&(_, votes)| votes > 0);
+        true
+    });
+    starts.into_iter().max_by_key(|&(_, votes)| votes).map(|(start, _)| start)
 }
 
 /// A loop that always leaves on its first turn: the VM threw away the jumps
@@ -379,6 +399,30 @@ mod tests {
             }
             assert!(changed > 10, "{changed}");
         }
+    }
+
+    /// The numbers say which function a copy is of. Without the others that say
+    /// where they start, one that fits none may be of another script.
+    #[test]
+    fn a_copy_is_changed_only_if_it_is_of_a_function_here() {
+        let change = |chunk: &mut Chunk<'_>, by: u32| {
+            for word in chunk.functions.iter_mut().flat_map(|function| &mut function.instructions) {
+                if word.code == LOP_CMPPROTO {
+                    word.aux += by;
+                }
+            }
+        };
+        let callees = |chunk: &mut Chunk<'_>| fold(chunk).map(|calls| calls.iter().map(|call| call.callee).collect::<Vec<_>>());
+        let own = callees(&mut read(REWRITTEN[0])).unwrap();
+        assert!(own.iter().all(Option::is_some), "{own:?}");
+        // The chunk was loaded after others.
+        let mut later = read(REWRITTEN[0]);
+        change(&mut later, 1000);
+        assert_eq!(callees(&mut later).unwrap(), own);
+        // Nothing here is what these are copies of.
+        let mut elsewhere = read(include_bytes!("../../../tests/fixtures/guarded_calls_elsewhere.luaubc"));
+        let calls = callees(&mut elsewhere).unwrap();
+        assert_eq!(calls.iter().map(Option::is_some).collect::<Vec<_>>(), [true, false, false]);
     }
 
     /// The work a proof may take grows with the script.
