@@ -434,11 +434,11 @@ fn tables_are_named_by_what_is_in_them() {
         ),
         ("local a = {} for b in x do a[b.Id] = true end print(a)", "idSet k"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
-        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
+        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "list"),
         ("local a = { Name = \"Sword\" } print(a)", "sword"),
         ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
         ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
-        ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "v k"),
+        ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "list k"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),
@@ -525,7 +525,7 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("function f(a) for _, b in ipairs(a) do print(b) end end", "list _ item"),
         ("function f(a) a = a or {} print(a) end", "options"),
         ("function f(a) return { a.Rate or 60, a.Loop or false } end", "options"),
-        ("local a = {} function a.new(b) return { rate = b.rate, loop = b.loop } end", "v options"),
+        ("local a = {} function a.new(b) return { rate = b.rate, loop = b.loop } end", "class options"),
         ("function f(a) return { rate = a.rate, loop = a.loop } end", "p"),
         ("function f(a) print(a.text, table.unpack(a)) end", "p"),
         ("function f(a) print(a.n, table.unpack(a)) end", "list"),
@@ -609,7 +609,7 @@ fn calls_name_parameters() {
         ("local function f(a) print(a) end f(x.PetData) f(y.PetData)", "f petData"),
         ("local function f(a) print(a) end f(x.PetData) f(y.Other)", "f p"),
         ("local function f(a) print(a) end f(x.OldTrack) f(y.NewTrack)", "f track"),
-        ("local a = {} function a.f(b) print(b) end a.f(x.Track) local b = {} function b.f(c) print(c) end", "v track v2 p"),
+        ("local a = {} function a.f(b) print(b) end a.f(x.Track) local b = {} function b.f(c) print(c) end", "functions track functions2 p"),
         ("local function f(a) print(a) end f(x.PetData) f(g())", "f p"),
         // What was put back does not speak against what was written.
         ("local function f(a) print(a) end f(x.PetData) f!(y.Other)", "f petData"),
@@ -897,7 +897,7 @@ fn what_cannot_be_self() {
     check_methods("local T = {} function T.m(a) a.x = 1 print(self) end", "");
     // A method inside that uses the outer object.
     check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
-    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "v self p");
+    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "functions self p");
     // No colon can stand before a computed place, nor in a table.
     check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
     check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
@@ -918,7 +918,7 @@ fn a_written_self_keeps_its_dot() {
     let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
     assert_eq!(methods(LBC_TYPE_TABLE), "m");
     assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "v self x");
+    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "functions self x");
 }
 
 // ---- types
@@ -972,4 +972,50 @@ fn results_are_typed_only_if_every_way_out_proves_it() {
     // Somebody else's functions prove nothing.
     check_returns("function f(a) return math.floor(a) end math = x", "");
     check_returns("function f(a) return math.floor(a) end getfenv()", "");
+}
+
+/// Nothing says what these hold: the kind of a table still tells it apart from
+/// a number, and so does what a loop or a field calls the things in it.
+#[test]
+fn a_table_nothing_names_is_called_by_its_kind() {
+    check_all(&[
+        ("local a = { 38, 32 } print(a[f()])", "list"),
+        ("local a = table.freeze({ 1, 2 }) print(a[f()])", "list"),
+        ("local a = { 0.1, 0.4 } x.Transparency = a[f()]", "transparencies"),
+        ("local a = { Cat = \"1\", Dog = \"2\" } x.Image = a[f()] or \"3\"", "images"),
+        ("local a = { \"Top\", \"Left\" } for _, b in a do x[b].f() end", "keys _ key"),
+        ("local a = { x.f(), 1 } for _, b in a do print(b.z) end", "list _ item"),
+        ("local a = {} a[f()] = g() print(a[f()])", "dict"),
+        ("local a = {} a[x.Name] = g() local b = x.Name print(a[b])", "byName name"),
+        ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
+        ("local a = { Head = true } print(a[f()])", "set"),
+        ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        // A record, not a list.
+        ("local a = {} a[1] = f() a.kind = g() x(a)", "v"),
+    ]);
+}
+
+/// What a function of the script gives is told by its name, if that is no verb,
+/// or by the one text it is given.
+#[test]
+fn what_a_function_of_the_script_gives() {
+    check_all(&[
+        ("local function plotOf(a) end local b = plotOf(x) print(b.z)", "plotOf _ plot"),
+        ("local function localRoot() end local a = localRoot() print(a.z)", "localRoot localRoot2"),
+        ("local function attr(a, b) end local c = attr(\"FADE_TIME\", 1) print(c)", "attr _ _ fadeTime"),
+        ("local function deepCopy(a) end local b = deepCopy(\"hello\") print(b)", "deepCopy _ copy"),
+        ("local function rgbToLuv(a) end local b = rgbToLuv(x) print(b)", "rgbToLuv _ v"),
+        ("local function vec(a) end local b = vec(x) print(b)", "vec _ v"),
+    ]);
+}
+
+#[test]
+fn a_start_a_length_and_a_key_everybody_knows() {
+    check_all(&[
+        ("local a, b = f() - 1, f() + 1 for c = a, b do x(c) end", "start limit i"),
+        ("local a = math.sqrt(x.X * x.X + x.Z ^ 2) print(a)", "length"),
+        ("local Data = require(x.Data) local a = x[Data] print(a.z)", "Data data"),
+        ("local a = require(x.GlobalConfig).get() print(a.z)", "globalConfig"),
+        ("local function f(a) return { hidden = not not a } end", "f hidden"),
+    ]);
 }

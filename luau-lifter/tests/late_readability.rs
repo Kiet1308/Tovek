@@ -79,9 +79,9 @@ fn decompile(bytecode: &[u8]) -> String {
 fn a_table_its_later_stores_size_prints_empty() {
     let source = decompile(TABLE_SHAPE);
     // Luau sizes `local t = {}` from the stores after it: no `nil` items.
-    assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal v = {}\n"), "{source}");
+    assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal list = {}\n"), "{source}");
     assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
-    assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal v2 = {}\n\tv2[2] = p\n"), "{source}");
+    assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n\tlist[2] = p\n"), "{source}");
 }
 
 #[test]
@@ -100,7 +100,7 @@ fn copies_folded_for_constant_arguments_are_calls_again() {
     for call in ["local v = collect(1, nil, 3) -- inferred equivalent call",
         "in pairs(collect(\"x\", \"y\", \"z\")) do -- inferred equivalent call",
         "local v2 = fill(3) -- inferred equivalent call",
-        "local v3 = counted(4) -- inferred equivalent call"]
+        "local counted2 = counted(4) -- inferred equivalent call"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -244,13 +244,13 @@ fn a_function_literal_writing_captured_parameters_is_its_factory_call() {
         assert!(source.contains(call), "{call}\n{source}");
     }
     // The module table is called through, not inlined: no `({ ... }).Init()`.
-    assert!(source.contains("\nlocal v3 = v2.Init()\n"), "{source}");
+    assert!(source.contains("\nlocal v = functions.Init()\n"), "{source}");
 }
 
 #[test]
 fn an_allocation_past_nil_padding_is_the_call_that_makes_it() {
     let source = decompile(OVER_PADDING);
-    assert!(source.starts_with("local function build(p) -- 1 equivalent call inferred from this helper\n\tlocal v = {}\n"), "{source}");
+    assert!(source.starts_with("local function build(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n"), "{source}");
     // The call Luau inlined with a constant `false` allocates and stores nothing.
     assert!(source.contains("print(#build(false)) -- inferred equivalent call"), "{source}");
 }
@@ -484,7 +484,7 @@ fn an_argument_temp_goes_into_a_call_inside_an_expression() {
 fn a_function_literal_argument_called_in_a_copy_is_passed_again() {
     let source = decompile(LITERAL_ARGUMENT);
     for call in ["\treturn activate(\"Garden\", function() -- inferred equivalent call\n\t\tprint(\"garden\", p)\n\t\treturn teleport(p) -- inferred equivalent call\n\tend)\n",
-        "\tlocal v = activate(\"Plot\", function() -- inferred equivalent call\n\t\tprint(\"plot\", p)\n"]
+        "\tlocal plot = activate(\"Plot\", function() -- inferred equivalent call\n\t\tprint(\"plot\", p)\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -507,7 +507,7 @@ fn twin_literal_arguments_of_copies_inlined_twice_are_calls() {
     // calls of the handlers again.
     for call in ["\treturn activate(\"Shop\", function() -- inferred equivalent call\n",
         "\treturn activate(\"Pot\", function() -- inferred equivalent call\n",
-        "print(v.onShop(), v.onPot(), v.onShop()) -- inferred equivalent call"]
+        "print(functions.onShop(), functions.onPot(), functions.onShop()) -- inferred equivalent call"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -571,9 +571,9 @@ fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
     assert!(source.contains("local function invokeAction(p, p2, p3, text)"), "{source}");
     assert!(source.contains("p.invoke(p2, p3)"), "{source}");
     for call in ["\tsetStatusWithSummary(p, text, result) -- inferred equivalent call\n",
-        "\t\tinvokeAction(v, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
-        "invokeAction(v, \"set\", { minutes = minutes }, string.format(",
-        "print(invokeAction(v, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]
+        "\t\tinvokeAction(functions, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
+        "invokeAction(functions, \"set\", { minutes = minutes }, string.format(",
+        "print(invokeAction(functions, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
@@ -599,8 +599,8 @@ fn a_text_argument_folded_into_the_helper_s_text_is_a_call() {
 fn locals_a_constant_argument_made_constant_are_folded_in_the_copy() {
     let source = decompile(CONSTANT_KEYED_LOCALS);
     for call in ["refreshDesired(p, \"Enabled\", data.Enabled) -- inferred equivalent call\n",
-        "refreshDesired(p, \"Rate\", data.Rate) or v2 -- inferred equivalent call\n",
-        "refreshDesired(p, \"Brightness\", data.Brightness) or v2 -- inferred equivalent call\n",
+        "refreshDesired(p, \"Rate\", data.Rate) or v -- inferred equivalent call\n",
+        "refreshDesired(p, \"Brightness\", data.Brightness) or v -- inferred equivalent call\n",
         "setVisible(false) -- inferred equivalent call\n",
         "setVisible(true) -- inferred equivalent call\n"]
     {
@@ -622,7 +622,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
     for line in ["\treturn low < high and low or value > high and value or high\n",
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(sum * 100 + 0.5) / 100) -- inferred equivalent call\n",
-        "\tlocal v2 = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
+        "\tlocal clamped = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
         "\tlocal current = if p3 then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
@@ -643,7 +643,7 @@ fn a_select_kept_in_its_default_reads_as_and_or() {
 #[test]
 fn copies_line_info_counts_on_one_line_are_calls() {
     let source = decompile(SAME_LINE_COPIES);
-    for line in ["v.new(randomRange(-0.08, 0.08), randomRange(0, 0.08), randomRange(-0.08, 0.08)) -- inferred equivalent call\n",
+    for line in ["class.new(randomRange(-0.08, 0.08), randomRange(0, 0.08), randomRange(-0.08, 0.08)) -- inferred equivalent call\n",
         " = randomRange(0, 2 * math.pi) -- inferred equivalent call\n",
         "\treturn randomVector(a, b), randomRange(0.5, 1.5) -- inferred equivalent call\n"]
     {
@@ -669,7 +669,7 @@ fn a_void_copy_matches_its_helper_in_either_polarity() {
 #[test]
 fn a_call_giving_one_value_drops_its_adjusting_parentheses() {
     let source = decompile(ONE_VALUED_CALLS);
-    for line in ["print(fib(10))\n", "print(select(\"#\", fib(5)), fib(3))\n", "local v = { fib(4), fib(6) }\n",
+    for line in ["print(fib(10))\n", "print(select(\"#\", fib(5)), fib(3))\n", "local list = { fib(4), fib(6) }\n",
         ", math.max(fib(7), 3))"]
     {
         assert!(source.contains(line), "{line}\n{source}");

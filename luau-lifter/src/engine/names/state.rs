@@ -260,6 +260,12 @@ impl Namer<'_> {
                     best.own(own);
                 }
                 Some((w::table, w::create)) => self.filled(local, &[], best),
+                Some((w::table, w::freeze))
+                    if let Some(&frozen) = self.arguments(value).first()
+                        && let Expr::Table { items } = self.bare(frozen) =>
+                {
+                    self.table(local, frozen, items.is_empty(), best)
+                }
                 _ => {}
             },
             Expr::Binary { op: Binary::Concat, .. } => self.message(uses, best),
@@ -1065,6 +1071,81 @@ impl Namer<'_> {
                 best.offer(w::valuesByKey, 27);
             }
         }
+    }
+
+    /// `list` for a table of things in a row, `functions` for one of functions,
+    /// `nameSet`, `byName` or `dict` for one that is looked into by other keys.
+    pub(super) fn container(&mut self, local: Local) -> Option<Word> {
+        let binding = self.binding(local);
+        if binding.only == NONE || !matches!(binding.home, Home::Local { .. }) {
+            return None;
+        }
+        let mut table = binding.only;
+        match self.callee(table) {
+            Some((w::table, w::create)) => return Some(w::list),
+            Some((w::table, w::freeze)) => table = *self.arguments(table).first()?,
+            _ => {}
+        }
+        let Expr::Table { items } = self.bare(table) else { return None };
+        let items = &self.tree.items[items.range()];
+        if !items.is_empty() && items.iter().all(|item| item.key == Key::Next) {
+            return Some(w::list);
+        }
+        let uses = self.census.uses(local);
+        let stored = uses.iter().filter(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet)).map(|used| used.other);
+        let mut values = items.iter().map(|item| item.value).chain(stored).map(|value| self.bare(value)).peekable();
+        if values.peek().is_some() && values.all(|value| matches!(value, Expr::Function(_))) {
+            let mut stored = uses.iter().filter(|used| used.kind == Kind::FieldSet);
+            return Some(if stored.any(|used| self.source.bytes(used.name) == b"new") { w::class } else { w::functions });
+        }
+        let record = binding.has(any(&[Kind::Field, Kind::FieldSet, Kind::Receiver]));
+        if record && !items.is_empty() {
+            return None;
+        }
+        let mut keys = Agreed::Unseen;
+        for used in uses {
+            match used.kind {
+                Kind::Length => return Some(w::list),
+                Kind::Argument if used.slot == 0 && matches!(self.callee(used.node), Some((w::table, w::insert | w::concat | w::sort | w::unpack))) => {
+                    return Some(w::list);
+                }
+                Kind::Index | Kind::IndexSet => {
+                    let Expr::Index { key, .. } = self.tree.expr(used.node) else { continue };
+                    let counts = match self.bare(key) {
+                        Expr::Number(_) => true,
+                        Expr::Local(key) => matches!(self.binding(key).home, Home::Counter(_)),
+                        _ => false,
+                    };
+                    if counts {
+                        return if record { None } else { Some(w::list) };
+                    }
+                    let name = match self.bare(key) {
+                        Expr::Local(key) => Some(self.name(key).0).filter(|&name| !vague(self.pool, name) && name != w::text),
+                        Expr::Field { name, .. } => {
+                            let name = self.text(name);
+                            self.pool.of_key(name).ok()
+                        }
+                        _ => None,
+                    };
+                    keys.note(name);
+                }
+                _ => {}
+            }
+        }
+        // `byCurrentlyEquippedSword` is no help.
+        let key = match keys {
+            Agreed::Unseen => return None,
+            keys => keys.on().flatten().filter(|&key| self.pool.str(key).len() <= 12),
+        };
+        let truths = !items.is_empty() && items.iter().all(|item| self.bare(item.value) == Expr::True);
+        let Some(key) = key else { return Some(if truths { w::set } else { w::dict }) };
+        let key = self.pool.str(key);
+        let name = match (truths, key.contains('_')) {
+            (true, _) => key.to_owned() + "Set",
+            (false, true) => "by_".to_owned() + key.trim_end_matches('_'),
+            (false, false) => "by".to_owned() + &words::capitalized(key),
+        };
+        Some(self.pool.word(&name))
     }
 
     /// Notes one more of the things in a table. `red` and `lightRed` are both red.

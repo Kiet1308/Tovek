@@ -159,13 +159,15 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
             if of.global(base) == Some(w::_G) && of.global(key) == Some(w::script) {
                 return own(w::TS, 75);
             }
-            let collection = collection(of, base)?;
+            let Some(collection) = collection(of, base) else { return under(of, key) };
             if of.pool().bare_collection(collection) {
                 return own(w::item, 26);
             }
-            // Named after a guess, it is one as well.
-            let rank = of.called(base).map_or(45, |(_, rank)| rank.min(45));
-            made(of.pool().element(collection), rank)
+            // Named after a guess, it is one as well. And `iconsByPlayer` may
+            // have an icon or the icons for each.
+            let most = if of.pool().str(collection).contains("By") { 36 } else { 45 };
+            let rank = of.called(base).map_or(most, |(_, rank)| rank.min(most));
+            made(of.pool().element(collection), rank).or_else(|| under(of, key))
         }
         Is::Call { callee, count } => call(of, value, callee, count, depth),
         Is::Method { object, name, count } => method(of, value, object, name, count, depth),
@@ -218,6 +220,13 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
         }
         _ => None,
     }
+}
+
+/// `self[InternalData]`: a key everybody knows by its name.
+fn under<S: Values>(of: &mut S, key: S::Value) -> Option<Own> {
+    let (name, _) = of.called(key).filter(|&(_, rank)| rank >= 40)?;
+    let pool = of.pool();
+    if pool.type_like(name) { made(pool.camel(name), 47) } else { None }
 }
 
 fn field<S: Values>(of: &mut S, base: S::Value, key: Word) -> Option<Own> {
@@ -355,6 +364,13 @@ fn string<S: Values>(of: &mut S, value: Option<S::Value>) -> Option<Word> {
     of.literal(value?)
 }
 
+/// What the one text a function is given calls the thing it gives.
+pub(super) fn told_by_text<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Word> {
+    let text = only_string(of, call, count)?;
+    let pool = of.pool();
+    words::of_lookup(pool.str(text)).map(|name| pool.word(&name))
+}
+
 /// The one literal string among the arguments.
 fn only_string<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Word> {
     let mut only = None;
@@ -390,6 +406,7 @@ fn kept_in<S: Values>(of: &mut S, call: S::Value, base: S::Value, count: usize) 
     let name = match of.is(base) {
         Is::Field { key, .. } | Is::Global(key) => key,
         Is::Variable => of.called(base).filter(|&(name, rank)| rank >= 40 && !super::state::vague(of.pool(), name))?.0,
+        Is::Call { count: 1, .. } if loads(of, base) => module(of, of.argument(base, 0)?)?,
         _ => return None,
     };
     let pool = of.pool();
@@ -546,6 +563,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         {
             return Some(own);
         }
+        Some((w::math, w::sqrt)) if is_sum_of_squares(of, first?) => return own(w::length, 40),
         Some((w::math, w::clamp)) if count == 3 => return at(of, first?, depth + 1).or(own(w::clamped, 30)),
         // Kept above or below something, a value is still what it was.
         Some((w::math, bound @ (w::max | w::min))) if count == 2 => {
@@ -665,6 +683,28 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some(_) => By::Member,
     };
     of.pool().gives(by, name)
+}
+
+/// `x * x + y ^ 2`
+fn is_sum_of_squares<S: Values>(of: &mut S, value: S::Value) -> bool {
+    let Is::Binary(Binary::Add, left, right) = of.is(value) else { return false };
+    let mut square = |side| match of.is(side) {
+        Is::Binary(Binary::Mul, one, other) => equal(of, one, other),
+        Is::Binary(Binary::Pow, _, power) => of.number(power) == Some(2.0),
+        _ => false,
+    };
+    square(right) && (square(left) || is_sum_of_squares(of, left))
+}
+
+/// Whether two values are one variable, or one field of it.
+fn equal<S: Values>(of: &mut S, mut one: S::Value, mut other: S::Value) -> bool {
+    loop {
+        match (of.is(one), of.is(other)) {
+            (Is::Field { base, key }, Is::Field { base: second, key: same }) if key == same => (one, other) = (base, second),
+            (Is::Global(name), Is::Global(second)) => return name == second,
+            _ => return of.same(one, other),
+        }
+    }
 }
 
 /// The theme of a context of one.

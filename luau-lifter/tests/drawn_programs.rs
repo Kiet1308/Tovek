@@ -12,8 +12,8 @@ fn function(name: &str) -> String {
 #[test]
 fn what_a_closure_stores_in_has_no_known_kind() {
     let source = function("stored_by_a_closure");
-    assert!(source.contains("\tlocal _ = v2 <= v2\n"), "{source}");
-    assert!(source.contains("v3 and true, not not v3, v2 + 1"), "{source}");
+    assert!(source.contains("\tlocal _ = v <= v\n"), "{source}");
+    assert!(source.contains("v2 and true, not not v2, v + 1"), "{source}");
 }
 
 #[test]
