@@ -390,8 +390,6 @@ pub(in crate::engine) enum Callee {
     /// A variable of the function `home`, which this one lies in: the closure
     /// made there at the word. A slot it has already, if any.
     Outer { home: ProtoId, pc: Pc },
-    /// The function itself.
-    Own,
 }
 
 /// A checked bytecode function in the form the later stages work on.

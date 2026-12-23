@@ -5,13 +5,12 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide,
-    lab::stages::{Stage, timed},
-    names, print,
+    CallFrames, build, calls, check, decide, names, print,
     program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    stages::{Stage, timed},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
@@ -146,7 +145,6 @@ impl Calls {
                         named.push(Named { home, pc, here: false });
                         copied(program, &recovered, id, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }

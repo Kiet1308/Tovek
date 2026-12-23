@@ -753,7 +753,6 @@ impl<'a> Compare<'_, 'a, '_> {
                     let made = self.entry(self.helper.ir.operands(op)[0], self.helper.before(op));
                     matches!(made, Entry::Same(held) if self.made_at(held.value) == Some(place))
                 }
-                Callee::Own => false,
             },
             _ => match self.operand(op, 0) {
                 Entry::Function(slot) => self.functions.ours[usize::from(slot)] == Some(place),

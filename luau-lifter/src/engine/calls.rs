@@ -25,9 +25,9 @@ mod tests;
 use super::{
     CallFrames,
     decide::framed,
-    lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
+    stages::{Stage, timed},
 };
 use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 use compare::{Compare, Functions, Scratch, Variable, plain};

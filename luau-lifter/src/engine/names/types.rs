@@ -9,7 +9,6 @@ use super::{
     Namer,
     pool::Word,
     uses::{Home, Place},
-    vocabulary as w,
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},

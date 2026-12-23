@@ -9,7 +9,7 @@ use crate::{
         calls,
         decide::{self, flow::oracle, *},
         program::Program,
-        ssa::{self, dump::dump, *},
+        ssa::{self, *},
     },
     instruction::Word,
     op_code::OpCode::*,
@@ -28,8 +28,6 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         "flow-plan" => |_, _| Ok(String::new()),
         "flow-check" => |ir, kept| oracle::check(ir, kept.plan).map(|()| String::new()),
         "flow" => |ir, kept| Ok(text(ir, kept)),
-        // As `ir`, for its other form.
-        "flow-ir" => |ir, _| Ok(dump(ir)),
         _ => return None,
     };
     Some(job.chunk(|chunk, key| {

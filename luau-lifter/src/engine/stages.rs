@@ -62,7 +62,7 @@ mod on {
         done
     }
 
-    pub(in crate::engine::lab) fn report() -> String {
+    pub(in crate::engine) fn report() -> String {
         let of = |stage: Stage| (stage, CYCLES[stage as usize].swap(0, Relaxed) / 1_000_000);
         let all = ALL.map(of);
         let each: String = all.iter().map(|(stage, cycles)| format!(", {stage:?} {cycles}")).collect();
