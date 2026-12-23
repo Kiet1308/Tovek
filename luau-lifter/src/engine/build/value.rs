@@ -211,6 +211,10 @@ impl Builder<'_, '_> {
                     _ => Unary::Length,
                 };
                 let value = self.read(id, 0);
+                // `a ~= b`, also where somebody wrote `not (a == b)`.
+                if let (Unary::Not, Expr::Binary { op: Binary::Equal | Binary::NotEqual, .. }) = (kind, self.tree.expr(value)) {
+                    return self.negate(value);
+                }
                 return self.tree.around(Expr::Unary { op: kind, value }, self.lines(id), value);
             }
             LOP_AND | LOP_ANDK | LOP_OR | LOP_ORK => {

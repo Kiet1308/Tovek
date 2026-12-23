@@ -110,4 +110,11 @@ function M.region(regions, at)
 	return if at < regions[1].base or regions[#regions].base <= at then nil else regions[1]
 end
 
+local floor = math.floor
+
+function M.cell(regions, at)
+	regions.open = not (at == regions.start)
+	return M.region(regions, floor(at / 4))
+end
+
 return M

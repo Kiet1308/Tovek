@@ -195,6 +195,8 @@ impl Counts {
 const NO_FUNCTION: FnId = FnId(u32::MAX);
 /// In the place of the function a variable holds: a class.
 const CLASS: FnId = FnId(u32::MAX - 2);
+/// A function of a library that gives one result.
+const GIVES_ONE: FnId = FnId(u32::MAX - 3);
 const NO_LOCAL: Local = Local(u32::MAX);
 
 impl Workspace {
