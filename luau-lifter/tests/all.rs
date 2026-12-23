@@ -58,6 +58,7 @@ mod loop_return_skips_loop_tail;
 mod loop_shared_return;
 mod loop_variable_write;
 mod loops_leaving_through_another;
+mod loops_worked_out;
 mod method_and_shared_return;
 mod module_methods;
 mod moved_argument_read_again;
