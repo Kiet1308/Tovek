@@ -282,7 +282,12 @@ impl Parser {
             self.push(Expr::Unary { op: Unary::Length, value })
         } else if self.eat("-") {
             let value = self.expression(7);
-            self.push(Expr::Unary { op: Unary::Minus, value })
+            // As the compiler does it.
+            if let Expr::Number(number) = self.tree.expr(value) {
+                self.push(Expr::Number(-number))
+            } else {
+                self.push(Expr::Unary { op: Unary::Minus, value })
+            }
         } else {
             self.suffixed()
         };

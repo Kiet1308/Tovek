@@ -224,7 +224,7 @@ fn loop_updates_do_not_rebind_a_snapshot_read_after_the_guard() {
     let (plain, _, _) = traced(Request::new(include_bytes!("fixtures/checked_reductions.luaubc"), 1));
     let body = plain.split("local function previous(").nth(1).unwrap();
     assert!(
-        body.contains("local v = foundItem\n\t\tif item then\n\t\t\tfoundItem = item\n\t\tend\n\t\tcallback(v, foundItem)\n"),
+        body.contains("local previousFoundItem = foundItem\n\t\tif item then\n\t\t\tfoundItem = item\n\t\tend\n\t\tcallback(previousFoundItem, foundItem)\n"),
         "{body}"
     );
 }
