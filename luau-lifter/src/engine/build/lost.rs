@@ -6,7 +6,7 @@
 //! written and that Luau copied there. That code is printed already.
 
 use super::*;
-use crate::{deserializer::constant::Constant, engine::program::{self, is_name}, instruction::Instruction};
+use crate::{deserializer::constant::Constant, engine::program::is_name, instruction::Instruction};
 
 /// The locals of one block.
 const BLOCK: usize = 100;
