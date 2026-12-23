@@ -43,13 +43,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         // The line the statement at `at` starts on.
         let mut line = 0;
         // Whether the statement above became an `if`, and where its text ends.
-        let (mut above, mut ended) = (false, 0);
+        let (mut above, mut ended) = (false, (0, 0));
         while at < range.end {
-            let bare = self.declared_bare(at);
             let mut tight = false;
             if at != range.start {
                 self.newline();
-                let told = self.blank_before(at, range.end, line, bare.is_some());
+                let told = self.blank_before(at, range.end, line);
                 if told.unwrap_or_else(|| self.stands_apart(at, above)) {
                     self.newline();
                 } else {
@@ -57,7 +56,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 }
             }
             let (start, events) = (self.at.line, self.events.len());
-            let join = self.join(at..range.end, bare);
+            let join = self.join(at..range.end);
             let next = at
                 + match join {
                     None => 1,
@@ -71,7 +70,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.indent();
             let text = self.out.len();
             match &join {
-                None => self.statement(at, bare.is_some())?,
+                None => self.statement(at)?,
                 Some(Join::Function) => {
                     let (Stmt::Declare { names, .. }, Stmt::Assign { values, .. }) =
                         (self.tree.stmts[at], self.tree.stmts[at + 1])
@@ -86,37 +85,38 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             self.at.next = outer;
             // Luau would read the bracket as arguments of what stands above.
-            let mut added = 0;
+            let mut start = start;
             if at != range.start && self.out[text] == b'(' && self.may_be_called(at - 1) {
                 self.insert(ended, b';');
-                added = 1;
+                start += 1;
             }
-            ended = self.out.len();
+            ended = (self.out.len(), self.events.len());
             self.end_site();
             self.at.site = site;
-            above = self.at.line != start + added && join.is_none() && self.choice(self.tree.stmts[at]).is_some();
+            above = self.tree.stmt_lines[at].sort == Sort::Chosen
+                && self.at.line != start
+                && self.choice(self.tree.stmts[at]).is_some();
             if above && tight {
-                self.insert(start + added, b'\n');
-                ended += 1;
+                self.insert((start, events), b'\n');
+                ended.0 += 1;
             }
             at = next;
         }
         Ok(())
     }
 
-    /// Puts a byte in front of text of this statement that is there already.
-    fn insert(&mut self, at: usize, byte: u8) {
+    /// Puts a byte in front of text of this statement that is there already, and
+    /// of the events from an index on.
+    fn insert(&mut self, (at, events): (usize, usize), byte: u8) {
         self.out.insert(at, byte);
         self.at.line += 1;
-        let moved = |range: &mut Range<usize>| {
-            if range.start >= at {
-                *range = range.start + 1..range.end + 1;
-            }
-        };
-        for (what, range) in self.events.iter_mut().rev() {
-            moved(range);
-            if let What::Function { name, .. } = what {
-                moved(name);
+        for (what, range) in &mut self.events[events..] {
+            *range = range.start + 1..range.end + 1;
+            // It has none if it is empty.
+            if let What::Function { name, .. } = what
+                && !name.is_empty()
+            {
+                *name = name.start + 1..name.end + 1;
             }
         }
     }
@@ -133,15 +133,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- blank lines and joins
 
-    /// What the source has above the statement that starts on `line`. `bare`: it
-    /// is a declaration without a value.
-    fn blank_before(&self, at: usize, end: usize, line: u32, bare: bool) -> Option<bool> {
-        // Such a one with no line of its own stands above what the block goes
-        // on with.
-        if bare
+    /// What the source has above the statement that starts on `line`.
+    fn blank_before(&self, at: usize, end: usize, line: u32) -> Option<bool> {
+        // A bare declaration with no line of its own stands above what the
+        // block goes on with.
+        let row = &self.tree.stmt_lines[at];
+        if row.sort == Sort::Bare
             && at + 1 < end
             && self.source.known()
-            && !self.tree.lines_at(at).known()
+            && !row.own.known()
             && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
         {
             return Some(blank);
@@ -292,20 +292,18 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    /// The names of a declaration without a value. Luau compiles `local x = nil`
-    /// to the same.
+    /// The names of a declaration without a value.
     fn declared_bare(&self, at: usize) -> Option<List> {
-        let Stmt::Declare { names, values } = self.tree.stmts[at] else { return None };
-        let nil = |&value: &Id| matches!(self.tree.expr(value), Expr::Nil);
-        (values.len <= names.len && self.tree.list(values).iter().all(nil)).then_some(names)
+        match self.tree.stmts[at] {
+            Stmt::Declare { names, .. } if self.tree.stmt_lines[at].sort == Sort::Bare => Some(names),
+            _ => None,
+        }
     }
 
-    /// `bare`: what [`Self::declared_bare`] says of the first.
-    fn join(&self, range: Range<usize>, bare: Option<List>) -> Option<Join> {
+    fn join(&self, range: Range<usize>) -> Option<Join> {
         let start = range.start;
-        match self.tree.stmts[start] {
-            Stmt::Declare { .. } => {
-                bare?;
+        match self.tree.stmt_lines[start].sort {
+            Sort::Bare => {
                 if self.is_function(start, range.end) {
                     return Some(Join::Function);
                 }
@@ -326,7 +324,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 let count = count - usize::from(count > 1 && self.is_function(start + count - 1, range.end));
                 (count > 1).then_some(Join::Names(count))
             }
-            Stmt::Assign { .. } => self.shift(range).map(Join::Shift),
+            Sort::Copy => self.shift(range).map(Join::Shift),
             _ => None,
         }
     }
@@ -463,18 +461,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     // ---- statements
 
     /// A statement from here on, on the line that is already begun.
-    /// `bare`: it is a declaration without a value.
-    fn statement(&mut self, at: usize, bare: bool) -> Print {
-        if let Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) = self.tree.stmts[at]
-            && let &[value] = self.tree.list(values)
-            && matches!(self.tree.expr(value), Expr::Select { .. })
+    fn statement(&mut self, at: usize) -> Print {
+        let sort = self.tree.stmt_lines[at].sort;
+        if sort == Sort::Chosen
             && !self.trying()
             && let Some((taker, arms, other)) = self.choice(self.tree.stmts[at])
         {
             return self.chosen(taker, arms, other);
         }
         match self.tree.stmts[at] {
-            Stmt::Declare { names, values } => return self.declare(names, values, bare),
+            Stmt::Declare { names, values } => return self.declare(names, values, sort == Sort::Bare),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
             Stmt::Compound { op, target, value } => {
                 self.target(target)?;
@@ -539,12 +535,6 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
-    /// The statement a body is.
-    fn only(&mut self, body: List) -> Print {
-        let at = body.start as usize;
-        self.statement(at, self.declared_bare(at).is_some())
-    }
-
     /// ` += value`, behind the target.
     fn compound(&mut self, op: Binary, value: Id) -> Print {
         self.put(super::value::operator(op).trim_end());
@@ -565,7 +555,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.newline();
             }
             self.indent();
-            self.only(List { start: at as u32, len: 1 })?;
+            self.statement(at)?;
             self.end_site();
             if self.declared_bare(at).is_some() {
                 self.byte(b' ');
@@ -777,7 +767,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 p.put("if ");
                 p.value(arm.test)?;
                 p.put(" then ");
-                p.only(arm.body)?;
+                p.statement(arm.body.start as usize)?;
                 p.put(" end");
                 // A comment would not say which part it is about.
                 if p.restored == restored { Ok(()) } else { Err(Stop::Over) }
@@ -1048,7 +1038,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let restored = self.restored;
         let on_line = |p: &mut Self| {
             p.byte(b' ');
-            p.only(function.body)?;
+            p.statement(function.body.start as usize)?;
             p.byte(b' ');
             Ok(())
         };

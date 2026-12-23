@@ -260,9 +260,25 @@ impl Reach {
     }
 }
 
+/// What the printer has to know of a statement before it looks at it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(in crate::engine) enum Sort {
+    #[default]
+    Plain,
+    /// A declaration without a value. Luau compiles `local x = nil` to the same.
+    Bare,
+    /// A variable stored into another.
+    Copy,
+    /// It stores or returns the value of one `if` expression.
+    Chosen,
+    /// Has a body.
+    Block,
+}
+
 /// The lines of a statement.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) struct Row {
+    pub sort: Sort,
     /// Those of the store, the `return` or the bare declaration itself.
     pub own: Lines,
     /// The line it starts on. A header without a line stands above its body.
@@ -473,12 +489,21 @@ impl Tree {
 
     /// Adds a statement, behind those in it. `own`: the lines of its store.
     pub fn say(&mut self, stmt: Stmt, own: Lines) {
-        let row = if self.expr_lines.is_empty() { Row::default() } else { self.row(stmt, own) };
+        self.stmt_lines.push(self.row(stmt, own));
         self.stmts.push(stmt);
-        self.stmt_lines.push(row);
+    }
+
+    /// Puts another statement in the place of one.
+    pub fn say_instead(&mut self, at: usize, stmt: Stmt) {
+        self.stmt_lines[at] = self.row(stmt, self.stmt_lines[at].own);
+        self.stmts[at] = stmt;
     }
 
     fn row(&self, stmt: Stmt, own: Lines) -> Row {
+        let sort = self.sort(stmt);
+        if self.expr_lines.is_empty() {
+            return Row { sort, ..Row::default() };
+        }
         let reach = |id: Id| self.expr_lines[id.index()].reach;
         let all = |list: List| self.list(list).iter().fold(Reach::NONE, |all, &id| all.with(reach(id)));
         let (above, held) = match stmt {
@@ -488,11 +513,32 @@ impl Tree {
             Stmt::Call(call) => (Reach::NONE, reach(call)),
             Stmt::Break | Stmt::Continue => (Reach::NONE, Reach::NONE),
             Stmt::If { .. } | Stmt::While { .. } | Stmt::Repeat { .. } | Stmt::Count { .. } | Stmt::Each { .. } | Stmt::Do(_) => {
-                return Row { own, first: self.header(stmt, own), ..Row::default() };
+                return Row { sort, own, first: self.header(stmt, own), ..Row::default() };
             }
         };
         let first = Reach::of(own).with(above).with(held).lines().first;
-        Row { own, first, last: held.last, asks: held.asks }
+        Row { sort, own, first, last: held.last, asks: held.asks }
+    }
+
+    fn sort(&self, stmt: Stmt) -> Sort {
+        let one = |list: List| if let &[id] = self.list(list) { Some(self.expr(id)) } else { None };
+        match stmt {
+            Stmt::Declare { names, values } => match one(values) {
+                Some(Expr::Select { .. }) => Sort::Chosen,
+                Some(Expr::Nil) => Sort::Bare,
+                Some(_) => Sort::Plain,
+                None if values.len > names.len || self.list(values).iter().any(|&id| self.expr(id) != Expr::Nil) => Sort::Plain,
+                None => Sort::Bare,
+            },
+            Stmt::Assign { targets, values } => match (one(values), one(targets)) {
+                (Some(Expr::Select { .. }), _) => Sort::Chosen,
+                (Some(Expr::Local(_)), Some(Expr::Local(_))) => Sort::Copy,
+                _ => Sort::Plain,
+            },
+            Stmt::Return(values) if let Some(Expr::Select { .. }) = one(values) => Sort::Chosen,
+            Stmt::Return(_) | Stmt::Compound { .. } | Stmt::Call(_) | Stmt::Break | Stmt::Continue => Sort::Plain,
+            _ => Sort::Block,
+        }
     }
 
     /// The line a statement with a body starts on.

@@ -269,7 +269,6 @@ impl Build {
         let known = tree.expr_lines.iter().map(|lines| lines.own).chain(tree.stmt_lines.iter().map(|row| row.own)).any(Lines::known);
         if !known && tree.arms.iter().all(|arm| arm.line == 0) {
             tree.expr_lines.clear();
-            tree.stmt_lines.clear();
         }
         tree.reached();
     }

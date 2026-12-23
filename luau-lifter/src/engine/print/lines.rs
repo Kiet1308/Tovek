@@ -59,7 +59,11 @@ impl<'a> Source<'a> {
     /// The line a statement ends on, given the line `next` a later one starts on.
     fn last(&self, statement: usize, next: u32) -> u32 {
         let tree = self.tree;
-        let Row { own, first, last, asks } = tree.stmt_lines[statement];
+        let Row { sort, own, first, last, asks } = tree.stmt_lines[statement];
+        // Nothing of it closes on a line nobody tells.
+        if sort != Sort::Block && !asks && first != 0 && own.last <= first {
+            return first.max(last);
+        }
         match tree.stmts[statement] {
             Stmt::If { arms, other } => {
                 let arm = &tree.arms[arms.last().expect("an if has an arm")];

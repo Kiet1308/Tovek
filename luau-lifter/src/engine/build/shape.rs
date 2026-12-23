@@ -791,7 +791,7 @@ impl Shaper<'_> {
             return false;
         }
         for (at, values) in stores {
-            self.tree.stmts[at] = Stmt::Return(values);
+            self.tree.say_instead(at, Stmt::Return(values));
             self.closed[at].leaves = true;
         }
         self.done.remove(declared);
