@@ -306,14 +306,10 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
         }
         let methods: Vec<_> = methods(&function.instructions, pc).collect();
         let end = methods.last().map_or(pc + 2, |last| last.member + 2);
-        // `export class` makes the table of the module first.
-        let table = |at: usize| match function.instructions[at] {
-            Word { code: LOP_NEWTABLE, .. } => at + 2 == pc,
-            Word { code: LOP_DUPTABLE, .. } => at + 1 == pc,
-            _ => false,
-        };
+        // It is recorded from where its register was taken: what it extends, and
+        // the table of a module, are made after that.
         for local in function.debug_locals.iter_mut().filter(|local| {
-            local.register == word.a && (local.start_pc == pc || local.start_pc < pc && table(local.start_pc))
+            local.register == word.a && (local.start_pc..local.end_pc.max(local.start_pc + 1)).contains(&pc)
         }) {
             // As any other variable: from behind what makes it.
             local.start_pc = end.min(local.end_pc);

@@ -106,8 +106,10 @@ fn a_class_keeps_its_name_in_a_block() {
 #[test]
 fn a_recorded_class_begins_with_itself() {
     let source = text(include_bytes!("fixtures/classes_ranges.luaubc"));
-    has(&source, "local function note(value)\n");
-    has(&source, "\nlocal class Empty\nend\nseen[Empty] = \"empty\"\n");
+    assert_eq!(source.matches("local function note(value)\n").count(), 2, "{source}");
+    has(&source, "\nlocal open class Empty\nend\nseen[Empty] = \"empty\"\n");
+    // What it extends is loaded in between.
+    has(&source, "\nlocal class Full extends seen.Empty\nend\n");
 }
 
 /// `-O1 -g2`. What is evaluated behind the function that holds the class is not
