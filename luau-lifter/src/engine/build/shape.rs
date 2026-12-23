@@ -111,7 +111,8 @@ impl Builder<'_, '_> {
         self.begins(self.ir.op(self.op).end);
         let mut shaper = self.shaper();
         let start = shaper.drafts.len();
-        shaper.drafts.push(Draft { stmt, lines, span: lines, size: 1, leaves: true });
+        let row = Row::later(lines);
+        shaper.drafts.push(Draft { stmt, row, span: lines, size: 1, leaves: true });
         shaper.branch(test, line, start, start + 1);
     }
 
@@ -315,7 +316,7 @@ impl Shaper<'_> {
         self.drafts.truncate(arm);
         self.drafts.push(Draft {
             stmt: Stmt::If { arms, other: alternative },
-            lines: Lines::default(),
+            row: Row::later(Lines::default()),
             span,
             size,
             leaves: leaves && !alternative.is_empty(),
@@ -382,7 +383,8 @@ impl Shaper<'_> {
         let span = self.with_end(header, then);
         self.arms.push(Arm { test, body: then.list, line });
         let arms = List { start: self.arms.len() as u32 - 1, len: 1 };
-        Draft { stmt: Stmt::If { arms, other: List::EMPTY }, lines: Lines::default(), span, size: then.size + 1, leaves: false }
+        let row = Row::later(Lines::default());
+        Draft { stmt: Stmt::If { arms, other: List::EMPTY }, row, span, size: then.size + 1, leaves: false }
     }
 
     /// The lines from a header to the `end` below its body, which has one of
@@ -414,7 +416,8 @@ impl Shaper<'_> {
         match self.tree.expr(test) {
             _ if is_plain(self.tree, test) => {}
             Expr::Call { .. } | Expr::Method { .. } => {
-                self.drafts.push(Draft { stmt: Stmt::Call(test), lines, span: lines, size: 1, leaves: false });
+                let row = Row::later(lines);
+                self.drafts.push(Draft { stmt: Stmt::Call(test), row, span: lines, size: 1, leaves: false });
             }
             // `a and f()` calls it `if a`.
             Expr::And(list) | Expr::Or(list) if deep != 0 => {
@@ -454,7 +457,8 @@ impl Shaper<'_> {
         self.drafts.truncate(start);
         let mut span = header;
         span.include(if around == Around::Loop { self.with_end(header, body) } else { body.span });
-        self.drafts.push(Draft { stmt: stmt(body.list), lines: Lines::default(), span, size: body.size + 1, leaves: false });
+        let row = Row::later(Lines::default());
+        self.drafts.push(Draft { stmt: stmt(body.list), row, span, size: body.size + 1, leaves: false });
     }
 
     /// `while true do drafts[start..] end`, or the loop it is with a test at
@@ -582,13 +586,13 @@ impl Shaper<'_> {
     fn write(&mut self, range: std::ops::Range<usize>, done: bool) -> Body {
         let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
         let mut again = false;
-        for &Draft { stmt, lines, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
+        for &Draft { stmt, row, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
             again |= span.known() && span.first <= body.span.last;
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
-            self.tree.say(stmt, lines);
+            self.tree.say_with(stmt, row);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
@@ -714,7 +718,7 @@ impl Shaper<'_> {
                 self.arms.extend(self.tree.arms[arms.range()].iter().rev());
                 arms.start = start;
             }
-            self.todo.push(Draft { stmt, lines: self.tree.lines_at(at), span, size, leaves });
+            self.todo.push(Draft { stmt, row: self.tree.stmt_lines[at], span, size, leaves });
         }
     }
 
@@ -745,14 +749,15 @@ impl Shaper<'_> {
         let value = if holds { test } else { negate(self.tree, test, Use::Value, self.no_nan) };
         let values = List { start: self.tree.args.len() as u32, len: 1 };
         self.tree.args.push(value);
-        if let Some(Draft { stmt: Stmt::Declare { names, values: none @ List::EMPTY }, span, .. }) = self.done.last_mut()
+        if let Some(Draft { stmt: Stmt::Declare { names, values: none @ List::EMPTY }, row, span, .. }) = self.done.last_mut()
             && self.tree.bindings[names.range()] == [local]
             && !may_read(self.tree, value, local)
         {
             *none = values;
+            *row = Row::later(row.own);
             span.include(draft.span);
         } else {
-            self.todo.push(Draft { stmt: Stmt::Assign { targets, values }, size: 1, ..draft });
+            self.todo.push(Draft { stmt: Stmt::Assign { targets, values }, row: Row::later(draft.row.own), size: 1, ..draft });
         }
         true
     }
@@ -786,7 +791,8 @@ impl Shaper<'_> {
         let values = List { start: self.tree.args.len() as u32, len: 1 };
         self.tree.args.push(value);
         let both = self.done.last_mut().expect("the `if` above");
-        *both = Draft { stmt: Stmt::Return(values), lines: lines_in(self.tree, value), span, size: size - 1, leaves: true };
+        let row = Row::later(lines_in(self.tree, value));
+        *both = Draft { stmt: Stmt::Return(values), row, span, size: size - 1, leaves: true };
         true
     }
 
@@ -953,6 +959,7 @@ impl Shaper<'_> {
             Stmt::Declare { values: own, .. } | Stmt::Assign { values: own, .. } => *own = values,
             _ => unreachable!("one of the two stores"),
         }
+        above.row = Row::later(above.row.own);
         true
     }
 
@@ -974,7 +981,7 @@ impl Shaper<'_> {
         let values = List { start: self.tree.args.len() as u32, len: 1 };
         self.tree.args.push(value);
         let lines = self.tree.lines_at(body.start as usize);
-        self.done.push(Draft { stmt: Stmt::Assign { targets, values }, lines, size: 1, ..draft });
+        self.done.push(Draft { stmt: Stmt::Assign { targets, values }, row: Row::later(lines), size: 1, ..draft });
         true
     }
 

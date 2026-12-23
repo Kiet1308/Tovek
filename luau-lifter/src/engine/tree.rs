@@ -298,6 +298,13 @@ pub(in crate::engine) struct Row {
     pub asks: bool,
 }
 
+impl Row {
+    /// That of a statement which may still change, or whose body does.
+    pub fn later(own: Lines) -> Self {
+        Self { sort: Sort::Block, own, ..Self::default() }
+    }
+}
+
 /// What the plan knows about a variable that its name or its declaration
 /// depend on.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -498,7 +505,14 @@ impl Tree {
 
     /// Adds a statement, behind those in it. `own`: the lines of its store.
     pub fn say(&mut self, stmt: Stmt, own: Lines) {
-        self.stmt_lines.push(self.row(stmt, own));
+        self.say_with(stmt, Row::later(own));
+    }
+
+    /// The same if its row may be known.
+    #[inline]
+    pub fn say_with(&mut self, stmt: Stmt, row: Row) {
+        let row = if row.sort == Sort::Block { self.row(stmt, row.own) } else { row };
+        self.stmt_lines.push(row);
         self.stmts.push(stmt);
     }
 
@@ -508,7 +522,9 @@ impl Tree {
         self.stmts[at] = stmt;
     }
 
-    fn row(&self, stmt: Stmt, own: Lines) -> Row {
+    /// What there is to know of a statement.
+    #[inline(always)]
+    pub fn row(&self, stmt: Stmt, own: Lines) -> Row {
         let sort = self.sort(stmt);
         if self.expr_lines.is_empty() {
             return Row { sort, own, ..Row::default() };
@@ -529,6 +545,7 @@ impl Tree {
         Row { sort, own, first, last: held.last, asks: held.asks }
     }
 
+    #[inline(always)]
     fn sort(&self, stmt: Stmt) -> Sort {
         let one = |list: List| if let &[id] = self.list(list) { Some(self.expr(id)) } else { None };
         match stmt {
