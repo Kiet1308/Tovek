@@ -662,21 +662,29 @@ pub(crate) fn is_name(name: &[u8]) -> bool {
 pub(in crate::engine) const EACH: u64 = u64::from_le_bytes([1; 8]);
 const HIGH: u64 = EACH << 7;
 
-/// Whether all bytes of a text are of one kind. Looks at eight at a time: no
-/// two texts in a row have the same length, and nobody guesses where a loop
-/// over the bytes ends. `odd`: high in some byte iff one of the eight is of
-/// another kind.
+/// Whether all bytes of a text are of one kind. Looks at eight at a time, and
+/// at the first and the last ones always: no two texts in a row have the same
+/// length, and nobody guesses where a loop over the bytes ends. `odd`: high in
+/// some byte iff one of the eight is of another kind.
 pub(in crate::engine) fn all_bytes(text: &[u8], odd: impl Fn(u64) -> u64) -> bool {
-    let last = match (text.last_chunk(), text.first_chunk(), text.last_chunk()) {
-        (Some(&eight), ..) => u64::from_le_bytes(eight),
-        // The bytes of a shorter one, some of them more than once.
-        (_, Some(&first), Some(&last)) => u64::from(u32::from_le_bytes(first)) << 32 | u64::from(u32::from_le_bytes(last)),
-        _ => match text.first() {
-            Some(&first) => text.iter().fold(EACH * u64::from(first), |all, &byte| all << 8 | u64::from(byte)),
-            None => return true,
-        },
+    let (first, last) = if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        (u64::from_le_bytes(*first), u64::from_le_bytes(*last))
+    } else if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        let all = u64::from(u32::from_le_bytes(*first)) << 32 | u64::from(u32::from_le_bytes(*last));
+        (all, all)
+    } else if let Some(&first) = text.first() {
+        let all = text.iter().fold(EACH * u64::from(first), |all, &byte| all << 8 | u64::from(byte));
+        (all, all)
+    } else {
+        return true;
     };
-    text.as_chunks().0.iter().fold(odd(last), |all, &eight| all | odd(u64::from_le_bytes(eight))) & HIGH == 0
+    let mut all = odd(first) | odd(last);
+    if text.len() > 16 {
+        for &eight in text[8..].as_chunks().0 {
+            all |= odd(u64::from_le_bytes(eight));
+        }
+    }
+    all & HIGH == 0
 }
 
 fn is_keyword(name: &[u8]) -> bool {
