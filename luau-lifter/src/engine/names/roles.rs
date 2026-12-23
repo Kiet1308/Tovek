@@ -779,7 +779,12 @@ impl Namer<'_> {
             best.offer(w::instance, 34);
         }
         if shape.scalar() {
-            return best.offer(w::value, 32);
+            // Nothing but a text is split.
+            let text = shape.string
+                && (shape.types | shape.defaults) & !STRING == 0
+                && shape.different.count() == 0
+                && !(shape.iterated || shape.indexed || shape.called);
+            return best.offer(if text { w::text } else { w::value }, 32);
         }
         let fields = shape.different.count();
         if fields == 0 && (sequence || shape.iterated) {
