@@ -92,7 +92,11 @@ pub(in crate::engine) fn recover<'a>(
     if !lines {
         let mut copies = vec![0; count];
         found.calls.iter().flatten().for_each(|call| copies[call.helper.index()] += 1);
-        let banned: Vec<bool> = copies.iter().zip(&found.survivors).map(|(&found, &left)| 0 < found && found <= left).collect();
+        // So it is if the calls left are the most by far.
+        let none = copies.iter().sum::<u32>() * 2 <= found.survivors.iter().sum();
+        let banned: Vec<bool> = (copies.iter().zip(&found.survivors))
+            .map(|(&found, &left)| 0 < found && (none || found <= left))
+            .collect();
         if banned.contains(&true) {
             found = find(program, (frames, lines), work, &raw, &banned);
         }
@@ -511,6 +515,15 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// Whether the compiler copies a function wherever it is called.
     fn small(&self, id: ProtoId) -> bool {
         let Some(side) = self.raw(id) else { return false };
+        // One that calls itself is worth less than it costs.
+        let itself = self.site(id).and_then(|made| {
+            let home = self.raw(made.home)?;
+            let op = home.ir.by_pc[made.pc.index()];
+            Some(home.captures(op).contains(&Capture::Value(ValueId(home.ir.op(op).writes.start))))
+        });
+        if itself != Some(false) {
+            return false;
+        }
         let mut size = 0;
         for op in (0..side.ir.ops.len() as u32).map(OpId) {
             size += match plain(side.ir.op(op).code) {
