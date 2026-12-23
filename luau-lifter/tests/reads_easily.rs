@@ -82,3 +82,23 @@ fn a_stripped_script_is_told_by_its_code() {
         assert!(source.contains(part), "no\n{part}\nin\n{source}");
     }
 }
+
+/// Luau writes short loops out: the calls in them count as one again, and the
+/// numbers are made of the one that counts.
+#[test]
+fn a_loop_written_out_is_a_loop_without_lines() {
+    let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily_stripped.luaubc"), 1);
+    for part in [
+        "\nlocal function fn2(buf, offset, item) -- 1 equivalent call inferred from this helper\n",
+        "\n\tfor i = 0, 7 do\n\t\tfn2(buf, i * 4, list[i + 1]) -- inferred equivalent call\n\tend\n",
+        "\n\tfor i = 0, 3 do\n\t\tp[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
+    ] {
+        assert!(source.contains(part), "no\n{part}\nin\n{source}");
+    }
+}
+
+/// Five lines say no more than the one the source has.
+#[test]
+fn a_choice_on_one_line_of_the_source_stays_there() {
+    has(".BackgroundTransparency = if instance:GetAttribute(\"Highlight\") then instance:GetAttribute(\"Shade\") else 1\n");
+}

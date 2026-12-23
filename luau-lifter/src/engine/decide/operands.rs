@@ -232,6 +232,8 @@ impl Operands {
         // `in f()`: the last operands of the header; `helper(a, f())`.
         let listed = given.known()
             && ir.takes_rest(given)
+            // Not where a loop may have come in between.
+            && (is_header(ir.op(given)) || ir.op(given).block == op.block)
             && writes.clone().all(|value| {
                 let named = ir.values[value].range.known() && !is_header(ir.op(given));
                 self.of[value].uses == 1 && self.of[value].reader == given && ir.values[value].joined == 0 && !named
@@ -309,7 +311,7 @@ impl Operands {
         if named && plan.acts[maker.expect("it was looked at").index()] == Act::Place {
             return;
         }
-        self.of[value.index()].forced = true;
+        (self.of[value.index()].forced, self.of[value.index()].told) = (true, 0);
         if let Some(maker) = maker {
             plan.acts[maker.index()] = Act::Store;
         }

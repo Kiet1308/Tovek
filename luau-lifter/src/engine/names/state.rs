@@ -990,7 +990,7 @@ impl Namer<'_> {
         let binding = self.binding(local);
         let uses = self.census.uses(local);
         let (mut values, mut keys) = (Agreed::Unseen, Agreed::Unseen);
-        let (mut fills, mut truths, mut elements, mut looped) = (0, 0, 0, false);
+        let (mut fills, mut truths, mut tallies, mut elements, mut looped) = (0, 0, 0, 0, false);
         for used in if binding.has(FILLING) { uses } else { &[] } {
             let (value, key) = match (used.kind, used.slot) {
                 (Kind::IndexSet, _) if used.other != NONE => {
@@ -1010,6 +1010,11 @@ impl Namer<'_> {
             }
             fills += 1;
             truths += u32::from(self.bare(value) == Expr::True);
+            // `seen[name] = (seen[name] or 0) + 1`
+            tallies += u32::from(matches!(self.bare(value), Expr::Binary { op: Binary::Add, left, right }
+                if self.bare(right) == Expr::Number(1.0)
+                    && matches!(self.bare(left), Expr::Or(list)
+                        if matches!(self.bare(self.tree.list(list)[0]), Expr::Index { base, .. } if self.local(base) == Some(local)))));
             let made = matches!(self.bare(value), Expr::Call { .. })
                 && matches!(self.callee(value), Some((_, w::createElement)));
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
@@ -1049,6 +1054,9 @@ impl Namer<'_> {
         }
         if elements >= 2 {
             best.offer(w::children, 48);
+        }
+        if tallies != 0 {
+            best.offer(w::counts, 45);
         }
         if values == Agreed::On(Fill::Connection) {
             best.offer(w::connections, 47);

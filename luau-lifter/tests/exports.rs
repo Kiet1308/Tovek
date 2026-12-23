@@ -51,3 +51,20 @@ fn a_module_of_types_returns_its_table() {
     let source = text(include_bytes!("fixtures/exports_types.luaubc"));
     assert_eq!(source, "print(\"types\")\nreturn table.freeze({})");
 }
+
+/// `-O1 -g0`. `extends` takes a name and one field of it, and what is exported
+/// is a field already: it gets a variable, whatever else is easy about it.
+#[test]
+fn a_class_extends_a_field_of_what_is_exported() {
+    let source = text(include_bytes!("fixtures/exports_base.luaubc"));
+    has(&source, "\nlocal lib2 = lib\nexport class Derived extends lib2.Base\nend\n");
+}
+
+/// `-O0 -g1`. Luau stores the class first, and the template of the table has
+/// only the function.
+#[test]
+fn a_class_is_stored_between_the_entries_of_the_template() {
+    let source = text(include_bytes!("fixtures/exports_between.luaubc"));
+    has(&source, "export function clamp(");
+    has(&source, "\nexport class Slider\n\tpublic value\n");
+}

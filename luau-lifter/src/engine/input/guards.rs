@@ -85,8 +85,9 @@ pub(super) fn fold(chunk: &mut Chunk<'_>) -> Result<Vec<Guarded>, String> {
         let number = copy.guard.number;
         let own = start.and_then(|start| function(number, start, count));
         // Scripts have the same function where one was copied out of the other.
-        let mut find = || own.into_iter().chain(0..count).find(|&callee| proof.holds(copy, callee));
-        let callee = *known.entry(number).or_insert_with(&mut find);
+        let callee = *known
+            .entry(number)
+            .or_insert_with(|| own.into_iter().chain(0..count).find(|&callee| proof.holds(copy, callee)));
         found.push(Guarded { caller: copy.caller.id, pc: copy.guard.slow, callee });
         callee.or(own).is_none_or(|callee| proof.holds(copy, callee))
     });

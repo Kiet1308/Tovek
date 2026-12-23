@@ -16,7 +16,7 @@ mod alike;
 pub(super) mod tests;
 
 use super::{select::*, *};
-use alike::{Alike, find_repeats};
+use alike::{Alike, LONE, find_repeats};
 
 #[derive(Default)]
 pub(in crate::engine) struct Scratch {
@@ -587,7 +587,8 @@ impl Shaper<'_> {
     /// Writes down statements that are done, or drafts nothing had to be done to.
     fn write(&mut self, range: std::ops::Range<usize>, done: bool) -> Body {
         let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
-        let mut again = false;
+        // Without lines only a look at them tells.
+        let mut again = self.tree.expr_lines.is_empty() && range.len() >= LONE;
         for &Draft { stmt, row, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
             again |= span.known() && span.first <= body.span.last;

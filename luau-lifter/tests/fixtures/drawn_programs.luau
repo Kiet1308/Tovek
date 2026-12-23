@@ -104,4 +104,9 @@ function drawn.gone_behind_its_arm(ask)
 	if ask then local function twice() return Item, Item end else return nil end local again = ask(function() ask((Item)) end)
 end
 
+-- The function ends on two ways, with what the call gave or with `other`.
+function drawn.returned_on_two_ways(ask, other)
+	return other and ((ask and false or true) and ask() or other) or nil
+end
+
 print(drawn)
