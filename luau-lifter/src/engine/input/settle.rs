@@ -346,6 +346,9 @@ impl<'a> Body<'_, 'a> {
         let mut nodes = vec![None; blocks.all.len()];
         flow.live().for_each(|node| nodes[node.block as usize] = Some(node));
         let asks = marked(blocks, tests);
+        // Tests tell the states apart, so there are hardly more of them: other
+        // numbers are counted.
+        let mut left = vec![tests.len() + 8; blocks.all.len()];
         // What is in it at a block; none if nobody knows, and nothing else then.
         let mut held: FxHashSet<(u32, Option<Value<'a>>)> = FxHashSet::default();
         let mut waiting = vec![(0, None)];
@@ -353,7 +356,8 @@ impl<'a> Body<'_, 'a> {
             if held.contains(&(at, None)) || !held.insert((at, value)) {
                 continue;
             }
-            if value.is_none() && asks[at as usize] || held.len() > self.most(blocks) {
+            left[at as usize] -= 1;
+            if value.is_none() && asks[at as usize] || left[at as usize] == 0 || held.len() > self.most(blocks) {
                 return false;
             }
             waiting.extend(nodes[at as usize].into_iter().flat_map(|node| node.follow(self, blocks, reg, value)));
