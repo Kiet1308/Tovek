@@ -1,6 +1,7 @@
 //! Each test is a small program and the names its variables get, in the order
 //! they are declared in it.
 
+mod methods;
 mod parse;
 
 use std::time::{Duration, Instant};
@@ -917,12 +918,12 @@ fn check_methods(source: &'static str, expected: &str) {
 
 #[test]
 fn methods_are_known_by_their_calls() {
-    check_methods("local T = {} function T.m(a) print(a) end x:m()", "m");
-    check_methods("local T = {} function T.m(a) print(a) end x:m() y.m(1)", "");
+    check_methods("local T = {} function T.m(a) print(a) end T:m()", "m");
+    check_methods("local T = {} function T.m(a) print(a) end T:m() T.m(1)", "");
     check_methods("local T = {} function T.a(p) p:b() end function T.b(p) print(p) end", "a b");
-    check_methods("local T, U = {}, {} function T.a(p) p:b() end function U.b(p) print(p) end", "b");
-    check_methods("local T = {} function T.m(a) a.x = 1 end", "m");
-    check_methods("local T = {} function T.m(a) print(a._x) end", "m");
+    check_methods("local T, U = {}, {} function T.a(p) p:b() end function U.b(p) print(p) end", "");
+    check_methods("local T = { x = 0 } function T.m(a) a.x = 1 end", "m");
+    check_methods("local T = { _x = 0 } function T.m(a) print(a._x) end", "m");
     // A utility of the table, whatever it does to what it is given.
     check_methods("local T = {} function T.m(a) a.Health = 1 end T.m(x.Humanoid)", "");
     check_methods("local T = {} function T.m(a) a:Destroy() end", "");
@@ -943,14 +944,14 @@ fn a_class_tells_its_methods() {
 #[test]
 fn what_cannot_be_self() {
     // Stored into.
-    check_methods("local T = {} function T.m(a) a.x = 1 a = 2 end", "");
+    check_methods("local T = { x = 0 } function T.m(a) a.x = 1 a = 2 end", "");
     // Recorded with another name.
-    check_methods("local T = {} function T.m(a!) a.x = 1 end", "");
+    check_methods("local T = { x = 0 } function T.m(a!) a.x = 1 end", "");
     // The script has a global of that name.
-    check_methods("local T = {} function T.m(a) a.x = 1 print(self) end", "");
+    check_methods("local T = { x = 0 } function T.m(a) a.x = 1 print(self) end", "");
     // A method inside that uses the outer object.
-    check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
-    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "functions self p");
+    check_methods("local T = { x = 0 } function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
+    check("local T = { x = 0 } function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "v self p");
     // No colon can stand before a computed place, nor in a table.
     check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
     check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
@@ -967,7 +968,7 @@ fn objects_of_constructors() {
 /// was written without a type.
 #[test]
 fn a_written_self_gets_a_colon_too() {
-    let source = "local T = {} function T.m(a, b) a.x = b end";
+    let source = "local T = { x = 0 } function T.m(a, b) a.x = b end";
     for first in [LBC_TYPE_TABLE, LBC_TYPE_ANY] {
         assert_eq!(run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods(), "m");
     }
