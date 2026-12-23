@@ -867,7 +867,40 @@ impl<'x, 'a> Walk<'x, 'a> {
                 return Err(Again::From(again));
             }
         }
+        if let Act::Literal(literal) = self.plan.acts[maker.index()]
+            && self.plan.var(value).is_some_and(|var| var.shared)
+            && let Some(entry) = self.noticed_entry(literal)
+            && self.is_taken(self.plan.variable[value.index()], maker)
+        {
+            self.order.closes.push(entry);
+        }
         self.statement(end, From::Op(end), Span { start: value.0, end: value.0 + 1 })
+    }
+
+    /// Whether a closure made above has a variable.
+    fn is_taken(&self, var: VarId, at: OpId) -> bool {
+        let ir = self.ir;
+        let above = &ir.closures[..ir.closures.partition_point(|site| site.op < at)];
+        above.iter().flat_map(|site| &ir.captures[site.captures.range()]).any(|capture| {
+            matches!(*capture, Capture::Shared(value) if self.plan.variable[value.index()] == var)
+        })
+    }
+
+    /// Of a table that goes right into a variable closures share, where a copied
+    /// function made it: the first entry behind something that can be noticed.
+    /// The closures have the table by then, without it.
+    fn noticed_entry(&self, literal: LiteralId) -> Option<OpId> {
+        let ir = self.ir;
+        let mut from = self.plan.literals[literal.index()].table.0 + 1;
+        self.plan.literal(literal).iter().copied().find(|&entry| {
+            let above = std::mem::replace(&mut from, entry.0 + 1)..entry.0;
+            let shared = |&read: &ValueId| self.plan.var(self.operand(read).0).is_some_and(|var| var.shared);
+            above.map(OpId).any(|op| {
+                !matches!(ir.op(op).effect, Effect::Pure | Effect::Allocate) || ir.operands(op).iter().any(shared)
+            })
+                || ir.operands(entry)[1..].iter().any(shared)
+                || self.raises(entry)
+        })
     }
 
     /// `t[k] += v` is `t[k] = old + v` once the old value or the new one has a

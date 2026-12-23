@@ -57,3 +57,15 @@ fn a_choice_between_a_variable_and_itself_reads_it_where_it_stands() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
     assert!(source.contains("print((if true then count else count) + fn(), count)"), "{source}");
 }
+
+/// Copied into place, a table is in a variable that a closure has before its
+/// entries are looked up, and the code of a function whose variable is another
+/// one by then is no call of it.
+#[test]
+fn copied_functions_and_the_variables_closures_have() {
+    let bytecode = include_bytes!("fixtures/drawn_at_o2.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\tstate = {}\n\tstate[1] = Beta.Item\n"), "{source}");
+    assert!(source.contains("\t\tc = game:Get(Beta.find(\"1\"))\n"), "{source}");
+    assert_eq!(source.matches("inferred").count(), 2, "{source}");
+}
