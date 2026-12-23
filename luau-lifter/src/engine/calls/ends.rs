@@ -630,6 +630,11 @@ impl<'a> Compare<'_, 'a, '_> {
             return None;
         }
         self.solve()?;
+        // What the caller has no code for the compiler worked out, also where
+        // nothing takes the result.
+        if !(0..self.now.folds.len() as u32).all(|fold| self.evaluate(Entry::Folded(fold), None).is_some()) {
+            return None;
+        }
         let mut handed: Vec<Handed> = (0..self.now.arguments.len()).map(|at| {
             let argument = self.now.arguments[at];
             match self.resolve(argument.entry) {
