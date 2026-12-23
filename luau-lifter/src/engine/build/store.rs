@@ -433,6 +433,8 @@ impl Builder<'_, '_> {
             }
         };
         let base = self.work.list.len();
+        // The test may have stored what it chose.
+        let stored = if test.known() { self.kept(test).map(|kept| kept.0) } else { None };
         for &read in self.plan.operands(ir.op(id)) {
             let mut brought = ways().map(|(way, steps)| {
                 way[..steps].iter().rev().fold(read, |value, &edge| match ir.value(value).definition {
