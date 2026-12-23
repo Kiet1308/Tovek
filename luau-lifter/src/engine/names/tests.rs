@@ -990,6 +990,8 @@ fn a_table_nothing_names_is_called_by_its_kind() {
         ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
         ("local a = { Head = true } print(a[f()])", "set"),
         ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        // Cleared by a new one.
+        ("local a = {} a[x.Name] = g() local function f() a = {} end f()", "byName f"),
         // A record, not a list.
         ("local a = {} a[1] = f() a.kind = g() x(a)", "v"),
     ]);
@@ -1004,6 +1006,7 @@ fn what_a_function_of_the_script_gives() {
         ("local function localRoot() end local a = localRoot() print(a.z)", "localRoot localRoot2"),
         ("local function attr(a, b) end local c = attr(\"FADE_TIME\", 1) print(c)", "attr _ _ fadeTime"),
         ("local function deepCopy(a) end local b = deepCopy(\"hello\") print(b)", "deepCopy _ copy"),
+        ("local function hivePhase(a) end local b = hivePhase(x) if b == \"Idle\" then f() elseif b == \"Busy\" then g() end", "hivePhase _ hivePhase2"),
         ("local function rgbToLuv(a) end local b = rgbToLuv(x) print(b)", "rgbToLuv _ v"),
         ("local function vec(a) end local b = vec(x) print(b)", "vec _ v"),
     ]);

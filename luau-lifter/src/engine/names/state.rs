@@ -1068,7 +1068,8 @@ impl Namer<'_> {
                     let name = format!("{}By{}", self.pool.str(many), words::capitalized(self.pool.str(key)));
                     best.offer(self.pool.word(&name), 47)
                 }
-                None => best.offer(many, 47),
+                // Of what, something else may say.
+                None => best.offer(many, if value == w::key { 33 } else { 47 }),
             }
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer(w::values, 30);
