@@ -752,7 +752,9 @@ fn spellings() {
         ("pointList", Some("point")),
         ("zoneIdToZoneObj", Some("zoneObj")),
     ] {
-        assert_eq!(words::element(many).as_deref(), one, "{many}");
+        let mut name = String::new();
+        let found = words::write_element(many, &mut name).then_some(name.as_str());
+        assert_eq!(found, one, "{many}");
     }
     assert!(words::builtin(w::math) && !words::builtin(w::task));
     // Longer than any name.

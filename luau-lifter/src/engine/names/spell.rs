@@ -136,11 +136,8 @@ impl Speller<'_, '_> {
         }
         self.by_name(|name| &mut name.globals, |on| &mut on.globals);
         self.on.events.clear();
-        for &local in &census.order {
-            let named = self.namer.on.named[local.index()];
-            if named.rank >= FUNCTION {
-                self.on.events.push((named.name, self.namer.binding(local).visible));
-            }
+        for &local in &self.namer.on.recorded {
+            self.on.events.push((self.namer.on.named[local.index()].name, self.namer.binding(local).visible));
         }
         self.by_name(|name| &mut name.recorded, |on| &mut on.recorded);
     }

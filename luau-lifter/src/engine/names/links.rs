@@ -169,13 +169,14 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             }
         }
     }
-    for &local in &namer.census.order {
-        if let Some((collection, named)) = namer.taken_out_of(local) {
+    for at in 0..namer.on.elements.len() {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at]) {
             links.of(collection)[3].hear(WRITTEN, Some(named), namer.pool);
         }
     }
     let mut changed = false;
-    for &local in &namer.census.order {
+    for at in 0..namer.on.open.len() {
+        let local = namer.on.open[at];
         let known = namer.on.named[local.index()];
         if known.rank >= SETTLED {
             continue;
@@ -198,7 +199,8 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 }
             }
         }
-        if let Some(own) = namer.returned(local)
+        if namer.binding(local).has(any(&[Kind::Returned]) | CALLED)
+            && let Some(own) = namer.returned(local)
             && own.rank > best.rank
         {
             best = Named { name: own.name, rank: own.rank, noun: own.noun, why: Reason::Call };

@@ -3,17 +3,16 @@
 //! and recorded hints prove nothing, and an unknown value leaves the function
 //! without a type: a wrong one misleads and fails strict checks.
 
-use std::borrow::Cow;
+use std::{borrow::Cow, cell::OnceCell};
 
 use super::{
     Namer,
-    pool::Word,
-    uses::{Home, Place},
-    vocabulary as w,
+    pool::{Source, Word},
+    uses::{Census, Home, Place},
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
-    engine::tree::{self, Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
+    engine::tree::{self, Binary, Expr, FnId, Id, List, Local, Text, Tree, Unary},
 };
 
 const NIL: u32 = 1;
@@ -52,7 +51,9 @@ pub(super) struct Annotations {
 
 pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
     let mut annotations = Annotations::default();
-    let mut globals = None;
+    let (census, source) = (namer.census, namer.source);
+    let globals = OnceCell::new();
+    let trusted = |name| globals.get_or_init(|| Globals::of(census, source)).trusted(name);
     for (index, function) in namer.tree.functions.iter().enumerate() {
         if namer.types(function).is_some() {
             for &local in &namer.tree.bindings[function.parameters.range()] {
@@ -65,10 +66,9 @@ pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
         // The script itself has no place for a type.
         let id = FnId(index as u32);
         if index != 0 && returns_evenly(namer, id) {
-            let globals = globals.get_or_insert_with(|| Globals::of(namer));
-            if let Some(name) = result(namer, id, globals) {
-                annotations.results.push((id, namer.pool.word(&name)));
-            }
+            let returns = census.returns(id);
+            let name = namer.pool.draft(|_, name| result(source, returns, &trusted, name).is_some());
+            annotations.results.extend(name.map(|name| (id, name)));
         }
     }
     annotations
@@ -82,9 +82,9 @@ struct Globals {
 }
 
 impl Globals {
-    fn of(namer: &Namer<'_>) -> Self {
-        let mut read = namer.census.globals.iter().map(|&(name, _)| namer.source.bytes(name));
-        let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
+    fn of(census: &Census, source: Source<'_>) -> Self {
+        let mut read = census.globals.iter().map(|&(name, _)| source.bytes(name));
+        let mut defined: Vec<_> = census.defined.iter().map(|&(name, _)| name).collect();
         defined.sort_unstable();
         Self { environment: read.any(|name| matches!(name, b"getfenv" | b"setfenv")), defined }
     }
@@ -133,29 +133,44 @@ fn returns_evenly(namer: &Namer<'_>, id: FnId) -> bool {
     }
 }
 
-fn result(namer: &Namer<'_>, id: FnId, globals: &Globals) -> Option<String> {
-    let returns = namer.census.returns(id);
+/// Writes the types of all a function gives, if they are proven.
+fn result(source: Source<'_>, returns: &[(u32, List)], trusted: &dyn Fn(Text) -> bool, text: &mut String) -> Option<()> {
     let count = returns[0].1.len as usize;
-    let mut types = vec![0; count];
-    for (_, values) in returns {
-        for (known, &value) in types.iter_mut().zip(namer.tree.list(*values)) {
-            *known |= proven(namer.tree, namer.source.strings, value, &|name| globals.trusted(name), 0)?;
-        }
+    if count > 1 {
+        text.push('(');
     }
-    let written: Vec<String> = types
-        .into_iter()
-        .map(|bits| {
-            let some = TYPES.iter().enumerate().skip(1).filter(|(bit, _)| bits >> bit & 1 != 0).map(|(_, name)| *name);
-            let names: Vec<_> = some.collect();
-            match (bits & NIL != 0, &names[..]) {
-                (true, []) => "nil".to_owned(),
-                (true, [name]) => format!("{name}?"),
-                (true, _) => names.join(" | ") + " | nil",
-                _ => names.join(" | "),
-            }
-        })
-        .collect();
-    Some(if count == 1 { written[0].clone() } else { format!("({})", written.join(", ")) })
+    for slot in 0..count {
+        let mut kinds = 0;
+        for &(_, values) in returns {
+            kinds |= proven(source.tree, source.strings, source.tree.list(values)[slot], trusted, 0)?;
+        }
+        if slot != 0 {
+            text.push_str(", ");
+        }
+        write(kinds, text);
+    }
+    if count > 1 {
+        text.push(')');
+    }
+    Some(())
+}
+
+/// `number`, `number | string`, `number?`, `number | string | nil`.
+fn write(kinds: u32, text: &mut String) {
+    let start = text.len();
+    let named = |bit: &usize| kinds >> bit & 1 != 0;
+    for bit in (1..TYPES.len()).filter(named) {
+        if text.len() != start {
+            text.push_str(" | ");
+        }
+        text.push_str(TYPES[bit]);
+    }
+    match (kinds & !NIL).count_ones() {
+        _ if kinds & NIL == 0 => {}
+        0 => text.push_str("nil"),
+        1 => text.push('?'),
+        _ => text.push_str(" | nil"),
+    }
 }
 
 /// The types a value can have, as bits, if all of them are known. `trusted`

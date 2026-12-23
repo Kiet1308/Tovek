@@ -123,10 +123,39 @@ struct Key {
 }
 
 const fn head(text: &[u8]) -> [u64; 3] {
-    let mut head = [[0; 8]; 3];
-    let length = if text.len() < HEAD { text.len() } else { HEAD };
-    head.as_flattened_mut().split_at_mut(length).0.copy_from_slice(text.split_at(length).0);
-    [u64::from_le_bytes(head[0]), u64::from_le_bytes(head[1]), u64::from_le_bytes(head[2])]
+    let length = text.len();
+    if let Some(last) = text.last_chunk() {
+        let first = eight(text, 0);
+        // The last eight bytes without those that stand before them already.
+        let last = u64::from_le_bytes(*last);
+        match length {
+            0..=15 => [first, last >> 8 >> (120 - length * 8), 0],
+            16 => [first, last, 0],
+            17..=24 => [first, eight(text, 8), last >> (192 - length * 8)],
+            _ => [first, eight(text, 8), eight(text, 16)],
+        }
+    } else if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        let last = (u32::from_le_bytes(*last) as u64) << (length * 8 - 32);
+        [u32::from_le_bytes(*first) as u64 | last, 0, 0]
+    } else {
+        let (mut first, mut at) = (0, 0);
+        while at < length {
+            first |= (text[at] as u64) << (at * 8);
+            at += 1;
+        }
+        [first, 0, 0]
+    }
+}
+
+const fn eight(text: &[u8], from: usize) -> u64 {
+    match text.split_at(from).1.first_chunk() {
+        Some(eight) => u64::from_le_bytes(*eight),
+        None => 0,
+    }
+}
+
+const fn same([a, b, c]: [u64; 3], [x, y, z]: [u64; 3]) -> bool {
+    (a ^ x) | (b ^ y) | (c ^ z) == 0
 }
 
 impl Key {
@@ -166,6 +195,20 @@ pub(super) const fn hash(text: &[u8]) -> u64 {
 
 pub(super) const fn mixed(hash: u64, more: u64) -> u64 {
     folded(hash ^ more ^ 0x9e37_79b9_7f4a_7c15, 0x517c_c1b7_2722_0a95)
+}
+
+/// What some words start with, ready to be compared.
+#[derive(Clone, Copy)]
+pub(super) struct Start {
+    head: [u64; 3],
+    mask: [u64; 3],
+}
+
+impl Start {
+    pub const fn of(text: &str) -> Self {
+        assert!(text.len() <= HEAD);
+        Self { head: head(text.as_bytes()), mask: head([0xff; HEAD].split_at(text.len()).0) }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -212,7 +255,7 @@ fn known(text: &str, key: Key) -> Option<Word> {
     let mut slot = key.hash as usize % PLACES;
     while let Some(at) = PLACED[slot].checked_sub(1) {
         let entry = &WORDS[usize::from(at)];
-        let same = entry.head == key.head && entry.length as usize == text.len();
+        let same = same(entry.head, key.head) && entry.length as usize == text.len();
         if same && (text.len() <= HEAD || KNOWN[usize::from(at)] == text) {
             return Some(Word(at.into()));
         }
@@ -393,6 +436,11 @@ impl Pool {
         self.entry(word).shape & shape == shape
     }
 
+    pub fn starts(&self, word: Word, Start { head, mask }: Start) -> bool {
+        let word = self.entry(word).head;
+        ((word[0] ^ head[0]) & mask[0]) | ((word[1] ^ head[1]) & mask[1]) | ((word[2] ^ head[2]) & mask[2]) == 0
+    }
+
     pub fn hash_of(&self, word: Word) -> u64 {
         self.entry(word).hash
     }
@@ -409,7 +457,7 @@ impl Pool {
         while let Some(at) = self.slots[slot].checked_sub(1) {
             let entry = &self.words[at as usize];
             let word = Word(at + KNOWN.len() as u32);
-            if entry.head == key.head
+            if same(entry.head, key.head)
                 && entry.length as usize == text.len()
                 && (text.len() <= HEAD || self.str(word) == text)
             {
@@ -540,5 +588,50 @@ impl Pool {
         let own = work(self, word);
         self.memos[at] = Memo { word, by, own };
         own
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Texts of every length that differ in one byte are different words, and
+    /// each is found again; a small first letter makes the word it spells.
+    #[test]
+    fn a_word_is_all_of_its_text() {
+        let mut pool = Pool::default();
+        let mut words = Vec::new();
+        for length in 1..=60 {
+            for changed in 0..length {
+                let mut text = "Z".repeat(length);
+                text.replace_range(changed..=changed, "Q");
+                words.push((pool.word(&text), text));
+            }
+        }
+        for (at, (word, text)) in words.iter().enumerate() {
+            assert_eq!((pool.word(text), pool.str(*word)), (*word, text.as_str()));
+            assert_eq!(word.0 as usize, KNOWN.len() + at);
+            let small = pool.small(*word);
+            assert_eq!(pool.str(small), super::super::words::uncapitalized(text));
+        }
+        for (at, text) in KNOWN.iter().enumerate() {
+            assert_eq!(pool.word(text), Word(at as u32), "{text} is there twice");
+            assert_eq!(pool.is(Word(at as u32), LEGAL), super::super::words::legal(text.as_bytes()), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_word_starts_as_it_is_spelled() {
+        let mut pool = Pool::default();
+        for (text, start, does) in [
+            ("GetPlayers", "Get", true),
+            ("Get", "Get", true),
+            ("Ge", "Get", false),
+            ("FindFirstChild", "FindFirst", true),
+            ("FindFirChild", "FindFirst", false),
+        ] {
+            let word = pool.word(text);
+            assert_eq!(pool.starts(word, Start::of(start)), does, "{text}");
+        }
     }
 }
