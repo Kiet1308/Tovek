@@ -327,7 +327,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             if op.writes.len() != 1 || self.shares && op.reads.len() > 1 {
                 break;
             }
-            let told = self.operands.told[value];
+            let told = self.operands.of[value].told;
             if told & (CLOSE | EASY) != CLOSE | EASY || told & FRAMED == 0 && self.certain <= id {
                 break;
             }
@@ -338,7 +338,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let Taken { first, depth } = taken;
             self.order.whole[value] =
                 Whole { first, last: id, means: ValueId(op.writes.start), depth: depth + 1, certain: true };
-            self.certain = self.certain.max(self.operands.reader[value]);
+            self.certain = self.certain.max(self.operands.of[value].reader);
             id.0 += 1;
         }
         self.farthest = self.farthest.max(self.certain);
@@ -431,7 +431,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Place => {
                 if !self.is_bound(id) {
                     let value = ValueId(op.writes.start);
-                    self.wait(From::Op(id), value, taken, id, self.operands.reader[value.index()], true);
+                    self.wait(From::Op(id), value, taken, id, self.operands.of[value.index()].reader, true);
                     // Its reader takes the first one for all.
                     for value in op.writes.range().skip(1) {
                         self.order.whole[value] = Whole::nothing(ValueId(value as u32));
@@ -878,10 +878,10 @@ impl<'x, 'a> Walk<'x, 'a> {
         let value = ValueId(self.ir.op(maker).writes.start);
         if !self.plan.variable[value.index()].known() {
             // It goes over an edge into a chosen value.
-            if self.operands.uses[value.index()] == 0 {
+            if self.operands.of[value.index()].uses == 0 {
                 return Ok(());
             }
-            let reader = self.operands.reader[value.index()];
+            let reader = self.operands.of[value.index()].reader;
             let decided = end < self.decided;
             if !self.is_bound(maker)
                 && let Some(certain) = if decided {
@@ -923,7 +923,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             if made.len() != 1 {
                 return None;
             }
-            reader = self.operands.reader[made.start as usize];
+            reader = self.operands.of[made.start as usize].reader;
             if !reader.known() {
                 return None;
             }
@@ -964,7 +964,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.order.chosen[id.index()] = all;
         if !self.plan.variable[output.index()].known() {
             // It goes on over an edge, or nobody notices that it is left out.
-            let unread = self.operands.uses[output.index()] == 0;
+            let unread = self.operands.of[output.index()].uses == 0;
             if unread && (self.ir.value(output).joined != 0 || all.holds & ACTS == 0) {
                 return Ok(());
             }
@@ -973,7 +973,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 && kind == ChoiceKind::Whole
                 && let Some(certain) = self.stands(all.depth, end, From::Choice(id), output)
             {
-                self.wait(From::Choice(id), output, Taken { first: all.start, depth: all.depth }, end, self.operands.reader[output.index()], certain);
+                self.wait(From::Choice(id), output, Taken { first: all.start, depth: all.depth }, end, self.operands.of[output.index()].reader, certain);
                 return Ok(());
             }
             self.keep(output, head);

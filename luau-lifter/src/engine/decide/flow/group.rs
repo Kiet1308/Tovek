@@ -211,7 +211,7 @@ impl Flow<'_, '_> {
 
     /// Whether a value is only there to be tested once and go along.
     fn handed(&self, id: ValueId, uses: u32) -> bool {
-        self.ir.value(id).joined == 1 && self.operands.uses[id.index()] == uses && !self.operands.forced[id.index()]
+        self.ir.value(id).joined == 1 && self.operands.of[id.index()].uses == uses && !self.operands.of[id.index()].forced
     }
 
     /// The joins an edge leads to, each with the value it takes over it.
@@ -323,7 +323,7 @@ impl Flow<'_, '_> {
             Act::Nothing | Act::Entry(_) => true,
             Act::Store | Act::Statement => false,
             _ => ir.ops[at as usize].writes.range().all(|value| {
-                self.operands.uses[value] == 1 && self.operands.reader[value] <= test
+                self.operands.of[value].uses == 1 && self.operands.of[value].reader <= test
             }),
         })
     }
@@ -389,17 +389,17 @@ impl Flow<'_, '_> {
                 if id == goes.index() {
                     continue;
                 }
-                if self.operands.forced[id] {
+                if self.operands.of[id].forced {
                     return;
                 }
                 if ir.values[id].joined == 1 && (op.code == LOP_LOADB || matches!(self.plan.acts[at], Act::Literal(_))) && !part.owes.known() {
                     part.owes = ValueId(id as u32);
                     continue;
                 }
-                if self.operands.uses[id] != 1 || ir.values[id].joined != 0 {
+                if self.operands.of[id].uses != 1 || ir.values[id].joined != 0 {
                     return;
                 }
-                part.reach = part.reach.max(ir.op(self.operands.reader[id]).block.0);
+                part.reach = part.reach.max(ir.op(self.operands.of[id].reader).block.0);
             }
         }
         part.plain = true;
@@ -501,14 +501,14 @@ impl Flow<'_, '_> {
         let value = self.ir.value(output);
         let read = if fits && below.wants == output {
             next
-        } else if self.operands.uses[output.index()] == 1 && value.joined == 0 {
-            self.ir.op(self.operands.reader[output.index()]).block.0
+        } else if self.operands.of[output.index()].uses == 1 && value.joined == 0 {
+            self.ir.op(self.operands.of[output.index()].reader).block.0
         } else {
             NONE
         };
         let tall = part.tall && !self.pending(self.end(block), output);
         let over = |below: Part| Part {
-            plain: part.plain && below.plain && !below.owes.known() && read != NONE && !self.operands.forced[output.index()],
+            plain: part.plain && below.plain && !below.owes.known() && read != NONE && !self.operands.of[output.index()].forced,
             tall: tall || below.tall,
             reach: part.reach.max(below.reach).max(if read == NONE { 0 } else { read }),
             needs: part.needs.min(below.needs),
@@ -769,17 +769,17 @@ impl Flow<'_, '_> {
     fn pending(&self, head: OpId, mut value: ValueId) -> bool {
         let ir = self.ir;
         for _ in 0..8 {
-            if self.operands.uses[value.index()] != 1 || ir.value(value).joined != 0 {
+            if self.operands.of[value.index()].uses != 1 || ir.value(value).joined != 0 {
                 return false;
             }
-            let reader = self.operands.reader[value.index()];
+            let reader = self.operands.of[value.index()].reader;
             if let Act::Entry(literal) = self.plan.acts[reader.index()] {
                 return self.plan.literals[literal.index()].table < head;
             }
             let operands = ir.operands(reader);
             let Some(index) = operands.iter().position(|&operand| operand == value) else { return false };
             if ir.copies_operand(reader, index) {
-                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.operands.uses[operand.index()] == 1);
+                return operands[..index].iter().any(|&operand| ir.maker(operand).is_some_and(|maker| maker < head) && self.operands.of[operand.index()].uses == 1);
             }
             let writes = ir.op(reader).writes;
             if writes.len() != 1 {

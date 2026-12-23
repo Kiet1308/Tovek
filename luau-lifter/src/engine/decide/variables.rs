@@ -90,7 +90,8 @@ impl Variables {
     /// shares one: two names for one thing.
     fn copies(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
         self.counts.clear();
-        for (at, op) in ir.ops.iter().enumerate() {
+        for &id in &operands.moves {
+            let (at, op) = (id.index(), ir.op(id));
             if op.code != LOP_MOVE || plan.acts[at] != Act::Store || op.writes.len() != 1 {
                 continue;
             }
@@ -109,18 +110,18 @@ impl Variables {
             let (copy, of) = (ValueId(op.writes.start), ir.reads[op.reads.start as usize]);
             let steady = |webs: &mut Webs, value: ValueId| {
                 self.counts[webs.root(value).index()] == 1
-                    && !operands.shared[value.index()]
+                    && !operands.of[value.index()].shared
                     && !matches!(ir.value(value).definition, Definition::Join { .. })
             };
-            let named = operands.forced[of.index()] || ir.value(of).definition == Definition::Parameter;
+            let named = operands.of[of.index()].forced || ir.value(of).definition == Definition::Parameter;
             let named = named && steady(webs, of);
             // Stored for the last time above. A closure would see what a loop
             // stores on its next turn.
             let root = webs.root(of).index();
             let done = self.counts[root] > 1
                 && self.last[root].index() < at
-                && !operands.shared[of.index()]
-                && !operands.captured[copy.index()]
+                && !operands.of[of.index()].shared
+                && !operands.of[copy.index()].captured
                 && !plan.chosen[of.index()].known();
             if (named || done) && ir.value(copy).joined == 0 && !self.is_inner(copy.index()) && steady(webs, copy) {
                 plan.acts[at] = Act::Nothing;
@@ -176,14 +177,14 @@ impl Variables {
         for choice in &plan.choices {
             for &read in ir.operands(choice.head) {
                 self.inner[read.index()] |=
-                    operands.reader[read.index()] == choice.head && !operands.forced[read.index()];
+                    operands.of[read.index()].reader == choice.head && !operands.of[read.index()].forced;
             }
             // The boolean of its comparison is loaded above that.
             let (head, last) = (ir.op(choice.head).block, choice.last);
             if let Definition::Join { block, .. } = ir.value(choice.output).definition {
                 for (&edge, &input) in ir.entries(block).iter().zip(ir.inputs(choice.output)) {
                     let source = ir.edges[edge.index()].source;
-                    self.inner[input.index()] |= (head..=last).contains(&source) && !operands.forced[input.index()];
+                    self.inner[input.index()] |= (head..=last).contains(&source) && !operands.of[input.index()].forced;
                 }
             }
             let first = ir.block(head).ops.end.max(done);
@@ -207,7 +208,7 @@ impl Variables {
         self.ranged.resize(ir.ranges.len(), ValueId::NONE);
         for (at, value) in ir.values.iter().enumerate().filter(|(_, value)| value.range.known()) {
             // An operand of the initializer is none of them.
-            let free = !operands.forced[at];
+            let free = !operands.of[at].forced;
             let apart = match value.definition {
                 Definition::Parameter => false,
                 Definition::Result(_) => {
@@ -237,7 +238,7 @@ impl Variables {
         self.counts.resize(ir.values.len(), 0);
         let of_loop = |value: &Value| matches!(value.definition, Definition::Result(op) if matches!(ir.op(op).form, Form::For { .. }));
         for (at, value) in ir.values.iter().enumerate() {
-            if operands.shared[at] || operands.captured[at] || of_loop(value) {
+            if operands.of[at].shared || operands.of[at].captured || of_loop(value) {
                 self.counts[webs.root(ValueId(at as u32)).index()] = 1;
             }
         }
@@ -247,16 +248,17 @@ impl Variables {
                 || self.counts[webs.root(ValueId(at as u32)).index()] != 0
                 || match value.definition {
                     Definition::Parameter => false,
-                    Definition::Join { .. } => plan.chosen[at].known() && !operands.forced[at],
+                    Definition::Join { .. } => plan.chosen[at].known() && !operands.of[at].forced,
                     Definition::Result(op) => {
                         matches!(plan.acts[op.index()], Act::Nothing | Act::Statement)
-                            || !operands.forced[at] && self.part[ir.op(op).block.index()]
+                            || !operands.of[at].forced && self.part[ir.op(op).block.index()]
                             // One of many items, whose registers are used again
                             // before the table is there.
-                            || operands.uses[at] == 1 && operands.entry[operands.reader[at].index()].known()
-                            || !operands.forced[at]
+                            || operands.of[at].uses == 1
+                                && matches!(plan.acts[operands.of[at].reader.index()], Act::Entry(_))
+                            || !operands.of[at].forced
                                 && value.joined == 0
-                                && place::next(ir, plan, op, operands.reader[at])
+                                && place::next(ir, plan, op, operands.of[at].reader)
                     }
                 };
             if own {
@@ -311,7 +313,7 @@ impl Variables {
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
-                if !plan.chosen[join.index()].known() || operands.forced[join.index()] {
+                if !plan.chosen[join.index()].known() || operands.of[join.index()].forced {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
                 }
             }
@@ -336,22 +338,22 @@ impl Variables {
                     }
                     // The register of a parameter is written by `p = ...` alone.
                     if reg < usize::from(ir.parameters) {
-                        operands.forced[value] |= operands.reader[value].known() && !self.is_inner(value) && !part;
+                        operands.of[value].forced |= operands.of[value].reader.known() && !self.is_inner(value) && !part;
                     }
                     if (keeps || op.code == LOP_MOVE || webs.any() && self.held(reg).0.known())
                         && self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps)
                     {
-                        operands.forced[value] = true;
+                        operands.of[value].forced = true;
                         // So the one before was a variable.
                         let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
                         if !self.held(reg).0.known() {
-                            operands.forced[passing.0.index()] = true;
+                            operands.of[passing.0.index()].forced = true;
                             self.put(reg, passing);
                         }
                     }
                     // One that is read once may stand where it is read, and the
                     // registers above such a one are free.
-                    let once = !operands.forced[value] && ir.values[value].joined == 0 && operands.uses[value] <= 1;
+                    let once = !operands.of[value].forced && ir.values[value].joined == 0 && operands.of[value].uses <= 1;
                     if once || self.is_inner(value) {
                         self.top = self.top.min(reg);
                         let statement = !self.is_inner(value) && !part && op.writes.len() == 1;
@@ -385,7 +387,7 @@ impl Variables {
     ) -> bool {
         let op = ir.op(id);
         let value = op.writes.start as usize;
-        if op.writes.len() != 1 || operands.uses[value] != 1 || ir.values[value].joined != 0 {
+        if op.writes.len() != 1 || operands.of[value].uses != 1 || ir.values[value].joined != 0 {
             return false;
         }
         let reg = usize::from(ir.values[value].reg.0);
@@ -397,13 +399,13 @@ impl Variables {
         });
         let moved = call.is_some();
         let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
-        let reader = operands.reader[value];
+        let reader = operands.of[value].reader;
         let mut is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
-            && !operands.captured[value]
-            && !(operands.captured[old.index()] && !operands.shared[old.index()])
+            && !operands.of[value].captured
+            && !(operands.of[old.index()].captured && !operands.of[old.index()].shared)
             && ranges.encloses(around, range)
             && (ranges.around(around) == ranges.around(range) || is_step())
             // `return f(x)`, if that is all the same.
@@ -422,7 +424,7 @@ impl Variables {
             if webs.root(value) == webs.root(old) {
                 return true;
             }
-            let reader = operands.reader[value.index()];
+            let reader = operands.of[value.index()].reader;
             if !reader.known() || ir.op(reader).writes.len() != 1 {
                 return false;
             }
@@ -450,14 +452,14 @@ impl Variables {
             false => self.held(usize::from(reg.0)),
         };
         // A closure takes a value only of a variable with no other.
-        let taken = |value: ValueId| operands.captured[value.index()] && !operands.shared[value.index()];
+        let taken = |value: ValueId| operands.of[value.index()].captured && !operands.of[value.index()].shared;
         // What a loop reads again on its next turn is not stored there.
         let updates = |(op, plan): (&Op, &Plan)| {
             ranges.around(around) == ranges.around(range) && self.reads(ir, operands, plan, op, old, 8)
         };
         // A call put back can take a value its copy had taken before this one.
         let over = |old: ValueId| {
-            let last = operands.reader[old.index()];
+            let last = operands.of[old.index()].reader;
             let called = last.known() && matches!(ir.op(last).form, Form::Restored(_));
             !called || !ir.maker(value).is_some_and(|maker| last > maker)
         };
@@ -479,7 +481,7 @@ impl Variables {
                 || depth != 0
                     && ir.maker(read).is_some_and(|maker| {
                         matches!(plan.acts[maker.index()], Act::Place | Act::Forward)
-                            && place::evidence(ir, read, operands.reader[read.index()]) == place::Frame::Operand
+                            && place::evidence(ir, read, operands.of[read.index()].reader) == place::Frame::Operand
                             && self.reads(ir, operands, plan, ir.op(maker), wanted, depth - 1)
                     })
         })
@@ -509,7 +511,7 @@ impl Variables {
         }
         for at in 0..ir.values.len() {
             // Alone it is one if something forces it to be.
-            if !joined && results.contains(&at) && !operands.forced[at] && operands.told[at] & COUNTS == 0 {
+            if !joined && results.contains(&at) && !operands.of[at].forced && operands.of[at].told & COUNTS == 0 {
                 continue;
             }
             let value = &ir.values[at];
@@ -523,13 +525,13 @@ impl Variables {
                     Form::For { .. } => (true, Home::Loop(op)),
                     // Of several results those that nothing reads have none.
                     _ => (
-                        operands.forced[at]
+                        operands.of[at].forced
                             && plan.acts[op.index()] != Act::Statement
                             && (ir.op(op).writes.len() == 1 || operands.used(ir, id)),
                         Home::At(op),
                     ),
                 },
-                Definition::Join { .. } => (!plan.chosen[at].known() || operands.forced[at], Home::At(OpId::NONE)),
+                Definition::Join { .. } => (!plan.chosen[at].known() || operands.of[at].forced, Home::At(OpId::NONE)),
             };
             let new = VarId(plan.vars.len() as u32);
             let var = if joined {
@@ -551,7 +553,7 @@ impl Variables {
             }
             plan.variable[at] = var;
             let about = &mut plan.vars[var.index()];
-            about.shared |= operands.shared[at];
+            about.shared |= operands.of[at].shared;
             if !about.range.known() {
                 about.range = value.range;
             }

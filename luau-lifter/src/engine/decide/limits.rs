@@ -67,9 +67,9 @@ fn unnamed(ir: &Ir<'_>, operands: &Operands, variables: &Variables, plan: &mut P
         if plan.acts[at] == Act::Store
             && op.writes.len() == 1
             && matches!(op.code, LOP_CALL | LOP_NAMECALL)
-            && operands.uses[value] == 0
+            && operands.of[value].uses == 0
             && ir.values[value].joined == 0
-            && !operands.captured[value]
+            && !operands.of[value].captured
             && !variables.takes_several(plan.variable[value])
         {
             kept[plan.variable[value].index()] = false;
@@ -161,11 +161,11 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
                 } else if plan.variable[table].known() {
                     continue;
                 } else {
-                    operands.reader[table]
+                    operands.of[table].reader
                 }
             }
             Act::Place if op.writes.is_empty() => ir.packs[op.produces.index()].consumer,
-            Act::Place | Act::Forward => operands.reader[op.writes.start as usize],
+            Act::Place | Act::Forward => operands.of[op.writes.start as usize].reader,
             _ => continue,
         };
         if reader.known() {
