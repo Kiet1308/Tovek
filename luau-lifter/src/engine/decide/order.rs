@@ -303,12 +303,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 Err(_) if self.order.stuck => return,
                 Err(Again::From(from)) if self.careful => {
                     let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
-                    // Forged code reads a place of a compound store elsewhere.
-                    let Some(&Waiting { below, .. }) = self.order.waiting.get(waited) else {
-                        self.order.stuck = true;
-                        return;
-                    };
-                    self.top = below;
+                    // Of an assignment with several targets nothing came to wait
+                    // from there on: then it is the last of all, or `NOBODY`.
+                    let below = self.order.waiting.get(waited).map(|waiting| waiting.below);
+                    self.top = below.unwrap_or((waited as u32).wrapping_sub(1));
                     self.order.waiting.truncate(waited);
                     self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
                     self.decided = self.decided.min(from);
@@ -561,13 +559,15 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Whether an operation reads a shared variable at another time than its
     /// position tells: with all operands there what the source copies in between,
-    /// or by a copy from before the others what the source reads in place.
+    /// or by a copy from before the others what the source reads in place, which
+    /// may be a copy of another one.
     fn minds_shared(&self, id: OpId, op: &Op) -> bool {
         let framed = self.has_frame(id, op);
         self.ir.reads[op.reads.range()].iter().enumerate().any(|(index, &read)| {
             let (value, copy) = self.operand(read);
+            let again = |copy| matches!(copy, Some(From::Op(copy)) if self.operand(self.ir.operands(copy)[0]).1.is_some());
             self.plan.var(value).is_some_and(|var| var.shared)
-                && copy.is_none() == (framed && self.ir.copies_operand(id, index))
+                && (copy.is_none() == (framed && self.ir.copies_operand(id, index)) || again(copy))
         })
     }
 

@@ -493,7 +493,7 @@ impl<'a> Side<'a> {
     /// it, here or in a closure. Luau copies no function that is in one, and
     /// the name may mean another function by then.
     pub fn changes(&self, value: ValueId) -> bool {
-        let &Value { joined, range, .. } = self.ir.value(value);
+        let &Value { reg, joined, range, .. } = self.ir.value(value);
         let count = || {
             let mut counts = vec![0u32; self.ir.ranges.len()];
             for value in self.ir.values.iter().filter(|value| value.range.known()) {
@@ -503,6 +503,7 @@ impl<'a> Side<'a> {
         };
         joined != 0
             || self.captured(value) == Taken::Shared
+            || self.ir.maker(value).is_some_and(|maker| self.shared(reg, self.before(maker)))
             || range.known() && self.ranged.get_or_init(count)[range.index()] > 1
     }
 
