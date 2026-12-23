@@ -9,8 +9,7 @@
 //!   every way to that place;
 //! * [`flags`]: what a jump past code skips is skipped by the program;
 //! * [`values`]: what a script can notice happens once and in the order of the
-//!   operations, and [`tables`]: so do the entries of a literal. Of most
-//!   statements [`row`] tells that by where the operations stand;
+//!   operations, and [`tables`]: so do the entries of a literal;
 //! * [`cells`]: a variable that closures share is the register they share, and
 //!   is made anew exactly when Luau makes a new cell.
 //!
@@ -23,7 +22,6 @@ mod cells;
 mod control;
 mod flags;
 mod groups;
-mod row;
 mod state;
 mod tables;
 #[cfg(test)]
@@ -82,8 +80,6 @@ pub(in crate::engine) struct Workspace {
     before: Vec<(OpId, VarId)>,
     // ---- by operation
     seen: Vec<bool>,
-    // ---- by literal
-    filled: Vec<row::Filled>,
     // ---- by block
     /// The straight line it is part of: two blocks with one number run both or
     /// none. 0 until it is known.
@@ -107,7 +103,6 @@ pub(in crate::engine) struct Workspace {
     states: Vec<state::State>,
     kept: Vec<state::Slot>,
     kept_cells: Vec<cells::Cell>,
-    stack: Vec<row::Waiting>,
     frames: Vec<control::Frame>,
     rounds: Vec<control::Round>,
     /// Beside [`Plan::tails`], as far as they began.
@@ -137,10 +132,6 @@ struct Checker<'x, 'a> {
     // ---- where the walk is
     /// The operation of the statement that runs.
     at: OpId,
-    /// The operations since the last statement, and the one the walk over the
-    /// block is at.
-    row: row::Row,
-    here: OpId,
     /// The straight line and the loop it is in.
     line: u32,
     turn: u32,
@@ -177,6 +168,8 @@ struct Checker<'x, 'a> {
     /// walk was at.
     live: u32,
     met: u32,
+    /// Entries of tables among them that nobody can notice.
+    quiet: u32,
     /// Ways out of blocks: how many there are and how many led on.
     leaving: u32,
     led: u32,
@@ -194,7 +187,6 @@ pub(in crate::engine) fn check(
         && plan.variable.len() == ir.values.len()
         && plan.chosen.len() == ir.values.len()
         && plan.acts.len() == ir.ops.len()
-        && plan.reversed.len() == ir.ops.len()
         && plan.ends.len() == ir.blocks.len();
     if !fits {
         return Err(Pc(0).fault("the plan of another function"));
@@ -204,8 +196,6 @@ pub(in crate::engine) fn check(
         plan,
         work,
         at: OpId(0),
-        row: row::Row::from(OpId(0)),
-        here: OpId(0),
         line: 0,
         turn: 0,
         lines: 0,
@@ -227,6 +217,7 @@ pub(in crate::engine) fn check(
         acted: 0,
         live: 0,
         met: 0,
+        quiet: 0,
         leaving: 0,
         led: 0,
         wrong: std::cell::Cell::new(Pc(0).fault("")),
@@ -286,7 +277,6 @@ impl Checker<'_, '_> {
                 plain: false, slot: NONE,
             }, plan.vars.len();
             seen: false, ir.ops.len();
-            filled: row::Filled::default(), plan.literals.len();
             line: 0, blocks;
             turn: 0, blocks;
             alive: blocks as u32, blocks + 1;
@@ -297,7 +287,7 @@ impl Checker<'_, '_> {
         }
         emptied!(
             copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
-            tokens, carried, stack, steps, labels, exits, through
+            tokens, carried, steps, labels, exits, through
         );
         if ir.joins as usize != ir.values.len() {
             work.place.resize(ir.edges.len(), 0);

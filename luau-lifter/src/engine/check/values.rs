@@ -14,7 +14,7 @@ use super::*;
 pub(super) fn when(op: OpId) -> u32 {
     op.0 * 4
 }
-pub(super) const DONE: u32 = 1;
+const DONE: u32 = 1;
 pub(super) const STORED: u32 = 2;
 
 /// Whether the program has to run an operation as often as the bytecode does.
@@ -108,9 +108,9 @@ impl Checker<'_, '_> {
             // but the bytecode has it already.
             LOP_AND | LOP_OR => {
                 late |= self.operand(id, 0)?;
-                let acted = self.acted;
+                let noticed = self.acted - self.quiet;
                 late |= self.operand(id, 1)?;
-                if self.acted != acted {
+                if self.acted - self.quiet != noticed {
                     return self.fault(id, "an operand that may not run");
                 }
             }
@@ -255,9 +255,7 @@ impl Checker<'_, '_> {
                     return Ok(());
                 }
                 self.may_stand(id)?;
-                if !self.is_row(made, id) {
-                    self.literal(literal, table, id)?;
-                }
+                self.literal(literal, table, id)?;
                 self.name(made, id)?;
                 self.store(made, id)?;
             }
@@ -265,7 +263,7 @@ impl Checker<'_, '_> {
                 if op.writes.is_empty() {
                     return self.fault(id, "a store of nothing");
                 }
-                self.perform(id)?;
+                self.run(id)?;
                 let targets = &self.plan.variable[op.writes.range()];
                 if targets.len() > 1 && twice(targets) {
                     return self.fault(id, "one variable for two results of a call");
@@ -293,7 +291,7 @@ impl Checker<'_, '_> {
                 {
                     return self.fault(id, "an operation that is no statement");
                 }
-                self.perform(id)?;
+                self.run(id)?;
                 self.unnamed(id)?;
                 if op.code == LOP_SETLIST && op.consumes.known() {
                     // The items and the number of each, in a block of their own.
@@ -305,9 +303,6 @@ impl Checker<'_, '_> {
             }
             Act::Compound { read } => self.compound(id, read)?,
             Act::Multiple(at) => self.multiple(id, at)?,
-        }
-        if self.row.first <= id {
-            self.begin_row(OpId(id.0 + 1));
         }
         if self.own.known() {
             return self.fault(id, "a function that has itself where it is not stored");

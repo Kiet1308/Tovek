@@ -294,8 +294,6 @@ impl Checker<'_, '_> {
     fn close_scope(&mut self) {
         let Frame { scope, base, line, far, since, .. } = self.work.frames.pop().expect("a scope");
         self.forget(scope);
-        // Nothing behind it reads what was in there.
-        self.row.broken = true;
         let top = self.top();
         *top = Frame { base, line, far, since, ..*top };
     }
@@ -363,34 +361,17 @@ impl Checker<'_, '_> {
         self.stand_at(at);
         self.cover(at);
         self.met += 1;
-        self.begin_row(OpId(block.ops.start));
         let last = OpId(block.ops.end - 1);
-        let quick = !self.shares && self.plan.scopes.is_empty();
-        let mut op = block.ops.start as usize;
-        while op < block.ops.end as usize {
-            if quick {
-                let end = block.ops.end.min(self.next_begin.0) as usize;
-                op = if op < end { self.along(op, end) } else { op };
-                if op == block.ops.end as usize {
-                    break;
-                }
-            }
+        for op in block.ops.range() {
             let id = OpId(op as u32);
             self.acting += u32::from(values::acts(self.ir.op(id)));
             if id >= self.next_begin {
                 self.at = id;
                 self.begin(id)?;
             }
-            match self.plan.acts[op] {
-                Act::Nothing | Act::Forward => {}
-                Act::Place => self.gather(id),
-                act => {
-                    if let Act::Literal(_) | Act::Entry(_) = act {
-                        self.gather(id);
-                    }
-                    (self.at, self.here) = (id, id);
-                    self.statement(id)?;
-                }
+            if !matches!(self.plan.acts[op], Act::Nothing | Act::Place | Act::Forward) {
+                self.at = id;
+                self.statement(id)?;
             }
             if self.shares {
                 self.passes(id)?;
@@ -399,9 +380,7 @@ impl Checker<'_, '_> {
                 self.at = id;
                 self.end_scopes();
             }
-            op += 1;
         }
-        self.here = last;
         let next = self.end(at, last)?;
         self.at = self.at.max(last);
         self.end_scopes();
@@ -561,7 +540,7 @@ impl Checker<'_, '_> {
         }
         self.next_loop += 1;
         self.depth = 0;
-        self.perform(header)?;
+        self.run(header)?;
         let exit = self.onward(lasting.latch.0 + 1);
         self.go(EdgeId(out), exit, ValueId::NONE)?;
         self.open_loop(lasting)?;
@@ -627,7 +606,7 @@ impl Checker<'_, '_> {
                 self.may_stand(last)?;
                 self.closed_cells(last)?;
                 self.depth = 0;
-                self.perform(last)?;
+                self.run(last)?;
                 self.goes_to(NONE);
                 self.top().over = true;
                 Ok(at + 1)

@@ -335,6 +335,9 @@ pub(in crate::engine) enum Place {
     Entered { pc: Pc, reg: Reg },
     /// The function never looks at it there.
     Nothing,
+    /// Nil or `false`: a test for truth is all that tells. Only until all calls
+    /// are found.
+    Unsaid,
     /// All that is left are the extra arguments of the caller: `...`.
     Rest,
     Nil,
@@ -692,7 +695,7 @@ pub(in crate::engine) struct Workspace {
     written: Vec<Option<Registers>>,
     carried: Vec<Registers>,
     part: Vec<u32>,
-    regs: values::Registry,
+    regs: Option<Box<values::Registry>>,
     /// The `for` loops around: the word behind each, and [`Builder::frame`]
     /// outside of it.
     frames: Vec<(u32, u32)>,
@@ -792,7 +795,7 @@ struct Builder<'x, 'a> {
     block: BlockId,
     op: OpId,
     pc: Pc,
-    regs: values::Registry,
+    regs: Box<values::Registry>,
     /// The registers below belong to the `for` loops around: no call has its
     /// frame there.
     frame: u32,
@@ -833,6 +836,7 @@ pub(in crate::engine) fn build<'a>(
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
     let ir = Ir::begin(spare, program, proto, restored);
+    let regs = work.regs.take().unwrap_or_default();
     let mut builder = Builder {
         program,
         function,
@@ -841,7 +845,7 @@ pub(in crate::engine) fn build<'a>(
         block: BlockId(0),
         op: OpId::NONE,
         pc: Pc(0),
-        regs: Default::default(),
+        regs,
         frame: 0,
         next_copy: 0,
         fast: None,
@@ -858,7 +862,9 @@ pub(in crate::engine) fn build<'a>(
     builder.values()?;
     builder.trim_ranges();
     builder.ir.place_calls(function.line_defined as u32);
-    Ok(builder.ir)
+    let Builder { ir, work, regs, .. } = builder;
+    work.regs = Some(regs);
+    Ok(ir)
 }
 
 /// Room for `words` in an empty list, or for `most` if there is not.

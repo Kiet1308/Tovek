@@ -842,15 +842,6 @@ fn method<S: Values>(
             return own(pool.word(&name), 60);
         }
     }
-    // `state:KeyOf(t, "InputType")`.
-    let keyed = |text: &str| text.len() > 2 && (text.ends_with("Of") || text.ends_with("By"));
-    if count != 0
-        && !of.pool().starts(method, GET)
-        && keyed(of.pool().str(method))
-        && let Some(key) = only_string(of, value, count)
-    {
-        return made(of.pool().camel(key), 60);
-    }
     // `template:Clone():SetName("x")` hands the clone on.
     let sets = |method: &str| {
         ["Set", "With"].iter().any(|verb| method.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper)))
