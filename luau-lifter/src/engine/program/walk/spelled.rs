@@ -58,12 +58,7 @@ impl<'c> Walk<'c> {
         } else {
             builtins::builtin_paths(word.a)
         };
-        let Some((import, fields)) = self.fallback(pc, usize::from(word.c)) else { return Ok(()) };
-        let Some(mut names) = self.names(import) else { return Ok(()) };
-        for field in fields {
-            let Some(name) = self.text(field) else { return Ok(()) };
-            names.push(name);
-        }
+        let Some(names) = self.fallback(pc, usize::from(word.c)) else { return Ok(()) };
         // A builtin named by compile options (the vector constructor) still
         // needs a name source spells.
         let right = match paths {
@@ -76,29 +71,28 @@ impl<'c> Walk<'c> {
         Err(refused(format!("a builtin call names another function ({}) at prototype {}, pc {pc}", dotted(&names), self.id)))
     }
 
-    /// The import word the fallback call of a builtin loads, and the constants
-    /// of the fields it then reads off it: a function with over 1023 constants
-    /// cannot name `math.lerp` in one import, so it imports `math` and reads
-    /// `lerp`.
-    fn fallback(&self, pc: usize, skip: usize) -> Option<(u32, Vec<u32>)> {
+    /// The names the fallback call of a builtin reads: an import, and the fields
+    /// it then reads off that. A function with over 1023 constants cannot name
+    /// `math.lerp` in one import, so it imports `math` and reads `lerp`.
+    fn fallback(&self, pc: usize, skip: usize) -> Option<Names<'c>> {
         let call = pc + 1 + skip;
         let &Word { code: LOP_CALL | LOP_CALLFB, a: base, .. } = self.code.get(call)? else { return None };
         let mut at = pc + 1;
-        let mut import = None;
+        let mut names = None;
         while at < call {
             let word = self.code[at];
             match word.code {
-                LOP_GETIMPORT if word.a == base => import = Some((word.aux, Vec::new())),
+                LOP_GETIMPORT if word.a == base => names = Some(self.names(word.aux)?),
                 LOP_GETTABLEKS if word.a == base && word.b == base => {
-                    if let Some((_, fields)) = &mut import {
-                        fields.push(word.aux);
+                    if let Some(names) = &mut names {
+                        names.push(self.text(word.aux)?);
                     }
                 }
                 _ => {}
             }
             at += 1 + usize::from(word.code.has_aux());
         }
-        import
+        names
     }
 
     fn text(&self, constant: u32) -> Option<&'c [u8]> {
@@ -109,8 +103,12 @@ impl<'c> Walk<'c> {
     }
 
     /// The names an import (GETIMPORT's AUX) reads, outermost first.
-    fn names(&self, import: u32) -> Option<Vec<&'c [u8]>> {
-        (0..import >> 30).map(|at| self.text(import >> (20 - at * 10) & 1023)).collect()
+    fn names(&self, import: u32) -> Option<Names<'c>> {
+        let mut names = Names::default();
+        for at in 0..import >> 30 {
+            names.push(self.text(import >> (20 - at * 10) & 1023)?);
+        }
+        Some(names)
     }
 
     /// With the standard environment a loop prepared for `next` or `ipairs`
@@ -121,7 +119,11 @@ impl<'c> Walk<'c> {
             let paths: &[&str] = if self.code[header].code == LOP_FORGPREP_NEXT { &["next", "pairs"] } else { &["ipairs"] };
             let names = match self.generator(header) {
                 Some(Generator::Import(import)) => self.names(import),
-                Some(Generator::Global(constant)) => self.text(constant).map(|name| vec![name]),
+                Some(Generator::Global(constant)) => self.text(constant).map(|name| {
+                    let mut names = Names::default();
+                    names.push(name);
+                    names
+                }),
                 None => None,
             };
             if let Some(names) = names.filter(|names| !paths.iter().any(|path| names_path(names, path))) {
@@ -165,6 +167,30 @@ impl<'c> Walk<'c> {
             pc += 1 + usize::from(code.has_aux());
         }
         held
+    }
+}
+
+/// The parts of a path like `math.max`. No library is deeper than the four.
+#[derive(Default)]
+struct Names<'c> {
+    all: [&'c [u8]; 4],
+    count: usize,
+}
+
+impl<'c> Names<'c> {
+    fn push(&mut self, name: &'c [u8]) {
+        if let Some(place) = self.all.get_mut(self.count) {
+            *place = name;
+            self.count += 1;
+        }
+    }
+}
+
+impl<'c> std::ops::Deref for Names<'c> {
+    type Target = [&'c [u8]];
+
+    fn deref(&self) -> &Self::Target {
+        &self.all[..self.count]
     }
 }
 

@@ -114,6 +114,8 @@ struct Walk<'c> {
     sizes: Vec<Expansion>,
     /// Functions stand behind all they make, as Luau writes them.
     ordered: bool,
+    /// By function, counted from 1: another one has code on a line of it.
+    lends: Vec<bool>,
     // ---- the function at hand
     id: usize,
     function: &'c Function<'c>,
@@ -165,6 +167,7 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
         },
         sizes: Vec::with_capacity(functions.len()),
         ordered: true,
+        lends: vec![false; functions.len() + 1],
         id: 0,
         function: main,
         code: &[],
@@ -182,6 +185,9 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
     };
     for (id, function) in functions.iter().enumerate() {
         walk.function(id, function)?;
+    }
+    for (proto, lends) in walk.facts.protos.iter_mut().zip(&walk.lends[1..]) {
+        proto.lends_lines = *lends;
     }
     walk.facts.expansion = if walk.ordered { walk.sizes[chunk.main] } else { graph()? };
     Ok(walk.facts)
@@ -293,37 +299,36 @@ impl<'c> Walk<'c> {
         Ok(())
     }
 
-    /// Decode the lines of the function, and see whether others have some.
+    /// Decode the lines of the function, and see whether others have some. A
+    /// word has the line of the one before it or another one, as it comes: so
+    /// all are treated alike, and nothing here depends on it.
     fn lines(&mut self) -> (Span, bool) {
         let facts = &mut self.facts;
         let start = facts.lines.len();
         let Some(lines) = &self.function.lines else { return (Span::between(start, start), false) };
         let own = self.id as u32 + 1;
-        let (mut base, mut offset, mut before, mut shares) = (0i32, 0u8, 0, false);
+        let (mut base, mut offset, mut shares) = (0i32, 0u8, false);
         for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(lines.steps) {
             base = base.wrapping_add(i32::from_le_bytes(*step));
-            facts.lines.extend(words.iter().map(|&delta| {
-                offset = offset.wrapping_add(delta);
-                let line = base.wrapping_add(i32::from(offset)).max(0) as u32;
-                if line > LAST_LINE { 0 } else { line }
-            }));
-        }
-        for &line in &facts.lines[start..] {
-            if line == before || line == 0 {
+            if !(0..=LAST_LINE).contains(&base) {
+                offset = words.iter().fold(offset, |sum, &delta| sum.wrapping_add(delta));
+                facts.lines.resize(facts.lines.len() + words.len(), 0);
                 continue;
             }
-            before = line;
-            let at = line as usize;
-            if at >= facts.last_on_line.len() {
-                facts.last_on_line.resize(at + 1, 0);
+            let first = base as usize;
+            if facts.last_on_line.len() <= first + usize::from(u8::MAX) {
+                facts.last_on_line.resize(first + usize::from(u8::MAX) + 1, 0);
             }
-            let last = std::mem::replace(&mut facts.last_on_line[at], own);
-            if last == 0 {
-                facts.distinct_lines += 1;
-            } else if last != own {
-                shares = true;
-                facts.protos[last as usize - 1].lends_lines = true;
-            }
+            facts.lines.extend(words.iter().map(|&delta| {
+                offset = offset.wrapping_add(delta);
+                let line = first + usize::from(offset);
+                let last = std::mem::replace(&mut facts.last_on_line[line], own);
+                let (new, other) = (last == 0 && line != 0, last != own && line != 0);
+                facts.distinct_lines += u32::from(new);
+                shares |= other && !new;
+                self.lends[last as usize] |= other;
+                line as u32
+            }));
         }
         (Span::between(start, facts.lines.len()), shares)
     }
