@@ -7,7 +7,7 @@ use super::{
     Agreed, Named, Namer, Reason, SETTLED,
     own::{self, Is, TYPE, Values},
     pool::{Own, Pool, Word},
-    uses::{CALLED, Home, Kind, THROUGH, any, bare},
+    uses::{CALLED, FUNCTION, Home, Kind, THROUGH, any, bare},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Expr, FnId, Id, List, Local, NONE};
@@ -20,7 +20,22 @@ pub(super) fn meet(namer: &mut Namer<'_>) {
             namer.on.events[function.index()] = call;
         }
     }
+    // Most calls reach nothing the script makes.
+    let known = |namer: &Namer<'_>, callee: Id| match namer.tree.expr(callee) {
+        Expr::Field { name, .. } => namer.on.fields.any(name),
+        Expr::Global(name) => namer.on.globals.any(name),
+        Expr::Local(local) => namer.binding(local).has(FUNCTION),
+        _ => true,
+    };
     for &(call, within) in &namer.census.calls {
+        let some = match namer.tree.expr(call) {
+            Expr::Method { name, .. } => namer.on.fields.any(name),
+            Expr::Call { callee, .. } => known(namer, callee),
+            _ => false,
+        };
+        if !some {
+            continue;
+        }
         let Some((function, guess)) = namer.target(call) else { continue };
         let kind = if namer.within(within, function) {
             RECURSIVE
@@ -169,13 +184,14 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
             }
         }
     }
-    for &local in &namer.census.order {
-        if let Some((collection, named)) = namer.taken_out_of(local) {
+    for at in 0..namer.on.elements.len() {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at]) {
             links.of(collection)[3].hear(WRITTEN, Some(named), namer.pool);
         }
     }
     let mut changed = false;
-    for &local in &namer.census.order {
+    for at in 0..namer.on.open.len() {
+        let local = namer.on.open[at];
         let known = namer.on.named[local.index()];
         if known.rank >= SETTLED {
             continue;
@@ -198,7 +214,8 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 }
             }
         }
-        if let Some(own) = namer.returned(local)
+        if namer.binding(local).has(any(&[Kind::Returned]) | CALLED)
+            && let Some(own) = namer.returned(local)
             && own.rank > best.rank
         {
             best = Named { name: own.name, rank: own.rank, noun: own.noun, why: Reason::Call };

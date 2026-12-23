@@ -260,8 +260,9 @@ pub(in crate::engine) fn named(
     work: &mut Workspace,
     origins: Option<&mut Origins>,
 ) -> Result<(Tree, names::Names), Stop> {
+    let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {

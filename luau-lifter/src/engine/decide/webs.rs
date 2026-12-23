@@ -37,6 +37,18 @@ impl Webs {
         self.parent[a.max(b).index()] = a.min(b).0;
     }
 
+    /// Whether two values are known to be one variable.
+    pub fn one(&self, a: ValueId, b: ValueId) -> bool {
+        let root = |value: ValueId| {
+            let mut at = value.0;
+            while self.parent[at as usize] != at {
+                at = self.parent[at as usize];
+            }
+            at
+        };
+        a == b || self.any() && root(a) == root(b)
+    }
+
     /// Whether some variable has several values.
     pub fn any(&self) -> bool {
         !self.parent.is_empty()

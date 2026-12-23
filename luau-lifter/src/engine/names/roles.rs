@@ -213,6 +213,18 @@ impl Said {
     }
 }
 
+/// What a `for ... in` goes over.
+#[derive(Clone, Copy)]
+pub(super) struct Walked {
+    statement: u32,
+    over: Option<Id>,
+    child: Option<Word>,
+}
+
+impl Walked {
+    pub const NOTHING: Self = Self { statement: u32::MAX, over: None, child: None };
+}
+
 /// Records of Roblox that are known by the fields they have.
 fn fields(shape: &Shape, best: &mut Best) {
     if shape.fields == 0 || shape.of_instance() {
@@ -375,10 +387,9 @@ impl Namer<'_> {
                 }
                 Kind::Key => shape.key = true,
                 Kind::Operand => {
-                    let reckons = self.reckons(used);
-                    shape.more |= parameter && !reckons;
                     let Expr::Binary { op, left, right } = self.tree.expr(used.node) else { continue };
                     let other = if used.slot == 0 { right } else { left };
+                    shape.more |= parameter && matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat);
                     match op {
                         // `x == "Sword"`.
                         Binary::Equal | Binary::NotEqual => {
@@ -442,11 +453,12 @@ impl Namer<'_> {
                 // `items[key] = x`.
                 Kind::Item if let Expr::Index { base, .. } = self.tree.expr(used.node) => one_of.note(self.one_of(base)),
                 Kind::Argument => {
-                    if used.slot != 0 && self.callee(used.node) == Some((w::table, w::insert)) {
+                    let known = self.callee(used.node);
+                    if used.slot != 0 && known == Some((w::table, w::insert)) {
                         one_of.note(self.one_of(self.arguments(used.node)[0]));
                     }
-                    shape.more = shape.more || parameter && !self.reckons(used);
-                    let word = self.passed(local, used, &mut shape, &mut said, best);
+                    shape.more |= parameter && !matches!(known, Some((w::math, _)));
+                    let word = self.passed(local, used, known, &mut shape, &mut said, best);
                     if word != w::NOTHING {
                         argument.note(word);
                     }
@@ -581,7 +593,15 @@ impl Namer<'_> {
 
     /// The documented word for the place a variable is passed at,
     /// [`w::NOTHING`] for none; and what else the call says of it.
-    fn passed(&mut self, local: Local, used: Use, shape: &mut Shape, said: &mut Said, best: &mut Best) -> Word {
+    fn passed(
+        &mut self,
+        local: Local,
+        used: Use,
+        known: Option<(Word, Word)>,
+        shape: &mut Shape,
+        said: &mut Said,
+        best: &mut Best,
+    ) -> Word {
         let slot = usize::from(used.slot);
         let words: &[Word] = match self.tree.expr(used.node) {
             Expr::Method { object, name, count, .. } => match self.text(name) {
@@ -611,8 +631,8 @@ impl Namer<'_> {
                     api::method_arguments(name, count.into())
                 }
             },
-            Expr::Call { callee, count, .. } => {
-                let Some((library, name)) = own::member(self, callee) else { return w::NOTHING };
+            Expr::Call { count, .. } => {
+                let Some((library, name)) = known else { return w::NOTHING };
                 let global = library == w::NOTHING;
                 shape.probed |= global && matches!(name, w::r#typeof | w::r#type);
                 if count == 1
@@ -1042,6 +1062,29 @@ impl Namer<'_> {
 
     /// The thing a `for ... in` goes over, behind `pairs`.
     pub(super) fn iterated(&mut self, statement: u32) -> Option<Id> {
+        self.walked(statement).over
+    }
+
+    /// `child` where it goes over the children of something.
+    fn children(&mut self, statement: u32) -> Option<Word> {
+        self.walked(statement).child
+    }
+
+    /// Both variables of a loop ask, one after the other.
+    fn walked(&mut self, statement: u32) -> Walked {
+        if self.walked.statement != statement {
+            let over = self.goes_over(statement);
+            let child = match over.map(|over| self.is(over)) {
+                Some(Is::Method { name: w::GetChildren, .. }) => Some(w::child),
+                Some(Is::Method { name: w::GetDescendants, .. }) => Some(w::descendant),
+                _ => None,
+            };
+            self.walked = Walked { statement, over, child };
+        }
+        self.walked
+    }
+
+    fn goes_over(&mut self, statement: u32) -> Option<Id> {
         let Stmt::Each { values, .. } = self.tree.stmts[statement as usize] else { return None };
         let values = self.tree.list(values);
         Some(match self.callee(values[0]) {
@@ -1049,15 +1092,6 @@ impl Namer<'_> {
             _ if values.len() > 1 && own::member(self, values[0]) == Some((w::NOTHING, w::next)) => values[1],
             _ => values[0],
         })
-    }
-
-    fn children(&mut self, statement: u32) -> Option<Word> {
-        let over = self.iterated(statement)?;
-        match self.is(over) {
-            Is::Method { name: w::GetChildren, .. } => Some(w::child),
-            Is::Method { name: w::GetDescendants, .. } => Some(w::descendant),
-            _ => None,
-        }
     }
 
     pub(super) fn element(&mut self, local: Local, statement: u32, index: u16, best: &mut Best) {
@@ -1083,7 +1117,9 @@ impl Namer<'_> {
             if self.pool.bare_collection(collection) {
                 best.offer(w::item, 26);
             } else if let Some(name) = self.pool.element(collection) {
-                best.offer(name, 47);
+                // Named after a guess, it is one as well.
+                let rank = self.called(over).map_or(47, |(_, rank)| rank.clamp(26, 47));
+                best.offer(name, rank);
             }
         }
     }

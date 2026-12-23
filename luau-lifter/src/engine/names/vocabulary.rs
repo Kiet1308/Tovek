@@ -7,14 +7,17 @@
 use super::pool::Word;
 
 macro_rules! vocabulary {
-    ($($name:ident $(= $text:literal)?),+ $(,)?) => {
+    ($($own:ident = $sign:literal),+; $($keyword:ident $(= $spelled:literal)?),+; $($name:ident $(= $text:literal)?),+ $(,)?) => {
         #[allow(non_camel_case_types, clippy::upper_case_acronyms)]
-        enum Place { $($name),+ }
+        enum Place { $($own,)+ $($keyword,)+ $($name),+ }
 
+        $(pub(super) const $own: Word = Word(Place::$own as u32);)+
+        $(#[allow(dead_code)] pub(super) const $keyword: Word = Word(Place::$keyword as u32);)+
         $(pub(super) const $name: Word = Word(Place::$name as u32);)+
 
         /// By their numbers.
-        pub(super) const KNOWN: &[&str] = &[$(vocabulary!(@text $name $($text)?)),+];
+        pub(super) const KNOWN: &[&str] =
+            &[$($sign,)+ $(vocabulary!(@text $keyword $($spelled)?),)+ $(vocabulary!(@text $name $($text)?)),+];
     };
     (@text $name:ident) => { stringify!($name) };
     (@text $name:ident $text:literal) => { $text };
@@ -22,12 +25,12 @@ macro_rules! vocabulary {
 
 vocabulary! {
     // No word at all, a function that is in no global, `_` and `self`.
-    NOTHING = "", UNKNOWN = "?", UNREAD = "_", SELF = "self",
+    NOTHING = "", UNKNOWN = "?", UNREAD = "_", SELF = "self";
 
     // The keywords of Luau.
     and, r#break = "break", r#do = "do", r#else = "else", elseif, end, r#false = "false", r#for = "for", function,
     r#if = "if", r#in = "in", local, nil, not, or, repeat, r#return = "return", then, r#true = "true", until,
-    r#while = "while",
+    r#while = "while";
 
     Heartbeat, RenderStepped, PreSimulation, PostSimulation, PreRender, PreAnimation, dt, Stepped, time, InputBegan,
     InputEnded, InputChanged, input, gameProcessed, ChildAdded, ChildRemoved, child, DescendantAdded,
@@ -68,7 +71,7 @@ vocabulary! {
     r#match = "match", gmatch, pattern, gsub, replacement, len, lower, upper, sub, byte, reverse, remove, index,
     concat, sort, comparator, resume, close, status, cancel, thread, os, date, Vector3, z, Vector2, UDim2, xScale,
     xOffset, yScale, yOffset, fromScale, fromOffset, UDim, offset, Color3, fromRGB, red, green, blue, r, g, b,
-    fromHSV, hue, saturation, Angles, fromEulerAnglesXYZ, fromOrientation, rx, ry, rz, lookAt, at, insert, maxn,
+    fromHSV, hue, saturation, Angles, fromEulerAnglesXYZ, fromOrientation, rx, ry, rz, lookAt, insert, maxn,
     TweenInfo, easingStyle, easingDirection, repeatCount, reverses, delayTime, NumberRange, Ray, Random, seed,
     NumberSequenceKeypoint, envelope, ColorSequenceKeypoint, color, fromstring, str, tostring, buf, readi8, readu8,
     readi16, readu16, readi32, readu32, readf32, readf64, readinteger, writei8, writeu8, writei16, writeu16, writei32,
@@ -138,7 +141,7 @@ vocabulary! {
     ModuleScript, BaseScript, Beam, Trail, effect, GuiObject, Frame, ScrollingFrame, TS, args, Magnitude, magnitude,
     unit, distance, Value, parentModule, module, current, floor, ceil, abs, absolute, freeze, frozen, sqrt,
     randomValue, typeName, metatable, running, pack, traceback, useRef, createRef, r#ref = "ref", useContext, scoped,
-    Get, lookAlong, char, context, element, zero, one, identity, huge, empty, none, default, raycastResult, Give,
+    Get, lookAlong, char, context, zero, one, identity, huge, empty, none, default, raycastResult, Give,
     pointToObjectSpace, localPoint, pointToWorldSpace, vectorToObjectSpace, localVector, vectorToWorldSpace,
     worldVector, toObjectSpace, localCFrame, toWorldSpace, worldCFrame, GetServerTimeNow, dot, cross, Split, Data,
     GetAttributeChangedSignal, TweenService, remainder, dx, dy, dz, timeLeft, UnixTimestamp, UnixTimestampMillis,
@@ -146,11 +149,11 @@ vocabulary! {
     replicatedStorage, src, client, server, main, frame, container, holder, wrapper, folder, root, ui, useState,
     setState, flag, lastTime, startTime, METATABLE, Package, hours, minutes, days, deltaTime, pos, found, debounce, j,
     previous, class, createElement, children, connections, values, entries, valuesByKey, v, p, __call, __tostring,
-    __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, vector3, udim, range, Module,
+    __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, Module,
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
-    playSound, assetIds, vector2,
+    playSound, assetIds, vector2, vector3, udim,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }
 
