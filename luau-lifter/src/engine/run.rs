@@ -74,6 +74,19 @@ type Planned<'a> = Result<(Box<Ir<'a>>, Box<decide::Plan>), Fault>;
 impl Planner {
     /// `built`: the function with its calls back, if it is there already.
     fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
+        let planned = self.recorded(program, proto, calls, built);
+        let asks = |fault: &Fault| fault.reason == ssa::ASKS;
+        if program.ranges(proto).is_empty() || planned.as_ref().map_or_else(asks, |_| true) {
+            return planned;
+        }
+        // The VM never looks at the records of variables, so they may lie.
+        self.values.unrecorded = true;
+        let unrecorded = self.recorded(program, proto, calls, None);
+        self.values.unrecorded = false;
+        unrecorded.or(planned)
+    }
+
+    fn recorded<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
         let ir = match built {
             Some(built) => Ok(built.with(program, proto, restored)),
@@ -245,30 +258,58 @@ pub(in crate::engine) fn in_order<T>(
     facts: Facts,
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
-    let mut guarded = facts.guarded.clone();
+    let guarded = facts.guarded.clone();
     // What the VM rewrote is told by word.
     chunk.settled = !guarded.is_empty();
-    let done = settled(chunk, write(chunk, facts), &mut write);
-    if !matches!(done, Err(Stop::Refused(..))) || !input::mend(chunk, &mut guarded) {
-        return done;
-    }
-    chunk.settled = !guarded.is_empty();
-    let again = again(chunk, guarded, &mut write);
-    settled(chunk, again, &mut write).or(done)
-}
-
-/// What `write` has `done` with a chunk, or if it asks what the code itself
-/// answers, does without these questions, as far as it gets on then.
-fn settled<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
-    let Err(Stop::Asks(kept)) = &done else { return done };
+    let done = write(chunk, facts);
+    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, guarded, &mut write) };
+    // It asks what the code itself answers, so once more without these questions,
+    // or with them if that leads nowhere.
     let mut before = input::settle(chunk, kept);
     chunk.settled = true;
-    let done = again(chunk, Vec::new(), write);
+    let done = again(chunk, Vec::new(), &mut write);
+    let done = mended(chunk, done, Vec::new(), &mut write);
     if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
     input::exchange(chunk, &mut before);
-    again(chunk, Vec::new(), write)
+    let done = again(chunk, Vec::new(), &mut write);
+    mended(chunk, done, Vec::new(), &mut write)
+}
+
+/// What `write` has `done` with a chunk, or if that was nothing, does with its
+/// blocks in order.
+fn mended<T>(
+    chunk: &mut Chunk,
+    done: Result<T, Stop>,
+    mut guarded: Vec<Guarded>,
+    write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+) -> Result<T, Stop> {
+    if !matches!(done, Err(Stop::Refused(..))) {
+        return done;
+    }
+    let mut before = input::mend(chunk, &mut guarded);
+    if before.is_empty() {
+        return done;
+    }
+    let mended = match again(chunk, guarded, write) {
+        Err(Stop::Asks(kept)) => {
+            let mut before = input::settle(chunk, &kept);
+            chunk.settled = true;
+            let done = again(chunk, Vec::new(), write);
+            if done.is_err() {
+                input::exchange(chunk, &mut before);
+                again(chunk, Vec::new(), write)
+            } else {
+                done
+            }
+        }
+        mended => mended,
+    };
+    if mended.is_err() {
+        input::exchange(chunk, &mut before);
+    }
+    mended.or(done)
 }
 
 fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {

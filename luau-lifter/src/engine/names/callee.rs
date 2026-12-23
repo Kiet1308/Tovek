@@ -237,6 +237,22 @@ impl Pool {
         })
     }
 
+    /// The parameters of a curve like `inOutQuad`, in the order they have in
+    /// every script that moves a value from `start` by `change`.
+    pub fn curve(&self, function: Word, count: usize) -> &'static [Word] {
+        const ELASTIC: &[Word] = &[w::t, w::start, w::change, w::duration, w::amplitude, w::period];
+        const BACK: &[Word] = &[w::t, w::start, w::change, w::duration, w::overshoot];
+        let mut way = false;
+        let last = words(self.str(function)).map(|word| self.verb(word)).inspect(|&word| way |= matches!(word, w::r#in | w::out)).last();
+        match last {
+            Some(w::linear) if count == 4 => &BACK[..4],
+            Some(w::elastic) if way => ELASTIC,
+            Some(w::back) if way => BACK,
+            Some(last) if way && last != w::lerp && last != w::bezier && self.eases(function) => &BACK[..4],
+            _ => &[],
+        }
+    }
+
     /// A field that adds up time.
     pub fn timer(&self, field: Word) -> bool {
         words(self.str(field)).last().is_some_and(|word| {

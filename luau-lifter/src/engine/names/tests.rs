@@ -395,6 +395,8 @@ fn variables_that_change_have_a_role() {
     check_all(&[
         ("local a = 0 for _, b in x do a = a + b end print(a)", "sum _ v"),
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
+        ("local a = 1 for _, b in x do a = a + b * 2 + 1 end print(a)", "sum _ v"),
+        ("local a = x.CFrame if y then a = z * CFrame.new(0, 1, 0) end print(a)", "cframe"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
         ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
         ("local a = #x while f() do a -= 1 end print(a)", "count"),
@@ -463,6 +465,7 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
         ("local function f(a) self._loadedSignal:Connect(a) end f()", "f onLoaded"),
         ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
+        ("local a = React.useCallback(function() end, {}) print(a)", "callback"),
         // Where it goes in is no thing, and what is looked for in it is one.
         ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
         // Two that change places.
@@ -570,6 +573,9 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("function M.OutQuad(a, b, c, d) return c * (a / d) + b end", "t start change duration"),
+        ("function M.inBack(a, b, c, d, e) return c * (a / d) * e + b end", "t start change duration overshoot"),
+        ("function M.rollBack(a, b, c, d) return c * (a / d) + b end", "p p2 p3 p4"),
         ("function Update(a) x.Turn += a * 2 end", "dt"),
         ("function f(a) x.Elapsed += a end", "dt"),
         ("function f(a) x.Coins += a end", "amount"),
@@ -597,6 +603,8 @@ fn a_recorded_type_names_what_nothing_else_does() {
 fn two_parameters_of_a_kind() {
     check("function f(a, b) return a.x * b.x + a.y * b.y end", "a b");
     check("function f(a, b) return a.x + b end", "p p2");
+    // One has a name: the other is no `b` without an `a`.
+    check("local function f(a, b) return g(a) * g(b) end print(f(x.Speed, 1), f(y.Speed, z()))", "f speed p");
     check("table.sort(x, function(p, q) return p.Order < q.Order end)", "a b");
 }
 
@@ -958,12 +966,11 @@ fn objects_of_constructors() {
 /// Luau records a table for the `self` nobody wrote, and nothing for one that
 /// was written without a type.
 #[test]
-fn a_written_self_keeps_its_dot() {
+fn a_written_self_gets_a_colon_too() {
     let source = "local T = {} function T.m(a, b) a.x = b end";
-    let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
-    assert_eq!(methods(LBC_TYPE_TABLE), "m");
-    assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "functions self x");
+    for first in [LBC_TYPE_TABLE, LBC_TYPE_ANY] {
+        assert_eq!(run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods(), "m");
+    }
 }
 
 // ---- types

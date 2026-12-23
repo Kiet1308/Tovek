@@ -118,6 +118,12 @@ impl<'c, 'a> Body<'c, 'a> {
         self.function.max_stack_size.into()
     }
 
+    /// How many blocks with something known in them are looked at: a row of tests
+    /// has half as many as it has states, squared.
+    pub fn most(&self, blocks: &Blocks<'_>) -> usize {
+        (MOST / self.size().max(1)).min(32 * blocks.code.len().max(1 << 10))
+    }
+
     fn constant(&self, at: usize) -> Fact<'a> {
         Value::of(self.chunk, self.function.constants.get(at)).map_or(Fact::ANY, Fact::of)
     }
@@ -384,10 +390,11 @@ impl<'a> Flow<'a> {
     /// what something reads from there on.
     pub fn run(body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: &[bool], states: &[u8], live: &[Regs]) -> Option<Self> {
         let size = body.size();
-        let most = (MOST / size.max(1)).min(4 * blocks.all.len() + 64);
+        let most = body.most(blocks);
         let mut nodes = vec![Node { block: 0, env: vec![Fact::ANY; size], ways: [NONE; 2], live: false }];
         let mut known: FxHashMap<(u32, Vec<Option<Value<'a>>>), u32> = FxHashMap::default();
         known.insert((0, vec![None; states.len()]), 0);
+        let mut copies = vec![0; blocks.all.len()];
         // In the order of the code: what comes in is known before a block then.
         let mut waiting = BTreeSet::from([(0, 0)]);
         while let Some((_, at)) = waiting.pop_first() {
@@ -407,7 +414,9 @@ impl<'a> Flow<'a> {
                 let to = *known.entry((block, key)).or_insert(new);
                 nodes[at as usize].ways[side] = to;
                 if to == new {
-                    if nodes.len() == most {
+                    copies[block as usize] += 1;
+                    // A state has a block of its own, so these are none.
+                    if nodes.len() == most || copies[block as usize] > blocks.all.len() {
                         return None;
                     }
                     nodes.push(Node { block, env, ways: [NONE; 2], live: false });
@@ -511,14 +520,19 @@ impl<'a> Node<'a> {
         Some(body.leave(blocks.all[self.block as usize].exit, self.end(body, blocks)?, open))
     }
 
-    /// Whether its exit goes one way only that could go two.
-    pub fn is_settled(&self, blocks: &Blocks<'_>) -> bool {
+    /// Whether its exit goes one way only that has two.
+    pub fn is_answered(&self, blocks: &Blocks<'_>) -> bool {
         let two = match blocks.all[self.block as usize].exit {
-            Exit::Test { taken, next, .. } => taken != next,
+            Exit::Test { .. } => true,
             Exit::Enter { body, .. } => body != NONE,
             _ => false,
         };
         two && self.ways.contains(&NONE)
+    }
+
+    /// And whether that makes a difference.
+    pub fn is_settled(&self, blocks: &Blocks<'_>) -> bool {
+        self.is_answered(blocks) && !matches!(blocks.all[self.block as usize].exit, Exit::Test { taken, next, .. } if taken == next)
     }
 
     /// The register its exit asks for, and the constant in it.
