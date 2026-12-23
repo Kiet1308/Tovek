@@ -82,3 +82,14 @@ fn a_loop_whose_test_goes_keeps_no_jump_back() {
         assert!(source.contains("\treturn if ready then 1 elseif ready then other else 1\n"), "{source}");
     }
 }
+
+/// `states_of_a_tree`: no arm leaves the number as it was, and the tests cut the
+/// numbers in halves.
+#[test]
+fn a_machine_searched_like_a_tree_is_unfolded_too() {
+    for bytecode in [&include_bytes!("fixtures/states_of_a_tree_O0.luaubc")[..], include_bytes!("fixtures/states_of_a_tree_O1.luaubc")] {
+        let source = output(bytecode);
+        assert!(source.contains("\treport(\"first\", p)\n\n\treport(\"second\", p)\nend\n"), "{source}");
+        assert!(source.contains("\trepeat\n\t\treport(\"more\", p)\n\t\tp += 1\n\tuntil p > 10\n\n\treport(\"last\", p)\n"), "{source}");
+    }
+}

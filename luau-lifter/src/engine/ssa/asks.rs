@@ -4,7 +4,7 @@
 //! seldom, and the few are looked at here. `input` settles them then.
 
 use super::{operands::clobbered, values::*, *};
-use rustc_hash::FxHashSet;
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
 
 /// A test and the one before it of the same value, if there is one.
@@ -44,10 +44,20 @@ enum Known {
     String(usize),
 }
 
+/// What the search has found out for the tests before.
+struct Search {
+    /// See [`Builder::find_above`].
+    above: Vec<u32>,
+    /// See [`Builder::is_state`].
+    states: FxHashMap<ValueId, bool>,
+    /// So many more values are looked at in this function.
+    left: usize,
+}
+
 /// Where a value comes from.
 struct Sources {
     constants: Vec<Known>,
-    /// It may be what it was a turn of a loop before.
+    /// It may come from the turn of a loop before.
     round: bool,
 }
 
@@ -96,16 +106,16 @@ impl Builder<'_, '_> {
     #[cold]
     pub(super) fn answers(&mut self) -> Asks {
         let suspects = std::mem::take(&mut self.work.suspects);
-        let mut above = Vec::new();
-        let answer = suspects.iter().map(|suspect| self.answer(suspect, &mut above)).find(|&asks| asks != Asks::Nothing);
+        let mut search = Search { above: Vec::new(), states: FxHashMap::default(), left: SOME + 16 * self.ir.ops.len() };
+        let answer = suspects.iter().map(|suspect| self.answer(suspect, &mut search)).find(|&asks| asks != Asks::Nothing);
         self.work.suspects = suspects;
         answer.unwrap_or_default()
     }
 
-    fn answer(&self, &Suspect { test, before }: &Suspect, above: &mut Vec<u32>) -> Asks {
+    fn answer(&self, &Suspect { test, before }: &Suspect, search: &mut Search) -> Asks {
         let Some(op) = self.ir.ops.get(test.index()) else { return Asks::Nothing };
         let given = &Cell::new(false);
-        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, given));
+        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, given, search));
         let constants: Vec<Option<Known>> = constants.collect();
         // A call may have been put back in its place.
         let first = match self.ir.operands(test).first() {
@@ -119,13 +129,15 @@ impl Builder<'_, '_> {
             (LOP_FORNPREP, _) => false,
             (code, &[one, other]) if TWO.has(code) => match (one, other) {
                 (Some(_), Some(_)) => true,
-                (Some(Known::Number(_)), None) => self.is_state(self.ir.operands(test)[1]),
-                (None, Some(Known::Number(_))) => self.is_state(first),
+                (Some(Known::Number(_)), None) => self.is_state(self.ir.operands(test)[1], search),
+                (None, Some(Known::Number(_))) => self.is_state(first, search),
                 _ => false,
             },
             (_, [Some(_)]) => true,
             (LOP_JUMPIF | LOP_JUMPIFNOT, _) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, true),
-            (code, [None]) => before.known() && self.is_told(test, before, above) || code == LOP_JUMPXEQKN && self.is_state(first),
+            (code, [None]) => {
+                before.known() && self.is_told(test, before, &mut search.above) || code == LOP_JUMPXEQKN && self.is_state(first, search)
+            }
             _ => false,
         };
         match asks {
@@ -142,25 +154,28 @@ impl Builder<'_, '_> {
 
     /// The constant a value is, wherever it comes from. `given`: it may be one
     /// that the function was given.
-    fn constant(&self, value: ValueId, given: &Cell<bool>) -> Option<Known> {
-        let sources = self.sources(value, false, given)?;
-        let (&first, others) = sources.constants.split_first()?;
-        others.iter().all(|&other| other == first).then_some(first)
+    fn constant(&self, value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
+        let sources = self.sources(value, false, given, &mut search.left)?;
+        if let [constant] = sources.constants[..] { Some(constant) } else { None }
     }
 
     /// Whether a value is a number that only constants and itself make, and
     /// that goes round a loop.
-    fn is_state(&self, value: ValueId) -> bool {
-        self.sources(value, true, &Cell::new(false)).is_some_and(|sources| {
-            let mut numbers = sources.constants.iter().filter(|known| matches!(known, Known::Number(_)));
-            let first = numbers.next();
-            sources.round && numbers.any(|other| Some(other) != first)
+    fn is_state(&self, value: ValueId, search: &mut Search) -> bool {
+        // Most tests of a machine ask the same one.
+        *search.states.entry(value).or_insert_with(|| {
+            self.sources(value, true, &Cell::new(false), &mut search.left).is_some_and(|sources| {
+                let mut numbers = sources.constants.iter().filter(|known| matches!(known, Known::Number(_)));
+                let first = numbers.next();
+                sources.round && numbers.any(|other| Some(other) != first)
+            })
         })
     }
 
     /// All constants a value can come from; none if it can be something else.
-    /// `steps`: what is worked out from a value counts as the value.
-    fn sources(&self, value: ValueId, steps: bool, given: &Cell<bool>) -> Option<Sources> {
+    /// `steps`: what is worked out from a value counts as the value. Without, one
+    /// constant is enough.
+    fn sources(&self, value: ValueId, steps: bool, given: &Cell<bool>, left: &mut usize) -> Option<Sources> {
         let mut seen = FxHashSet::from_iter([value]);
         let mut open = vec![value];
         let mut sources = Sources { constants: Vec::new(), round: false };
@@ -171,13 +186,17 @@ impl Builder<'_, '_> {
             let mut follow = |value: ValueId| {
                 if seen.insert(value) {
                     open.push(value);
-                } else {
-                    sources.round = true;
                 }
             };
             match self.ir.value(value).definition {
                 Definition::Parameter => return None,
-                Definition::Join { .. } => self.ir.inputs(value).iter().for_each(|&input| follow(input)),
+                Definition::Join { block, .. } => {
+                    let back = |edge: &EdgeId| self.ir.edges[edge.index()].source >= block;
+                    sources.round |= self.ir.entries(block).iter().any(back);
+                    let inputs = self.ir.inputs(value);
+                    *left = left.checked_sub(inputs.len())?;
+                    inputs.iter().for_each(|&input| follow(input));
+                }
                 Definition::Result(op) => {
                     let code = self.ir.op(op).code;
                     if code == LOP_MOVE || steps && STEPS.has(code) {
@@ -187,6 +206,9 @@ impl Builder<'_, '_> {
                     let known = self.loaded(op, given)?;
                     if !sources.constants.contains(&known) {
                         sources.constants.push(known);
+                    }
+                    if !steps && sources.constants.len() > 1 {
+                        return None;
                     }
                 }
             }
