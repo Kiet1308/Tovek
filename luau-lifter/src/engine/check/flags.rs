@@ -25,14 +25,11 @@ pub(super) struct Guard {
 
 impl Checker<'_, '_> {
     /// The next stretch of the program with jumps out of it begins here.
-    pub(super) fn open_tail(&mut self) -> Result<(), Fault> {
+    pub(super) fn open_tail(&mut self) -> Proof {
         let tails = &self.plan.tails;
         let Tail { body, tail, join, how } = tails[self.next_tail];
         let at = self.ir.end(body);
-        let (flag, further) = match how {
-            How::Flag(flag) => (flag, false),
-            How::Further(flag) => (flag, true),
-        };
+        let (flag, further) = (how.flag(), matches!(how, How::Further(_)));
         let other = |flag: &Var| flag.home != Home::At(OpId::NONE);
         if self.plan.vars.get(flag.index()).is_none_or(other)
             || self.work.vars[flag.index()].values != 0
@@ -44,8 +41,7 @@ impl Checker<'_, '_> {
         if join.0 > self.top().end {
             return self.fault(at, "a stretch that is skipped ends in another statement");
         }
-        let earlier = tails[..self.next_tail].iter().any(|tail| tail.how == How::Flag(flag));
-        if !further && !earlier {
+        if !tails[..self.next_tail].iter().any(|tail| tail.how.flag() == flag) {
             self.declare(flag, at)?;
             self.set_flag(flag, false);
         }
@@ -54,11 +50,13 @@ impl Checker<'_, '_> {
         }
         self.next_tail += 1;
         let behind = if further {
-            self.work.rounds.last().map(|round| round.exit).ok_or(self.ir.op(at).pc.fault("a jump out of no loop"))?
+            let Some(round) = self.work.rounds.last() else { return self.fault(at, "a jump out of no loop") };
+            round.exit
         } else {
             self.onward(join.0)
         };
-        let begins = self.work.alive[tail.index()];
+        // What asks for a `break` stands behind the loop, though nothing else may.
+        let begins = if further { self.onward(tail.0) } else { self.work.alive[tail.index()] };
         // If nothing in it ever runs there is nothing to ask.
         let empty = !further && begins >= join.0;
         self.work.guards.push(Guard {
@@ -75,7 +73,7 @@ impl Checker<'_, '_> {
 
     /// The statements under the question that stands in front of a block. If
     /// there are several, each has the next one inside.
-    pub(super) fn begin_guard(&mut self, block: u32) -> Result<(), Fault> {
+    pub(super) fn begin_guard(&mut self, block: u32) -> Proof {
         let around = self.work.frames.len();
         for index in 0..self.work.guards.len() {
             let Guard { at, join, frames, begun, .. } = self.work.guards[index];
@@ -103,7 +101,7 @@ impl Checker<'_, '_> {
     }
 
     /// `flag = true` at a jump. Gives where the program goes on from there.
-    pub(super) fn exit_past(&mut self, id: TailId, from: OpId, next: u32) -> Result<u32, Fault> {
+    pub(super) fn exit_past(&mut self, id: TailId, from: OpId, next: u32) -> Proof<u32> {
         let Some(&Guard { flag, .. }) = self.work.guards.get(id.index()) else {
             return self.fault(from, "a jump past code that is not there yet");
         };
@@ -112,7 +110,7 @@ impl Checker<'_, '_> {
     }
 
     /// Where control goes on in front of a block, over all questions there.
-    pub(super) fn past_guards(&mut self, mut to: u32, from: OpId) -> Result<u32, Fault> {
+    pub(super) fn past_guards(&mut self, mut to: u32, from: OpId) -> Proof<u32> {
         let mut index = 0;
         while let Some(&Guard { flag, at, behind, .. }) = self.work.guards.get(index) {
             index += 1;

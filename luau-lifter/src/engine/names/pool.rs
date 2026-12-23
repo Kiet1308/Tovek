@@ -56,8 +56,10 @@ pub(super) const GENERATED: Shape = 1 << 5;
 pub(super) const SMALL: Shape = 1 << 6;
 pub(super) const CAPITAL: Shape = 1 << 7;
 pub(super) const SCORE: Shape = 1 << 8;
-const DIGIT: Shape = 1 << 9;
-const OTHER: Shape = 1 << 10;
+/// A capital and then a small letter: `Position`, not `UIStroke` or `X`.
+pub(super) const PLAIN: Shape = 1 << 9;
+const DIGIT: Shape = 1 << 10;
+const OTHER: Shape = 1 << 11;
 
 const CLASSES: [Shape; 256] = {
     let mut classes = [OTHER; 256];
@@ -88,6 +90,9 @@ const fn shape(text: &[u8]) -> Shape {
     let mut shape = starts | later;
     if starts == CAPITAL {
         shape |= CAPITALIZED;
+        if !rest.is_empty() && CLASSES[rest[0] as usize] == SMALL {
+            shape |= PLAIN;
+        }
     } else if starts == SMALL {
         shape |= UNCAPITALIZED;
     }
@@ -125,6 +130,11 @@ const fn head(text: &[u8]) -> [u64; 3] {
 }
 
 impl Key {
+    /// Of a text that is all in its head.
+    const fn of_head(head: [u64; 3], length: usize) -> Self {
+        Self { head, hash: part(head, length) }
+    }
+
     const fn of(text: &[u8]) -> Self {
         let first = head(text);
         let mut hash = part(first, text.len());
@@ -160,6 +170,7 @@ pub(super) const fn mixed(hash: u64, more: u64) -> u64 {
 
 #[derive(Clone, Copy)]
 struct Entry {
+    hash: u64,
     head: [u64; 3],
     /// Its place in [`Pool::bytes`].
     start: u32,
@@ -169,12 +180,12 @@ struct Entry {
 
 /// The vocabulary, and one above the place of each word by its hash.
 static WORDS: [Entry; KNOWN.len()] = {
-    let mut words = [Entry { head: [0; 3], start: 0, length: 0, shape: 0 }; KNOWN.len()];
+    let mut words = [Entry { hash: 0, head: [0; 3], start: 0, length: 0, shape: 0 }; KNOWN.len()];
     let mut at = 0;
     while at < KNOWN.len() {
         let text = KNOWN[at].as_bytes();
         let shape = if w::keyword(Word(at as u32)) { shape(text) & !LEGAL } else { shape(text) };
-        words[at] = Entry { head: head(text), start: 0, length: text.len() as u32, shape };
+        words[at] = Entry { hash: hash(text), head: head(text), start: 0, length: text.len() as u32, shape };
         at += 1;
     }
     words
@@ -232,7 +243,6 @@ pub(super) enum By {
     Kept,
     Camel,
     Key,
-    Field,
     Class,
     Getter,
     Maker,
@@ -281,6 +291,16 @@ impl<T: Copy> Sparse<T> {
 
     /// The value of a number, `first` if it has none yet.
     pub fn of(&mut self, number: u32, first: T) -> &mut T {
+        let place = self.place(number, first);
+        self.at(place)
+    }
+
+    pub fn at(&mut self, place: u32) -> &mut T {
+        &mut self.all[place as usize].1
+    }
+
+    /// Where that value is.
+    pub fn place(&mut self, number: u32, first: T) -> u32 {
         let at = number as usize;
         if at >= self.places.len() {
             self.places.resize((at + 1).next_power_of_two(), 0);
@@ -289,7 +309,7 @@ impl<T: Copy> Sparse<T> {
             self.all.push((number, first));
             self.places[at] = self.all.len() as u32;
         }
-        &mut self.all[self.places[at] as usize - 1].1
+        self.places[at] - 1
     }
 }
 
@@ -374,7 +394,7 @@ impl Pool {
     }
 
     pub fn hash_of(&self, word: Word) -> u64 {
-        hash(self.str(word).as_bytes())
+        self.entry(word).hash
     }
 
     pub fn word(&mut self, text: &str) -> Word {
@@ -399,7 +419,7 @@ impl Pool {
         }
         let start = self.bytes.len() as u32;
         self.bytes.push_str(text);
-        self.words.push(Entry { head: key.head, start, length: text.len() as u32, shape: shape(text.as_bytes()) });
+        self.words.push(Entry { hash: key.hash, head: key.head, start, length: text.len() as u32, shape: shape(text.as_bytes()) });
         self.slots[slot] = self.words.len() as u32;
         let word = Word((KNOWN.len() + self.words.len()) as u32 - 1);
         if self.words.len() * 2 > self.slots.len() {
@@ -408,14 +428,30 @@ impl Pool {
         word
     }
 
+    /// A word with a small letter for its first.
+    pub fn small(&mut self, word: Word) -> Word {
+        let Entry { mut head, length, .. } = *self.entry(word);
+        let mut text = [0; HEAD];
+        let source = self.str(word);
+        let (Some(text), length) = (text.get_mut(..length as usize), length as usize) else {
+            let small = super::words::uncapitalized(source);
+            return self.word(&small);
+        };
+        text.copy_from_slice(source.as_bytes());
+        text[..1].make_ascii_lowercase();
+        head[0] |= 0x20;
+        let text = std::str::from_utf8(text).unwrap_or_default();
+        let key = Key::of_head(head, length);
+        known(text, key).unwrap_or_else(|| self.new_word(text, key))
+    }
+
     /// Doubles the slots.
     fn spread(&mut self) {
         let mask = self.slots.len() * 2 - 1;
         self.slots.clear();
         self.slots.resize(mask + 1, 0);
         for (at, entry) in self.words.iter().enumerate() {
-            let text = &self.bytes[entry.start as usize..(entry.start + entry.length) as usize];
-            let mut slot = hash(text.as_bytes()) as usize & mask;
+            let mut slot = entry.hash as usize & mask;
             while self.slots[slot] != 0 {
                 slot = (slot + 1) & mask;
             }

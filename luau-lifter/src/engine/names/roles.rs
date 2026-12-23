@@ -7,11 +7,11 @@ use super::{
     Agreed, Best, Namer, SETTLED, api,
     own::{self, Is, TYPE, Values},
     pool::{CAPITALIZED, LEGAL, Own, Pool, Word},
-    uses::{self, Home, Kind, LATER, LEAVES, Place, THROUGH, Use, any},
+    uses::{self, Home, Kind, LEAVES, Place, THROUGH, Use, any},
     vocabulary::{self as w, KNOWN},
     words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
 fn callback_key(pool: &Pool, key: Word) -> bool {
@@ -171,10 +171,10 @@ impl Shape {
 
 /// The first three different ones of some fields.
 #[derive(Default)]
-struct Fields([Option<Word>; 3]);
+struct Fields([Option<Text>; 3]);
 
 impl Fields {
-    fn note(&mut self, field: Word) {
+    fn note(&mut self, field: Text) {
         if !self.0.contains(&Some(field))
             && let Some(free) = self.0.iter_mut().find(|seen| seen.is_none())
         {
@@ -238,17 +238,16 @@ fn fields(shape: &Shape, best: &mut Best) {
     }
 }
 
-/// The kinds of uses that say something of a variable.
-const TELLING: uses::Kinds = !(LATER
-    | any(&[
-        Kind::Set,
-        Kind::Update,
-        Kind::Copied,
-        Kind::Returned,
-        Kind::Tested,
-        Kind::Imports,
-        Kind::Other,
-    ]));
+/// The kinds of uses that say nothing of a variable.
+const SILENT: uses::Kinds = any(&[
+    Kind::Set,
+    Kind::Update,
+    Kind::Copied,
+    Kind::Returned,
+    Kind::Tested,
+    Kind::Imports,
+    Kind::Other,
+]);
 /// The kinds that may take a variable for a number.
 const RECKONING: uses::Kinds =
     any(&[Kind::Operand, Kind::Update, Kind::Added, Kind::Limit, Kind::Argument]);
@@ -273,6 +272,9 @@ impl Namer<'_> {
 
     /// What is compared with `input.KeyCode` or `Enum.KeyCode.E` is a key code.
     fn met(&mut self, other: Id) -> Option<Word> {
+        if own::is_called(self, other, w::LocalPlayer) || own::is_called(self, other, w::localPlayer) {
+            return Some(w::player);
+        }
         let key = match self.is(other) {
             Is::Field { base, key } => match self.is(base) {
                 Is::Field { base, key } if self.is(base) == Is::Global(w::Enum) => key,
@@ -304,10 +306,10 @@ impl Namer<'_> {
     /// Offers all names the uses of a variable give it.
     pub(super) fn used(&mut self, local: Local, best: &mut Best) {
         let binding = self.binding(local);
-        if binding.has(TELLING) {
+        if binding.has_other_than(SILENT) {
             self.told_by_uses(local, best);
         } else if binding.home.is_parameter() {
-            let shape = Shape { titled: true, axes: true, more: binding.has(!(RECKONING | LATER)), ..Shape::default() };
+            let shape = Shape { titled: true, axes: true, more: binding.has_other_than(RECKONING), ..Shape::default() };
             self.kind(local, &shape, best);
         }
         if best.rank() < TYPE
@@ -320,7 +322,7 @@ impl Namer<'_> {
     fn told_by_uses(&mut self, local: Local, best: &mut Best) {
         let binding = self.binding(local);
         let parameter = binding.home.is_parameter();
-        let more = parameter && binding.has(!(RECKONING | LATER));
+        let more = parameter && binding.has_other_than(RECKONING);
         let mut shape = Shape { titled: true, axes: true, more, ..Shape::default() };
         let mut said = Said::default();
         let mut argument = Agreed::Unseen;
@@ -342,18 +344,22 @@ impl Namer<'_> {
                 }
                 Kind::Added => {
                     shape.added = true;
-                    shape.timed |= self.pool.timer(used.word);
+                    shape.timed |= {
+                        let name = self.text(used.name);
+                        self.pool.timer(name)
+                    };
                 }
                 Kind::Field | Kind::FieldSet => {
-                    let titled = self.pool.is(used.word, CAPITALIZED);
-                    if titled && let Some(owner) = api::owner(used.word) {
+                    let name = self.text(used.name);
+                    let titled = self.pool.is(name, CAPITALIZED);
+                    if titled && let Some(owner) = api::owner(name) {
                         owners.note(owner);
                     }
                     shape.titled &= titled;
-                    let field = field(used.word);
+                    let field = field(name);
                     shape.fields |= field;
                     shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
-                    shape.different.note(used.word);
+                    shape.different.note(used.name);
                     shape.written |= used.kind == Kind::FieldSet;
                     read += 1;
                 }
@@ -404,17 +410,18 @@ impl Namer<'_> {
                 Kind::Length => shape.measured = true,
                 // `in next, x` goes over the second.
                 Kind::Iterated => shape.iterated |= used.slot < 2,
-                Kind::TypeTest => shape.types |= tested_type(used.word),
+                Kind::TypeTest => shape.types |= tested_type(self.text(used.name)),
                 Kind::Receiver => {
                     let first = self.arguments(used.node).first().copied();
-                    if let Some(owner) = api::owner(used.word) {
+                    let name = self.text(used.name);
+                    if let Some(owner) = api::owner(name) {
                         owners.note(owner);
                     }
-                    let kinds = api::kinds(used.word);
+                    let kinds = api::kinds(name);
                     shape.instance |= kinds & api::OF_INSTANCE != 0;
                     shape.string |= kinds & api::OF_STRING != 0;
                     shape.object |= kinds == 0;
-                    match used.word {
+                    match name {
                         w::IsA => classes.extend(first.and_then(|first| self.string(first))),
                         w::New if first.is_some_and(|first| self.string(first).is_some()) => best.offer(w::scope, 50),
                         // What takes a function or a new thing to keep cleans up.
@@ -445,7 +452,7 @@ impl Namer<'_> {
                     }
                 }
                 Kind::Stored => {
-                    let key = used.word;
+                    let key = self.text(used.name);
                     if !used.has(THROUGH) && callback_key(self.pool, key) {
                         said.callback.note(key);
                     }
@@ -464,7 +471,10 @@ impl Namer<'_> {
                     };
                 }
                 Kind::Checked => {
-                    if let Some((said, rank)) = words::of_message(self.pool.str(used.word)) {
+                    if let Some((said, rank)) = {
+                        let message = self.text(used.name);
+                        words::of_message(self.pool.str(message))
+                    } {
                         checked.note((self.pool.word(&said), rank));
                     }
                 }
@@ -526,7 +536,7 @@ impl Namer<'_> {
             && shape.types.count_ones() < 2
             // What has fields may be unpacked too, but is no list; but for the
             // `n` of `table.pack`.
-            && !(word == w::list && shape.different.0.iter().flatten().any(|&field| field != w::n))
+            && !(word == w::list && shape.different.0.iter().flatten().any(|&field| self.text(field) != w::n))
         {
             let kind = matches!(word, w::list | w::value | w::text | w::callback | w::instance);
             best.offer(
@@ -554,7 +564,7 @@ impl Namer<'_> {
                 best.offer(w::r#fn, 18);
             }
             // It only looks up.
-            if shape.key && !binding.has(!any(&[Kind::Set, Kind::Key, Kind::Tested]) & !LATER) {
+            if shape.key && !binding.has_other_than(any(&[Kind::Set, Kind::Key, Kind::Tested])) {
                 best.offer(if self.is_number(binding.only) { w::index } else { w::key }, 18);
             }
         }
@@ -673,13 +683,13 @@ impl Namer<'_> {
 
     /// Whether a variable has nothing but what every Instance or thing on a
     /// screen has.
-    pub(super) fn like_an_instance(&self, local: Local) -> bool {
+    pub(super) fn like_an_instance(&mut self, local: Local) -> bool {
         const OF_INSTANCE: u32 = ONLY_INSTANCE | PARENT | PROPERTY | CFRAME | PLACED | SCREEN;
         let mut members = false;
         for used in self.census.uses(local) {
             let of_instance = match used.kind {
-                Kind::Field | Kind::FieldSet => field(used.word) & OF_INSTANCE != 0,
-                Kind::Receiver => api::of_instance(used.word),
+                Kind::Field | Kind::FieldSet => field(self.text(used.name)) & OF_INSTANCE != 0,
+                Kind::Receiver => api::of_instance(self.text(used.name)),
                 _ => continue,
             };
             if !of_instance {
@@ -779,7 +789,12 @@ impl Namer<'_> {
             best.offer(w::instance, 34);
         }
         if shape.scalar() {
-            return best.offer(w::value, 32);
+            // Nothing but a text is split.
+            let text = shape.string
+                && (shape.types | shape.defaults) & !STRING == 0
+                && shape.different.count() == 0
+                && !(shape.iterated || shape.indexed || shape.called);
+            return best.offer(if text { w::text } else { w::value }, 32);
         }
         let fields = shape.different.count();
         if fields == 0 && (sequence || shape.iterated) {
@@ -893,6 +908,14 @@ impl Namer<'_> {
                 },
                 _ => w::NOTHING,
             };
+            if maker == w::new
+                && let Expr::Call { callee, .. } = self.tree.expr(call)
+                && let Is::Field { base, .. } = self.is(callee)
+                && own::is_called(self, base, w::Promise)
+                && let Some(&word) = [w::resolve, w::reject, w::onCancel].get(index)
+            {
+                best.offer(word, 62);
+            }
             // `List.filter(players, function(player)`.
             if index == 0
                 && slot != 0
@@ -956,7 +979,7 @@ impl Namer<'_> {
             return false;
         }
         let mut fields = Fields::default();
-        self.census.uses(local).iter().filter(|used| used.kind == Kind::Field).for_each(|used| fields.note(used.word));
+        self.census.uses(local).iter().filter(|used| used.kind == Kind::Field).for_each(|used| fields.note(used.name));
         fields.count() >= 3 || fields.count() != 0 && self.pool.type_like(name)
     }
 
@@ -974,7 +997,7 @@ impl Namer<'_> {
             for used in uses {
                 let what = match (used.kind, self.done(*used)) {
                     (Kind::Operand, Expr::Binary { op, .. }) => op as u32,
-                    (Kind::Field | Kind::FieldSet | Kind::Receiver, _) => used.word.0,
+                    (Kind::Field | Kind::FieldSet | Kind::Receiver, _) => used.name.0,
                     (Kind::Argument, Expr::Method { name, .. }) => name.0,
                     (Kind::Argument, Expr::Call { callee, .. }) => match self.bare(callee) {
                         Expr::Local(callee) => callee.0,

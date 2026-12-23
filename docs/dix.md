@@ -22,6 +22,10 @@ tool that changes programs for the EMI evaluation is `scripts/emi_fuzz.py`.
 | Inline | Readable | Calls that Luau inlined at `-O2` and the output makes again: the F1 score between the calls in the output and in the source, for each pair of calling and inlined function. The right answers come from labels the compiler prints | The pairs with inlining in the same set |
 | Names | Readable | Local variable names of the source that the output declares too (`-g1` does not hold them) | The same |
 
+Every output is compiled again at the `-O` and `-g` level of its input, so the original source itself
+always passes the correct evaluations. (Until 2026-12-23 it was always `-g1`. Three Fuzz programs
+compiled at `-g2` then failed even as their own source.)
+
 Output that does not compile scores 0 in every readable evaluation, so a decompiler gains nothing
 by refusing the hard files.
 

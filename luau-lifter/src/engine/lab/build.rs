@@ -1,4 +1,4 @@
-//! `new`: the whole of the new core, from bytecode to source. `new+unnamed`:
+//! `new`: the whole of the core, from bytecode to source. `new+unnamed`:
 //! nobody says what the script is called; `new+unique`: no name twice.
 
 use super::Job;
@@ -50,5 +50,5 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
 
 pub(super) fn report() -> Option<String> {
     let time = TIME.swap(0, Relaxed);
-    (time != 0).then(|| format!("the new core {:.1} ms{}", time as f64 / 1e6, super::stages::report()))
+    (time != 0).then(|| format!("the new core {:.1} ms{}", time as f64 / 1e6, crate::engine::stages::report()))
 }

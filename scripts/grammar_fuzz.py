@@ -35,6 +35,11 @@ HERE = Path(__file__).resolve().parent
 # An executor compiles at -O1, whatever the input was compiled at.
 PROFILES = "000 010 020 101 111 121 202 212 222 201 211 202 212".split()
 NAMES = ["a", "b", "c", "x", "y", "i", "v", "item", "count", "list", "result", "self", "state", "_"]
+# `{ [key] = 1, <what is no expression>, f() }` where the key may raise: the table is
+# there before the rest, and no source puts all results of `f` into one that is.
+OPEN_LIST = "an operation that is no statement"
+# Names that mean something else where they are not a variable.
+TAKEN = ["Emit", "Alpha", "get", "math", "string", "type", "print", "Number", "Cell"]
 PLACES = ["Alpha", "Beta.Item", "Gamma.Data.Size", "Delta", "get", "Workspace.Part"]
 
 
@@ -63,7 +68,7 @@ class Maker:
     def __init__(self, seed):
         self.rng = rng = random.Random(f"grammar:{seed}")
         self.off = {rule for rule in ("shadow", "meta", "coroutine", "helper", "many", "compound", "choice", "table", "closure",
-                                      "vararg", "leave", "while", "generic", "text", "error", "global", "method", "one", "builtin", "twin")
+                                      "vararg", "leave", "while", "generic", "text", "error", "global", "method", "one", "builtin", "twin", "taken", "member", "library")
                     if rng.random() < 0.3}
         self.deep = rng.choice([1, 2, 2, 3, 3, 4])
         self.scopes, self.function, self.left, self.fresh = [{}], Function(True), rng.choice([6, 12, 25, 25, 40, 70]), 0
@@ -74,6 +79,8 @@ class Maker:
         return rule not in self.off and self.rng.random() < chance
 
     def name(self):
+        if len(self.scopes) > 2 and self.on("taken", 0.03):
+            return self.rng.choice(TAKEN)
         if self.on("shadow", 0.5):
             return self.rng.choice(NAMES)
         self.fresh += 1
@@ -170,9 +177,21 @@ class Maker:
             return Node("e", "`n{", self.expression("num", depth), "} {", self.expression("str", 0), "}`")
         if draw < 0.8:
             return Node("e", "tostring(", self.expression("num", depth), ")")
-        if draw < 0.9:
+        if draw < 0.86:
             return Node("e", "(", self.expression("str", depth), "):sub(", self.expression("num", 0), ")")
+        if draw < 0.9 and "library" not in self.off:
+            return self.library()
         return Node("e", "type(", self.expression("any", depth), ")")
+
+    def library(self):
+        """A text that a library function makes."""
+        text, number = self.expression("str", 0), self.expression("num", 0)
+        return Node("e", *self.rng.choice([
+            ['string.format("%s:%d", ', text, ", ", number, " // 1)"],
+            ["string.rep(", text, ", 2)"],
+            ["(", text, "):upper():lower()"],
+            ["table.concat({", number, ", ", text, "}, ", text, ")"],
+        ]))
 
     def make_bool(self, depth):
         rng = self.rng
@@ -222,7 +241,7 @@ class Maker:
         if draw < 0.5:
             return self.choice("any", depth + 1)
         if draw < 0.55 and self.function.varargs and "vararg" not in self.off:
-            return Node("e", rng.choice(["(...)", "(select(2, ...))"]))
+            return Node("e", rng.choice(["(...)", "(select(2, ...))", "(select(-1, nil, ...))", "{...}", "#{...}"]))
         return self.expression(rng.choice(["num", "num", "str", "bool", "bool", "tbl", "tbl", "fn"]), depth)
 
     def field(self, depth):
@@ -326,7 +345,7 @@ class Maker:
     def leaves(self, body):
         return bool(body) and str(body[-1].parts[0]).split(" ")[0].strip() in ("return", "break", "continue")
 
-    def block(self, count, before=()):
+    def block(self, count, before=(), last=None):
         self.scopes.append({})
         for name, kind in before:
             self.declare(name, kind)
@@ -343,6 +362,9 @@ class Maker:
                 out.append(Node("s", self.rng.choice(["break\n", "continue\n"])))
             else:
                 out.append(self.result(1))
+        if last:
+            # Sees the variables of the block.
+            last()
         self.scopes.pop()
         return out or [self.event(1)]
 
@@ -398,7 +420,7 @@ class Maker:
         """A place to store in and the kind that belongs there."""
         rng = self.rng
         draw = rng.random()
-        found = [v for v in self.visible() if v.kind != "fn" and v.name != "Object"]
+        found = [v for v in self.visible() if v.kind != "fn" and v.name != "Object" or v.kind == "fn" and rng.random() < 0.05]
         if found and draw < 0.6:
             variable = rng.choice(found[-5:] if rng.random() < 0.6 else found)
             return Node("e", variable.name), variable.kind
@@ -476,10 +498,14 @@ class Maker:
                 body = [count, Node("s", f"if {name} > {most} then\nbreak\nend\n"), *self.turns()]
                 return Node("s", f"local {name} = 0\nwhile true do\n", body, "end\n")
             return Node("s", f"local {name} = 0\nwhile ", *test, " do\n", [count, *self.turns()], "end\n")
+        test = []
+
+        def ask():
+            test.extend([f"{name} >= {most}"] + ([" or ", self.condition(1)] if rng.random() < 0.6 else []))
+
         self.function.loops += 1
-        body = self.block(rng.choice([1, 2, 3]))
+        body = self.block(rng.choice([1, 2, 3]), last=ask)
         self.function.loops -= 1
-        test = [f"{name} >= {most}"] + ([" or ", self.condition(1)] if rng.random() < 0.6 else [])
         return Node("s", f"local {name} = 0\nrepeat\n", [count, *body], "until ", *test, "\n")
 
     def local_function(self):
@@ -487,6 +513,12 @@ class Maker:
         name = self.name()
         small = self.on("helper", 0.75)
         closure, kinds = self.closure(name, small)
+        table = self.variable("tbl") if self.on("member", 0.2) else None
+        if table:
+            # `function t.name()`, called through the table.
+            member = f"{table.name}.f{len(self.scopes)}"
+            self.scopes[-1][member] = Variable(member, "fn", self.function, kinds)
+            return Node("s", closure.parts[0].replace("function(", f"function {member}(", 1), *closure.parts[1:], "\n")
         head = closure.parts[0].replace("function(", f"local function {name}(", 1)
         self.declare(name, "fn", kinds)
         if small:
@@ -680,7 +712,8 @@ class Checker:
         chunk.write_bytes(ran.stdout)
         ran = self.run(self.args.lifter, chunk)
         if ran.returncode:
-            return "refused", ran.stderr.decode("utf-8", "replace")[-2000:]
+            said = ran.stderr.decode("utf-8", "replace")[-2000:]
+            return "panicked" if "panicked" in said else "open list" if OPEN_LIST in said else "refused", said
         output.write_bytes(ran.stdout)
         kind, report = self.mock(chunk, output, profile[2])
         if kind and self.mock(chunk, source, profile[2])[0] is None:
@@ -753,7 +786,7 @@ def case(checker, seed):
             kind, report = checker.check(text, profile, directory)
         except subprocess.TimeoutExpired:
             return seed, profile, "timeout", ""
-        if kind in (None, "unusable"):
+        if kind in (None, "unusable", "open list"):
             return seed, profile, kind, report
         keep = args.work / "failures" / f"{seed}-{profile}"
         keep.mkdir(parents=True, exist_ok=True)
@@ -790,7 +823,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for seed, profile, kind, report in pool.map(lambda seed: case(checker, seed), range(args.seed_start, args.seed_start + args.seeds)):
             counts[kind or ("cut" if "CUT" in report else "agreed")] += 1
-            if kind not in (None, "unusable", "timeout"):
+            if kind not in (None, "unusable", "open list", "timeout"):
                 failures.append({"seed": seed, "profile": profile, "kind": kind})
                 print(kind, seed, profile, flush=True)
             elif kind == "unusable" and counts[kind] <= 3:

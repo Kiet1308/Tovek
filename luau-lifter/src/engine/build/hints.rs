@@ -103,7 +103,7 @@ impl Builder<'_, '_> {
     pub(super) fn note_table(&mut self, local: Local, value: Id, values: List) {
         let bare = self.work.bare.take().filter(|&(bare, _)| bare == value || self.is_guessed(value, bare));
         let Some((bare, room)) = bare else { return };
-        self.work.holds[local.index()] = EMPTY_TABLE;
+        self.holds(local, EMPTY_TABLE);
         if room == 0 {
             self.work.hints.empty.push((local, values.start));
         } else {
@@ -122,7 +122,7 @@ impl Builder<'_, '_> {
     pub(super) fn note_store(&mut self, target: Expr) {
         let (Expr::Field { base, .. } | Expr::Index { base, .. }) = target else { return };
         let Expr::Local(local) = self.tree.expr(base) else { return };
-        if self.work.holds[local.index()] != EMPTY_TABLE {
+        if self.held(local) != EMPTY_TABLE {
             return;
         }
         match target {

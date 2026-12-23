@@ -5,7 +5,11 @@
 
 mod walk;
 
-use super::ssa::{self, operands::clobbered, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span};
+use super::{
+    input::Guarded,
+    ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span, operands::clobbered},
+    tree::Lines,
+};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -19,7 +23,7 @@ use crate::{
     },
 };
 use std::sync::OnceLock;
-pub(in crate::engine) use walk::{Facts, walk as facts};
+pub(in crate::engine) use walk::{Facts, GUARDED, Refused, walk as facts};
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -62,6 +66,13 @@ pub(in crate::engine) struct Proto {
     /// Some of its code stands on a line where a function behind it has code:
     /// only then such a copy can be of this one.
     pub lends_lines: bool,
+    /// The lines from its header to its last one, if its code has any.
+    pub reach: Lines,
+    /// The last of them is known to be that of its `end`: one that falls off
+    /// its end returns there.
+    pub ends: bool,
+    /// Types are recorded for its variables.
+    pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
     /// Runs of the side arrays of [`Program`].
@@ -79,6 +90,9 @@ impl Proto {
         loads_library: false,
         shares_lines: false,
         lends_lines: false,
+        reach: Lines { first: 0, last: 0 },
+        ends: false,
+        typed: false,
         creation: NONE,
         lines: Span { start: 0, end: 0 },
         ranges: Span { start: 0, end: 0 },
@@ -191,6 +205,10 @@ pub(in crate::engine) struct Program<'a> {
     pub threads: bool,
     /// Some operation is there that only O1 and O2 write.
     pub optimized: bool,
+    /// The compiler keeps the register of a variable for all of its scope. That
+    /// of Roblox, and of Luau since its bytecode of version 14, gives it to the
+    /// next variable as soon as nothing reads the first any more.
+    pub keeps_registers: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
     /// The host may have put functions of its own in their place.
@@ -203,6 +221,8 @@ pub(in crate::engine) struct Program<'a> {
     jumps: Vec<Jump>,
     /// By string: what a global of this name is.
     globals: Vec<u8>,
+    /// Calls the VM had put a copy of the function beside, by where they stand.
+    pub guarded: Vec<Guarded>,
     /// By slot: see [`Self::holds`].
     held: OnceLock<Vec<Option<ProtoId>>>,
 }
@@ -222,6 +242,9 @@ const WRITTEN: u8 = 8;
 /// A source can call a method so.
 const METHOD: u8 = 16;
 
+/// What the opcodes of Roblox's bytecode are multiplied with.
+const ROBLOX: u8 = 203;
+
 /// No script is so long. Forged tables would make the arrays by line large.
 const LAST_LINE: i32 = 4 * 1024 * 1024;
 
@@ -236,10 +259,12 @@ impl<'a> Program<'a> {
 
     pub fn with(chunk: &'a Chunk<'a>, facts: Facts, key: u8, replaceable: bool) -> Self {
         let texts = texts(&chunk.string_table);
+        let optimized = facts.protos.iter().any(|proto| proto.ops.any(OPTIMIZED));
         let mut this = Self {
             chunk,
             key,
-            optimized: facts.protos.iter().any(|proto| proto.ops.any(OPTIMIZED)),
+            optimized,
+            keeps_registers: key != ROBLOX && (chunk.version < 14 || !optimized),
             protos: facts.protos,
             creations: facts.creations,
             texts,
@@ -255,6 +280,7 @@ impl<'a> Program<'a> {
             slots: facts.slots,
             jumps: facts.jumps,
             globals: facts.globals,
+            guarded: facts.guarded,
             held: OnceLock::new(),
         };
         this.connect();
@@ -476,7 +502,8 @@ impl<'a> Program<'a> {
             found.clear();
             let words = function.instructions.len();
             let mut add = |reg: u8, start: usize, end: usize, name: u32, native: bool| {
-                if start < end && end <= words && reg < function.max_stack_size {
+                // Nothing reads a variable whose range is empty, but it has a name.
+                if (start < end || start == end && name != 0) && end <= words && reg < function.max_stack_size {
                     let (start, end) = (Pc(start as u32), Pc(end as u32));
                     found.push((found.len(), Range { reg: Reg(reg), start, end, name, owner: RangeId::NONE, native }));
                 }

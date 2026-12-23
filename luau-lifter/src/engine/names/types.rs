@@ -9,7 +9,6 @@ use super::{
     Namer,
     pool::Word,
     uses::{Home, Place},
-    vocabulary as w,
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
@@ -302,6 +301,11 @@ impl<'w> Namer<'w> {
     /// Whether the bytecode says what a variable is.
     pub(super) fn is_typed(&mut self, local: Local) -> bool {
         self.type_word(local).is_some() || self.annotation(local).is_some()
+    }
+
+    /// Whether the bytecode records a parameter as one of a type.
+    pub(super) fn is_of(&self, local: Local, tag: u8) -> bool {
+        self.tag(local).is_some_and(|known| known & !LBC_TYPE_OPTIONAL_BIT == tag)
     }
 
     /// What its recorded type calls a variable nothing else names.
