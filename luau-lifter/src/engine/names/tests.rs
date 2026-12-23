@@ -34,6 +34,8 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,
         userdata_type_names: Vec::new(),
+        classes: Vec::new(),
+        first_classes: false,
     };
     let start = Instant::now();
     let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique });

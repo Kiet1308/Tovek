@@ -20,7 +20,9 @@ impl Builder<'_, '_> {
         let expr = if op.code == LOP_NAMECALL {
             Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
         } else {
-            let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
+            // The word above says that the source has no parentheses.
+            let constructs = id.0 != 0 && Word::from(ir.word(OpId(id.0 - 1))).code == LOP_FINCONSTRUCT;
+            let marks = CallMarks { grouped: self.grouped(id, first, list), constructs, ..CallMarks::default() };
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
@@ -154,7 +156,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn bytes(&self, text: Text) -> &[u8] {
-        self.program.chunk.string_table[text.index()]
+        self.tree.text(&self.program.chunk.string_table, text)
     }
 
     /// The path of a library function that nobody can replace; the library is

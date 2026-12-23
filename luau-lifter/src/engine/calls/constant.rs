@@ -98,7 +98,7 @@ pub(super) struct Pool<'a> {
 
 impl<'a> Pool<'a> {
     pub fn new(program: &'a Program<'a>) -> Self {
-        Self { program, texts: Vec::new(), known: None, new: FxHashMap::default() }
+        Self { program, texts: program.chunk.private_texts(), known: None, new: FxHashMap::default() }
     }
 
     /// Library functions are those the compiler folded calls of.

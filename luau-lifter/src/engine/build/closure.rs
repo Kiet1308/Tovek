@@ -5,7 +5,12 @@
 
 use super::*;
 use crate::{
-    deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
+    classes::{NO_BASE, methods},
+    deserializer::{
+        constant::Constant,
+        function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
+    },
+    engine::is_name,
     instruction::Instruction,
 };
 
@@ -72,8 +77,8 @@ impl Builder<'_, '_> {
         self.tree.bindings[captures.start as usize + usize::from(slot)]
     }
 
-    pub(super) fn closure(&mut self, op: OpId, site: SiteId, lines: Lines) -> Id {
-        let site = self.ir.closures[site.index()];
+    /// A function made at an operation.
+    pub(super) fn closure(&mut self, op: OpId, site: Site, lines: Lines) -> Id {
         let start = self.tree.bindings.len();
         for at in site.captures.range() {
             let local = match self.ir.captures[at] {
@@ -85,13 +90,24 @@ impl Builder<'_, '_> {
                     var => self.work.locals[var.index()],
                 },
                 Capture::Parent(slot) => self.upvalue(slot),
+                // Nothing shows that the function has it.
+                Capture::Hidden(slot) => {
+                    let class = match slot {
+                        Some(slot) => self.upvalue(slot),
+                        None => {
+                            let own = self.plan.variable[self.ir.op(op).writes.start as usize];
+                            self.work.locals.get(own.index()).copied().unwrap_or(NO_LOCAL)
+                        }
+                    };
+                    self.tree.bindings.push(class);
+                    continue;
+                }
             };
             self.tree.locals[local.index()].captured = true;
             self.tree.bindings.push(local);
         }
         let captures = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
-        let pc = self.ir.op(op).pc;
-        let child = declare(self.program, self.tree, self.work, site.child, self.function, pc, captures);
+        let child = declare(self.program, self.tree, self.work, site.child, self.function, site.pc, captures);
         // Its `end` is the last line of the statement that makes it.
         self.more.include(Lines::at(self.tree.functions[child.index()].lines.last));
         // One that holds itself is named by the variable it does that with.
@@ -99,6 +115,56 @@ impl Builder<'_, '_> {
         let itself = |capture: &Capture| matches!(*capture, Capture::Value(value) | Capture::Shared(value) if value.0 == own);
         self.tree.functions[child.index()].unnamed &= !self.ir.captures[site.captures.range()].iter().any(itself);
         self.push(Expr::Function(child), lines)
+    }
+
+    /// A class with its methods.
+    pub(super) fn class(&mut self, id: OpId, lines: Lines) -> Id {
+        let ir = self.ir;
+        let op = ir.op(id);
+        let Some(Constant::ClassShape(shape)) = ir.constant(id) else {
+            self.fail(id, "a class without a shape");
+            return self.push(Expr::Nil, lines);
+        };
+        let word = Word::from(ir.word(id));
+        let base = if word.b == NO_BASE { NONE } else { self.read(id, 0) };
+        if base != NONE && !self.names_a_class(base) {
+            self.fail(id, "a superclass no source can name");
+        }
+        let first = self.program.chunk.string_table.len() + self.program.chunk.classes[shape.class].private;
+        let private = |number: usize| Text((first + number) as u32);
+        let fields = usize::from(shape.private_fields);
+        let mut members = Vec::with_capacity(shape.fields.len() + fields + ir.sites(op).len());
+        for &name in &shape.fields {
+            members.push(Member { name: self.text(id, ir.constants.get(name)), private: false, method: NONE });
+        }
+        members.extend((0..fields).map(|number| Member { name: private(number), private: true, method: NONE }));
+        for (site, method) in ir.sites(op).iter().zip(methods(ir.code, op.pc.index())) {
+            let method = Word::from(ir.code[method.member]);
+            let hidden = method.b != 0;
+            let name = if hidden { private(fields + method.aux as usize) } else { self.text(id, ir.constants.get(method.aux as usize)) };
+            let function = self.closure(id, *site, lines);
+            if let Expr::Function(function) = self.tree.expr(function) {
+                self.tree.functions[function.index()].unnamed = false;
+            }
+            members.push(Member { name, private: hidden, method: function });
+        }
+        let start = self.tree.members.len();
+        self.tree.members.extend_from_slice(&members);
+        let members = List { start: start as u32, len: members.len() as u32 };
+        let name = self.text(id, ir.constants.get(shape.name));
+        self.tree.classes.push(Class { name, open: word.c != 0, base, members });
+        self.classes += 1;
+        self.push(Expr::Class(self.tree.classes.len() as u32 - 1), lines)
+    }
+
+    /// `extends A`, `extends A.B` or `extends A[key]`.
+    fn names_a_class(&self, base: Id) -> bool {
+        let name = |id: Id| match self.tree.expr(id) {
+            Expr::Local(_) => true,
+            Expr::Global(name) => is_name(self.bytes(name)),
+            _ => false,
+        };
+        name(base) || matches!(self.tree.expr(base), Expr::Field { base, .. } | Expr::Index { base, .. } if name(base))
     }
 
     /// The function a closure made at `pc` of `home` is, and the variable that

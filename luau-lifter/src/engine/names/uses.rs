@@ -409,6 +409,20 @@ impl<'t> Census<'t> {
                 let values = tree.list(values);
                 let names = &tree.bindings[names.range()];
                 if let (&[name], &[value]) = (names, values)
+                    && let Expr::Class(class) = tree.expr(value)
+                {
+                    // So can the methods of a class make its objects.
+                    if let Some(base) = tree.classes[class as usize].base() {
+                        self.value(base);
+                    }
+                    let visible = self.tick();
+                    self.declare(name, Home::Local { top: self.top }, visible);
+                    self.set(name, value, node, 0, DECLARED);
+                    self.methods(value, class);
+                    self.drain();
+                    return true;
+                }
+                if let (&[name], &[value]) = (names, values)
                     && let Expr::Function(function) = tree.expr(value)
                 {
                     // `local function f` can call itself.
@@ -715,6 +729,12 @@ impl<'t> Census<'t> {
                 self.arguments(id, args, count);
             }
             Expr::Function(function) => self.function(function),
+            Expr::Class(class) => {
+                if let Some(base) = tree.classes[class as usize].base() {
+                    self.operand(base, Kind::Other, NONE, NONE, 0, 0);
+                }
+                self.methods(id, class);
+            }
             Expr::Table { items } => {
                 for item in &tree.items[items.range()] {
                     match item.key {
@@ -775,6 +795,18 @@ impl<'t> Census<'t> {
                 self.operand(other, Kind::Other, NONE, NONE, 0, 0);
             }
             _ => {}
+        }
+    }
+
+    fn methods(&mut self, id: Id, class: u32) {
+        let tree = self.tree;
+        for member in &tree.members[tree.classes[class as usize].members.range()] {
+            if member.method != NONE
+                && let Expr::Function(function) = tree.expr(member.method)
+            {
+                self.functions[function.index()].place = Place::Entry(id, member.name);
+                self.stack.push(member.method);
+            }
         }
     }
 

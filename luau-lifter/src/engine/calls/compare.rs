@@ -1305,7 +1305,8 @@ pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
             };
             key(op.code, 0, [method, op.reads.len() as u32, packs(op.consumes)])
         }
-        LOP_NEWCLASSMEMBER => key(op.code, 0, [name(word.aux), 0, 0]),
+        // One in a copy is another class.
+        LOP_NEWCLASS => key(op.code, 0, [ir.proto, op.pc.0, 0]),
         LOP_CALL => key(op.code, 0, [op.reads.len() as u32, packs(op.consumes), 0]),
         LOP_CONCAT | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => {
             key(op.code, 0, [op.reads.len() as u32, op.writes.len() as u32, 0])

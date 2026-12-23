@@ -9,6 +9,7 @@
 
 mod builtins;
 mod bytecode_validate;
+mod classes;
 mod deserializer;
 pub mod engine;
 mod instruction;

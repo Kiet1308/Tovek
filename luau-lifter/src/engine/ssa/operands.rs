@@ -2,10 +2,13 @@
 //! [`Op::reads`] and [`Op::writes`].
 
 use super::{decode::Word, *};
+use crate::classes::{NO_BASE, methods};
 
 pub(super) trait Frame {
     fn read(&mut self, reg: u8);
     fn write(&mut self, reg: u8);
+    /// Something the source does not show is written there.
+    fn lose(&mut self, reg: u8);
 }
 
 /// What most operations are: up to three registers read and one written.
@@ -112,9 +115,17 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         return;
     }
     match word.code {
-        LOP_NEWCLASSMEMBER => {
-            frame.read(a);
-            frame.read(c);
+        LOP_CONSTRUCT => frame.write(a),
+        LOP_NEWCLASS => {
+            if b != NO_BASE {
+                frame.read(b);
+            }
+            // Its methods can take it.
+            frame.write(a);
+            for method in methods(code, op.pc.index()) {
+                frame.lose(Word::from(code[method.closure]).a);
+                taken(&code[method.closure + 1..method.member], frame);
+            }
         }
         LOP_CALL | LOP_CALLFB => {
             frame.read(a);
@@ -149,11 +160,7 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
             // It has itself before it takes what it captures.
             frame.write(a);
-            for capture in &code[op.pc.index() + 1..op.end.index()] {
-                if let Instruction::BC { a: 0 | 1, b, .. } = *capture {
-                    frame.read(b);
-                }
-            }
+            taken(&code[op.pc.index() + 1..op.end.index()], frame);
         }
         LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => frame.read(a),
         LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => {
@@ -165,6 +172,15 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
     }
     if let Form::Boolean(comparison) = op.form {
         frame.write(comparison.result.0);
+    }
+}
+
+/// The registers CAPTUREs read.
+fn taken(captures: &[Instruction], frame: &mut impl Frame) {
+    for capture in captures {
+        if let Instruction::BC { a: 0 | 1, b, .. } = *capture {
+            frame.read(b);
+        }
     }
 }
 
@@ -184,7 +200,7 @@ pub(super) fn clobbered(word: Word) -> (u8, u8) {
 const WRITES: Ops = Ops::of(&[
     LOP_LOADNIL, LOP_LOADB, LOP_LOADN, LOP_LOADK, LOP_LOADKX, LOP_MOVE, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_GETIMPORT,
     LOP_GETTABLE, LOP_GETTABLEKS, LOP_GETUDATAKS, LOP_GETTABLEN, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_NEWTABLE,
-    LOP_DUPTABLE, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_ADDK, LOP_SUBK, LOP_MULK,
+    LOP_DUPTABLE, LOP_NEWCLASS, LOP_CONSTRUCT, LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_MOD, LOP_POW, LOP_IDIV, LOP_ADDK, LOP_SUBK, LOP_MULK,
     LOP_DIVK, LOP_MODK, LOP_POWK, LOP_IDIVK, LOP_SUBRK, LOP_DIVRK, LOP_AND, LOP_OR, LOP_ANDK, LOP_ORK, LOP_CONCAT,
     LOP_NOT, LOP_MINUS, LOP_LENGTH,
 ]);

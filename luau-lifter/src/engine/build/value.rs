@@ -156,7 +156,8 @@ impl Builder<'_, '_> {
             }
             LOP_GETIMPORT => return self.import(id, word.aux, lines),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => self.path(id, word),
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, lines),
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, ir.sites(op)[0], lines),
+            LOP_NEWCLASS => return self.class(id, lines),
             LOP_NEWTABLE | LOP_DUPTABLE => {
                 let items = self.items(id, &[]);
                 let table = self.push(Expr::Table { items }, lines);

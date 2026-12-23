@@ -167,7 +167,7 @@ const CONTROL: Ops = Ops::of(&[
 /// The second operand of `AND` and `OR` may say nothing, and one operand can be
 /// all that a `for` goes over.
 const PARTICULAR: Ops =
-    Ops::of(&[LOP_AND, LOP_OR, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT]);
+    Ops::of(&[LOP_AND, LOP_OR, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT, LOP_NEWCLASS]);
 
 /// Comparisons that Luau turns round: `b > a` is `a < b`.
 const RELATIONS: Ops = Ops::of(&[LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE]);
@@ -471,7 +471,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             _ => {}
         }
         // A closure takes variables, not what is in them.
-        let count = if op.closure.known() { 0 } else { op.reads.len() };
+        let count = ir.evaluated(op);
         for index in (0..op.reads.len()).filter(|&index| index < from || index >= count) {
             self.plan.reads[reads.start + index] = self.operand(ir.operands(id)[index]).0;
         }

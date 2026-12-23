@@ -124,8 +124,7 @@ impl Checker<'_, '_> {
             }
         }
         if op.closure.known() && self.printed(id) {
-            let site = self.ir.closures[op.closure.index()];
-            for &capture in &self.ir.captures[site.captures.range()] {
+            for &capture in self.ir.taken(op) {
                 if let Capture::Shared(value) = capture {
                     let from = self.work.copies[value.index()].from;
                     let var = self.plan.variable[from.index()];
@@ -225,9 +224,8 @@ impl Checker<'_, '_> {
     /// What a closure takes. It reads copies now; what it shares it only knows.
     pub(super) fn captured(&mut self, id: OpId) -> Result<(), Fault> {
         let op = self.ir.op(id);
-        let captures = self.ir.closures[op.closure.index()].captures;
-        let mut index = op.reads.start as usize;
-        for &capture in &self.ir.captures[captures.range()] {
+        let mut index = op.reads.start as usize + self.ir.evaluated(op);
+        for &capture in self.ir.taken(op) {
             let (Capture::Value(raw) | Capture::Shared(raw)) = capture else { continue };
             let wanted = self.plan.reads[index];
             index += 1;

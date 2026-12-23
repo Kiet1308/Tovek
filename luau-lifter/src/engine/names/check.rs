@@ -11,7 +11,7 @@ use crate::engine::tree::{Expr, FnId, Id, Key, List, Local, NONE, Stmt, Tree};
 /// What is wrong with the names of a tree, one line for each kind and name.
 pub(in crate::engine) fn misread(tree: &Tree, names: &Names, strings: &[&[u8]]) -> Vec<String> {
     let mut scopes =
-        Scopes { tree, names, strings, bound: FxHashMap::default(), declared: Vec::new(), found: Vec::new() };
+        Scopes { tree, names, strings, bound: FxHashMap::default(), declared: Vec::new(), apart: Vec::new(), found: Vec::new() };
     if !tree.functions.is_empty() {
         scopes.function(FnId(0));
     }
@@ -27,6 +27,8 @@ struct Scopes<'a> {
     /// The variables in scope by name, the innermost last.
     bound: FxHashMap<&'a [u8], Vec<Local>>,
     declared: Vec<&'a [u8]>,
+    /// The names of the classes around that stand apart from their variables.
+    apart: Vec<&'a [u8]>,
     found: Vec<String>,
 }
 
@@ -59,7 +61,7 @@ impl<'a> Scopes<'a> {
     }
 
     fn global(&mut self, name: &[u8]) {
-        if self.bound.get(name).is_some_and(|bound| !bound.is_empty()) {
+        if self.apart.contains(&name) || self.bound.get(name).is_some_and(|bound| !bound.is_empty()) {
             self.say(name, "is a global behind a variable");
         }
     }
@@ -78,6 +80,30 @@ impl<'a> Scopes<'a> {
         });
     }
 
+    /// Where the variable is called otherwise, the class has a name of its own
+    /// within that nothing else can mean there.
+    fn class(&mut self, class: u32, declared: Option<List>) {
+        let tree = self.tree;
+        let of = &tree.classes[class as usize];
+        if let Some(base) = of.base() {
+            self.value(base);
+        }
+        if let Some(names) = declared {
+            self.declare(names);
+        }
+        let name = tree.text(self.strings, of.name);
+        let own = |scopes: &Self, local: Local| tree.text(scopes.strings, scopes.names.of[local.index()]) == name;
+        let apart = declared.is_some_and(|names| !tree.bindings[names.range()].iter().any(|&local| own(self, local)));
+        let outer = self.apart.len();
+        if apart {
+            self.apart.push(name);
+        }
+        for method in tree.methods(class) {
+            self.value(method);
+        }
+        self.apart.truncate(outer);
+    }
+
     fn values(&mut self, list: List) {
         for at in list.range() {
             self.value(self.tree.args[at]);
@@ -90,6 +116,9 @@ impl<'a> Scopes<'a> {
             match self.tree.expr(id) {
                 Expr::Local(local) => {
                     let name = self.tree.text(self.strings, self.names.of[local.index()]);
+                    if self.apart.contains(&name) {
+                        self.say(name, "stands behind a class");
+                    }
                     match self.bound.get(name).and_then(|bound| bound.last()) {
                         Some(&bound) if bound == local => {}
                         Some(_) => self.say(name, "stands behind another"),
@@ -105,6 +134,7 @@ impl<'a> Scopes<'a> {
                     self.global(b"Vector3");
                 }
                 Expr::Function(function) => self.function(function),
+                Expr::Class(class) => self.class(class, None),
                 Expr::Table { items } => {
                     for item in &self.tree.items[items.range()] {
                         if let Key::Value(key) = item.key {
@@ -135,6 +165,13 @@ impl<'a> Scopes<'a> {
                 let function = names.len == 1
                     && matches!(self.tree.list(values), [value]
                     if matches!(self.tree.expr(*value), Expr::Function(_)));
+                if let &[value] = self.tree.list(values)
+                    && let Expr::Class(class) = self.tree.expr(value)
+                {
+                    // Its name is there for the methods, but not for what it extends.
+                    self.class(class, Some(names));
+                    return;
+                }
                 if function {
                     self.declare(names);
                 }

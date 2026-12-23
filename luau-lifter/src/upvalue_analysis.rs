@@ -1509,6 +1509,8 @@ mod tests {
             functions: vec![root, child],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1556,6 +1558,8 @@ mod tests {
             functions: vec![root, child],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1617,6 +1621,8 @@ mod tests {
             functions: vec![root, child],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         let raw = RawUpvalueAnalysis::build(&chunk);
@@ -1662,6 +1668,8 @@ mod tests {
             functions: vec![root, child],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
         let raw = RawUpvalueAnalysis::build(&chunk);
         let position = |byte_offset, line_one_based| DecompiledPosition {
@@ -1757,6 +1765,8 @@ mod tests {
             functions: vec![root, child],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1796,6 +1806,8 @@ mod tests {
             functions: vec![proto],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         let prototype = &RawUpvalueAnalysis::build(&chunk).prototypes[0];
@@ -1837,6 +1849,8 @@ mod tests {
             functions: vec![proto],
             main: 0,
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         };
 
         assert_eq!(

@@ -172,6 +172,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         const MANY: u32 = 5;
         match self.tree.expr(id) {
             Expr::Function(function) => !self.tree.functions[function.index()].body.is_empty(),
+            Expr::Class(_) => true,
             Expr::Table { items } => {
                 items.len >= MANY
                     || self.tree.items[items.range()].iter().any(|item| match self.tree.expr(item.value) {
@@ -324,7 +325,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    fn name(&self, local: Local) -> &[u8] {
+    pub(super) fn name(&self, local: Local) -> &[u8] {
         self.text_of(self.names.of[local.index()])
     }
 
@@ -444,6 +445,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 | Expr::String(_)
                 | Expr::Table { .. }
                 | Expr::Function(_)
+                | Expr::Class(_)
                 | Expr::VarArg => return false,
                 Expr::Unary { op, value } if !self.unary_groups(op, value) => {
                     place = Place::Alone;
@@ -881,7 +883,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- assignments
 
-    fn target(&mut self, id: Id) -> Print {
+    pub(super) fn target(&mut self, id: Id) -> Print {
         match self.tree.expr(id) {
             Expr::Local(local) => self.local(local, Role::Target),
             _ => return self.value(id),
@@ -892,6 +894,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn declare(&mut self, names: List, values: List, bare: bool) -> Print {
         let names = &self.tree.bindings[names.range()];
         let values = self.tree.list(values);
+        if let (&[name], &[value]) = (names, values)
+            && let Expr::Class(class) = self.tree.expr(value)
+        {
+            return self.declare_class(name, class);
+        }
         if let (&[name], &[value]) = (names, values)
             && self.names_its_function(value)
         {
@@ -913,6 +920,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn assign(&mut self, targets: List, values: List) -> Print {
         let targets = self.tree.list(targets);
         let values = self.tree.list(values);
+        if let (&[target], &[value]) = (targets, values)
+            && let Expr::Class(class) = self.tree.expr(value)
+        {
+            return self.store_class(target, class);
+        }
         if let (&[target], &[value]) = (targets, values)
             && self.names_its_function(value)
             && self.is_name(target, value)
@@ -1068,7 +1080,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// The body on lines of its own, from behind the `)` to the `end`.
-    fn body(&mut self, function: &Function) -> Print {
+    pub(super) fn body(&mut self, function: &Function) -> Print {
         if function.body.is_empty() {
             self.put(" end");
             return Ok(());
@@ -1088,7 +1100,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// The parameters without the first `skip`, the `)` and the type of the
     /// result.
-    fn parameters(&mut self, function: &Function, skip: usize) -> Print {
+    pub(super) fn parameters(&mut self, function: &Function, skip: usize) -> Print {
         let parameters = &self.tree.bindings[function.parameters.range()][skip..];
         let on_line = |p: &mut Self| {
             for (at, &parameter) in parameters.iter().enumerate() {

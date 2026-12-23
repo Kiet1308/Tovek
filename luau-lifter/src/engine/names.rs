@@ -16,6 +16,7 @@ mod learned;
 mod links;
 mod methods;
 mod own;
+mod private;
 mod registers;
 mod roles;
 mod spell;
@@ -40,7 +41,7 @@ use self::{
     own::{Is, Values},
     uses::{Census, Home, Kind, Place, bare},
 };
-use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary};
+use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary, Variable};
 use crate::deserializer::chunk::Chunk;
 
 /// The name of every variable of a [`Tree`].
@@ -90,17 +91,10 @@ pub(in crate::engine) struct Input<'a> {
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
 /// and the annotations.
 pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
-    let mut namer = Namer::new(tree, input.chunk);
-    (namer.receivers, namer.tables) = methods::receivers(&namer);
-    namer.script = input.script.and_then(script_module_hint);
-    namer.facts();
-    links::meet(&mut namer);
-    for round in 0..3 {
-        if round != 0 && !links::follow(&mut namer) && round == 2 {
-            break;
-        }
-        namer.decide(round != 0);
+    if !input.chunk.classes.is_empty() {
+        private::spell(tree, input);
     }
+    let mut namer = guessed(tree, input);
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide(true);
@@ -131,6 +125,22 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
         tree.functions[function.index()].method = true;
     }
     Names { of, said }
+}
+
+/// What the evidence says of every variable.
+fn guessed<'t>(tree: &'t Tree, input: &Input<'t>) -> Namer<'t> {
+    let mut namer = Namer::new(tree, input.chunk);
+    (namer.receivers, namer.tables) = methods::receivers(&namer);
+    namer.script = input.script.and_then(script_module_hint);
+    namer.facts();
+    links::meet(&mut namer);
+    for round in 0..3 {
+        if round != 0 && !links::follow(&mut namer) && round == 2 {
+            break;
+        }
+        namer.decide(round != 0);
+    }
+    namer
 }
 
 /// A name in the [`Pool`]: equal ids are equal names.
@@ -490,7 +500,8 @@ impl<'t> Namer<'t> {
     fn facts(&mut self) {
         for at in 0..self.census.order.len() {
             let local = self.census.order[at];
-            let recorded = self.tree.locals[local.index()].debug;
+            let Variable { debug, class, .. } = self.tree.locals[local.index()];
+            let recorded = if debug != 0 { debug } else { class };
             let (text, rank, why) = if recorded != 0 {
                 (Text(recorded - 1), RECORDED, Reason::Recorded)
             } else if let Some(function) = self.function_in(local)

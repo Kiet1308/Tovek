@@ -5,6 +5,7 @@
 
 use super::ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span};
 use crate::{
+    classes::HIDDEN,
     deserializer::{
         chunk::Chunk,
         constant::Constant,
@@ -148,6 +149,9 @@ pub(in crate::engine) enum Captured {
     Value(Reg),
     Shared(Reg),
     Parent(u8),
+    /// A class for its private members alone, which the source does not show: the
+    /// one that is declared here, or that of an upvalue.
+    Hidden(Option<u8>),
 }
 
 pub(in crate::engine) struct Program<'a> {
@@ -202,6 +206,19 @@ const NONE: u32 = u32::MAX;
 pub(in crate::engine) fn opcode(instruction: Instruction) -> OpCode {
     match instruction {
         Instruction::BC { op_code, .. } | Instruction::AD { op_code, .. } | Instruction::E { op_code, .. } => op_code,
+    }
+}
+
+impl Captured {
+    /// What a CAPTURE says.
+    pub fn of(word: Instruction) -> Self {
+        let Word { a: kind, b, .. } = Word::from(word);
+        match kind {
+            0 => Self::Value(Reg(b)),
+            1 => Self::Shared(Reg(b)),
+            2 => Self::Parent(b),
+            kind => Self::Hidden((kind & !HIDDEN == 2).then_some(b)),
+        }
     }
 }
 
@@ -326,12 +343,7 @@ impl<'a> Program<'a> {
     pub fn captured(&self, creation: &Creation) -> impl Iterator<Item = Captured> {
         let count = usize::from(self.function(creation.child).num_upvalues);
         let first = creation.pc.index() + 1;
-        self.function(creation.home).instructions[first..first + count].iter().map(|word| match *word {
-            Instruction::BC { a: 0, b, .. } => Captured::Value(Reg(b)),
-            Instruction::BC { a: 1, b, .. } => Captured::Shared(Reg(b)),
-            Instruction::BC { b, .. } => Captured::Parent(b),
-            _ => unreachable!("the input was checked"),
-        })
+        self.function(creation.home).instructions[first..first + count].iter().map(|&word| Captured::of(word))
     }
 
     /// The one function an upvalue is wherever its function is made. Few ask, so
@@ -357,7 +369,7 @@ impl<'a> Program<'a> {
                 for (slot, capture) in slots.zip(&ir.captures[site.captures.range()]) {
                     let function = match *capture {
                         Capture::Value(value) => ir.function(value),
-                        Capture::Shared(_) => None,
+                        Capture::Shared(_) | Capture::Hidden(_) => None,
                         Capture::Parent(outer) => held[self.proto(home).slots.start as usize + usize::from(outer)],
                     };
                     held[slot] = function.filter(|_| first || held[slot] == function);
@@ -595,6 +607,7 @@ impl<'a> Program<'a> {
                 let (constant, root) = match captured {
                     Captured::Value(reg) => (true, root(reg, false)),
                     Captured::Shared(reg) => (false, root(reg, true)),
+                    Captured::Hidden(_) => (true, None),
                     Captured::Parent(outer) => {
                         let outer = slots[slot(creation.home, usize::from(outer))];
                         (outer.readonly, outer.root)

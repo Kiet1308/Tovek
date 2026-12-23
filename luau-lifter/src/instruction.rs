@@ -135,7 +135,8 @@ static OPERATIONS: LazyLock<[Option<(OpCode, Layout)>; 256]> = LazyLock::new(|| 
             // so this is correctness hardening (the v9 corpus is byte-identical).
             // FASTPCALL(89, v14): ABC-form like FASTCALL (A=pcall/xpcall id,
             // B=explicit argument count, C=skip to the following CALL).
-            0..=89 => Layout::Bc,
+            // 90..=94, v100: NEWCLASS CONSTRUCT FINCONSTRUCT GETPRIVATEFIELD SETPRIVATEFIELD.
+            0..=94 => Layout::Bc,
             97 => return Some((OpCode::LOP_NOP, Layout::Bc)),
             _ => return None,
         };

@@ -232,6 +232,9 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         Default::default()
     };
     let mut raw: Vec<_> = (0..program.protos.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+    if recovered.texts.is_empty() {
+        recovered.texts = program.chunk.private_texts();
+    }
     let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;

@@ -693,6 +693,10 @@ impl Frame for Lowest {
     fn write(&mut self, reg: u8) {
         self.0 = self.0.min(reg);
     }
+
+    fn lose(&mut self, reg: u8) {
+        self.write(reg);
+    }
 }
 
 struct Touch {
@@ -736,5 +740,9 @@ impl Frame for Touch {
 
     fn write(&mut self, reg: u8) {
         self.touch(reg, true);
+    }
+
+    fn lose(&mut self, reg: u8) {
+        self.write(reg);
     }
 }

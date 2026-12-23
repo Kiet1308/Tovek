@@ -1,6 +1,7 @@
 //! Words to operations. What Luau writes as one step becomes one operation.
 
 use super::{kinds::USUAL, operands::Shape, *};
+use crate::classes;
 pub(in crate::engine) use crate::instruction::Word;
 
 /// What every operation of a code is, whatever stands beside it.
@@ -78,6 +79,12 @@ impl Builder<'_, '_> {
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 op.form = Form::Dead;
                 *fast = self.fast(pc, op.end.0, word);
+            }
+            LOP_FINCONSTRUCT => op.form = Form::Dead,
+            LOP_NEWCLASS => {
+                if let Some(last) = classes::methods(code, pc as usize).last() {
+                    op.end.0 = last.member as u32 + 2;
+                }
             }
             LOP_NAMECALL | LOP_NAMECALLUDATA => {
                 op.end.0 += 1 + u32::from(opcode(code[op.end.index()]).has_aux());

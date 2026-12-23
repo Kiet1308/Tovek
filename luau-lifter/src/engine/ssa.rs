@@ -294,7 +294,7 @@ const EMPTY: Op = Op {
 fn constant_of(word: Word) -> Option<usize> {
     Some(match word.code {
         LOP_LOADK | LOP_DUPTABLE => word.d as usize,
-        LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASSMEMBER => {
+        LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASS | LOP_CONSTRUCT => {
             word.aux as usize
         }
         // The rest is a cache of the running program.
@@ -314,11 +314,15 @@ pub(in crate::engine) enum Capture {
     Shared(ValueId),
     /// An upvalue of this function.
     Parent(u8),
+    /// See [`program::Captured::Hidden`].
+    Hidden(Option<u8>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Site {
     pub op: OpId,
+    /// The NEWCLOSURE or DUPCLOSURE.
+    pub pc: Pc,
     pub child: ProtoId,
     /// Luau may hand out one object every time (DUPCLOSURE).
     pub shared: bool,
@@ -454,6 +458,37 @@ impl Ir<'_> {
 
     pub fn operands(&self, id: OpId) -> &[ValueId] {
         &self.reads[self.op(id).reads.range()]
+    }
+
+    /// The functions an operation makes: one, or the methods of a class.
+    pub fn sites(&self, op: &Op) -> &[Site] {
+        let Some(sites) = self.closures.get(op.closure.index()..) else { return &[] };
+        let count = if op.code == LOP_NEWCLASS { sites.partition_point(|site| site.op == sites[0].op) } else { 1 };
+        &sites[..count]
+    }
+
+    /// How many of its operands are evaluated: what closures take is a variable,
+    /// and nobody looks what is in it.
+    pub fn evaluated(&self, op: &Op) -> usize {
+        match op.code {
+            LOP_NEWCLASS => usize::from(Word::from(self.code[op.pc.index()]).b != crate::classes::NO_BASE).min(op.reads.len()),
+            _ if op.closure.known() => 0,
+            _ => op.reads.len(),
+        }
+    }
+
+    /// What the function that is made at a word is given.
+    pub fn given(&self, pc: Pc) -> &[Capture] {
+        let site = self.sites(self.op(self.by_pc[pc.index()])).iter().find(|site| site.pc == pc);
+        site.map_or(&[], |site| &self.captures[site.captures.range()])
+    }
+
+    /// What they are given.
+    pub fn taken(&self, op: &Op) -> &[Capture] {
+        match self.sites(op) {
+            [] => &[],
+            [first, .., last] | [first @ last] => &self.captures[first.captures.start as usize..last.captures.end as usize],
+        }
     }
 
     pub fn value(&self, id: ValueId) -> &Value {
@@ -699,6 +734,8 @@ pub(in crate::engine) struct Workspace {
     /// value.
     made: Vec<(RangeId, u32, ValueId)>,
     entered: Vec<restore::Entered>,
+    /// The tables of CONSTRUCT that are not done, and what will be called.
+    constructs: Vec<(OpId, values::Held)>,
     next_range: usize,
     next_entered: usize,
     /// The next word where a range begins or a place is noted.
@@ -802,6 +839,7 @@ pub(in crate::engine) fn build<'a>(
     builder.unthread()?;
     builder.graph()?;
     builder.values()?;
+    builder.constructed()?;
     builder.trim_ranges();
     builder.ir.place_calls(function.line_defined as u32);
     Ok(builder.ir)

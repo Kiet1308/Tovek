@@ -121,8 +121,10 @@ pub(super) fn seen<'x, 'a: 'x>(
                 calls.push((id, Runs::Named(name), 0));
             }
             // A value that several ways bring is not followed.
-            if side.ir.op(op).closure.known() && side.ir.value(ValueId(side.ir.op(op).writes.start)).joined != 0 {
-                handed[side.ir.closures[side.ir.op(op).closure.index()].child.index()] = true;
+            let made = side.ir.op(op);
+            // Nor are the methods of a class.
+            if made.closure.known() && (code == LOP_NEWCLASS || side.ir.value(ValueId(made.writes.start)).joined != 0) {
+                side.ir.sites(made).iter().for_each(|site| handed[site.child.index()] = true);
             }
         }
     }

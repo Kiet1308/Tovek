@@ -10,6 +10,10 @@ use super::{
     operands::{Frame, Shape, operands},
     *,
 };
+use crate::{
+    classes::{NO_BASE, methods},
+    engine::program::Captured,
+};
 
 /// A register holds the value of this number, or a join that waits for a reader
 /// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`].
@@ -50,6 +54,10 @@ impl Frame for Builder<'_, '_> {
     fn write(&mut self, reg: u8) {
         let value = self.make(Reg(reg), self.kind);
         self.held[self.start + usize::from(reg)] = value.0;
+    }
+
+    fn lose(&mut self, reg: u8) {
+        self.held[self.start + usize::from(reg)] = UNSET;
     }
 }
 
@@ -114,6 +122,7 @@ impl Builder<'_, '_> {
         self.work.late.clear();
         self.telling = if self.program.proto(self.ir.proto()).loads_library { ALWAYS | OF_LIBRARY } else { ALWAYS };
         self.work.meetings.clear();
+        self.work.constructs.clear();
         self.work.wanted.clear();
         self.start_ranges();
         self.start_places();
@@ -373,6 +382,8 @@ impl Builder<'_, '_> {
                 // An operand put where the plain call of a fast path wants it.
                 if op.code == LOP_MOVE {
                     self.held[base] = self.held[self.start + usize::from(word.b)];
+                } else if op.code == LOP_FINCONSTRUCT {
+                    self.construct(base)?;
                 }
             }
             Form::Restored(at) => {
@@ -416,7 +427,11 @@ impl Builder<'_, '_> {
                     LOP_CONCAT => (word.b..=word.c).filter(|&reg| reg != word.a).for_each(|reg| {
                         self.held[self.start + usize::from(reg)] = UNSET;
                     }),
-                    LOP_NEWCLOSURE | LOP_DUPCLOSURE => op.closure = self.closure(id, &op, word, reads),
+                    LOP_NEWCLOSURE | LOP_DUPCLOSURE => op.closure = self.closure(id, op.pc.index(), op.end.index(), &mut { reads }),
+                    LOP_DUPTABLE if word.code == LOP_CONSTRUCT => {
+                        self.work.constructs.push((id, self.held[self.start + usize::from(word.b)]));
+                    }
+                    LOP_NEWCLASS => op.closure = self.class(id, pc as usize, reads + usize::from(word.b != NO_BASE)),
                     LOP_RETURN if !self.ir.restored.is_empty() && !takes => op.consumes = self.returned(id, reads),
                     _ => {}
                 }
@@ -501,10 +516,12 @@ impl Builder<'_, '_> {
         id
     }
 
-    /// What it captures was read just now, in the order of the words.
-    fn closure(&mut self, id: OpId, op: &Op, word: Word, mut read: usize) -> SiteId {
+    /// The function a word makes, with the CAPTUREs behind it up to `end`. What it
+    /// takes was read just now, in the order of the words, from `read` on.
+    fn closure(&mut self, id: OpId, pc: usize, end: usize, read: &mut usize) -> SiteId {
         let ir = &mut self.ir;
-        let shared = op.code == LOP_DUPCLOSURE;
+        let word = Word::from(ir.code[pc]);
+        let shared = word.code == LOP_DUPCLOSURE;
         let child = if shared {
             match self.function.constants[word.d as usize] {
                 crate::deserializer::constant::Constant::Closure(child) => child,
@@ -514,25 +531,73 @@ impl Builder<'_, '_> {
             self.function.functions[word.d as usize]
         };
         let start = ir.captures.len();
-        for capture in &ir.code[op.pc.index() + 1..op.end.index()] {
-            let Word { a: kind, b, .. } = Word::from(*capture);
-            ir.captures.push(match kind {
-                2 => Capture::Parent(b),
-                kind => {
-                    let value = ir.reads[read];
-                    read += 1;
-                    if kind == 0 { Capture::Value(value) } else { Capture::Shared(value) }
-                }
+        for &capture in &ir.code[pc + 1..end] {
+            let mut value = || {
+                *read += 1;
+                ir.reads[*read - 1]
+            };
+            ir.captures.push(match Captured::of(capture) {
+                Captured::Value(_) => Capture::Value(value()),
+                Captured::Shared(_) => Capture::Shared(value()),
+                Captured::Parent(slot) => Capture::Parent(slot),
+                Captured::Hidden(slot) => Capture::Hidden(slot),
             });
         }
         let site = SiteId(ir.closures.len() as u32);
         ir.closures.push(Site {
             op: id,
+            pc: Pc(pc as u32),
             child: ProtoId(child as u32),
             shared,
             captures: Span::between(start, ir.captures.len()),
         });
         site
+    }
+
+    /// The methods of the class that is made at a word: the first of them.
+    fn class(&mut self, id: OpId, pc: usize, mut read: usize) -> SiteId {
+        let code = self.ir.code;
+        let first = self.ir.closures.len();
+        for method in methods(code, pc) {
+            self.closure(id, method.closure, method.member, &mut read);
+        }
+        if self.ir.closures.len() == first { SiteId::NONE } else { SiteId(first as u32) }
+    }
+
+    /// The table of `f {...}` is done, in the register at `base`. The next word
+    /// calls what stands before it.
+    fn construct(&mut self, base: usize) -> Result<(), Fault> {
+        let made = self.ir.values.get(self.held[base] as usize).map(|value| value.definition);
+        let whole = match made {
+            Some(Definition::Result(table)) if Word::from(self.ir.word(table)).code == LOP_CONSTRUCT => {
+                self.work.constructs.pop() == Some((table, self.held[base - 1]))
+            }
+            Some(Definition::Result(table)) => matches!(self.ir.op(table).code, LOP_NEWTABLE | LOP_DUPTABLE),
+            _ => false,
+        };
+        if whole { Ok(()) } else { Err(self.pc.fault("a constructor call taken apart")) }
+    }
+
+    /// Nothing but its own stores and its call sees what CONSTRUCT makes: it may
+    /// be the object already.
+    pub(super) fn constructed(&mut self) -> Result<(), Fault> {
+        if !self.program.proto(self.ir.proto()).ops.has(LOP_CONSTRUCT) {
+            return Ok(());
+        }
+        let ir = &self.ir;
+        let code = |op: OpId| Word::from(ir.word(op)).code;
+        for (at, op) in ir.ops.iter().enumerate() {
+            let called = |index| op.code == LOP_CALL && index == 1 && code(OpId(at as u32 - 1)) == LOP_FINCONSTRUCT;
+            let filled = |index| op.code == LOP_SETTABLEKS && index == 0;
+            let apart = ir.reads[op.reads.range()].iter().enumerate().any(|(index, &value)| {
+                ir.maker(value).is_some_and(|maker| code(maker) == LOP_CONSTRUCT) && !called(index) && !filled(index)
+            });
+            let joined = op.code == LOP_DUPTABLE && !op.writes.is_empty() && ir.values[op.writes.start as usize].joined != 0;
+            if apart || joined && code(OpId(at as u32)) == LOP_CONSTRUCT {
+                return Err(op.pc.fault("a constructor call taken apart"));
+            }
+        }
+        Ok(())
     }
 
     /// Everything is read: give the joins that are needed their inputs and

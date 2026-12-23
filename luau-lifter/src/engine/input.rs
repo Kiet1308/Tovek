@@ -8,10 +8,15 @@ use super::{
     lab::stages::{Stage, timed},
 };
 use crate::{
-    DecompileDiagnostic, DecompileFailure, bytecode_validate,
+    DecompileDiagnostic, DecompileFailure,
+    bytecode_validate::{self, set},
+    classes,
     deserializer::{self, bytecode::Bytecode, chunk::Chunk},
+    op_code::OpCode::{LOP_GETPRIVATEFIELD, LOP_NEWCLASS, LOP_SETPRIVATEFIELD},
 };
 pub(crate) use graph::validate_graph;
+
+const CLASSES: u128 = set(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
 
 pub(super) struct VerifiedChunk<'a>(Chunk<'a>, budget::Expansion);
 
@@ -40,7 +45,7 @@ impl<'a> Input<'a> {
         }
         let decoded = timed(Stage::Read, || deserializer::deserialize(bytes, key))
             .map_err(|err| rejected("invalid_encoding", format!("deserialize: {err}")))?;
-        let chunk = match decoded {
+        let mut chunk = match decoded {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
@@ -53,6 +58,9 @@ impl<'a> Input<'a> {
             let expansion = graph(&seen)?;
             expansion.admit(limits)?;
             spelled::validate(&chunk, &seen).map_err(|err| rejected("unspellable", err))?;
+            if seen.iter().any(|seen| seen.any(CLASSES)) {
+                classes::lower(&mut chunk).map_err(|err| rejected("classes", err))?;
+            }
             bytecode_validate::admit_open_call_order(&chunk, &seen)
                 .map_err(|err| rejected("open_call_order", err))?;
             Ok(Self::Program(VerifiedChunk(chunk, expansion)))

@@ -124,13 +124,14 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// How long the arrays of a tree are.
-struct Mark([usize; 11]);
+struct Mark([usize; 13]);
 
 impl Mark {
     fn of(tree: &Tree) -> Self {
         Self([
             tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
             tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
+            tree.classes.len(), tree.members.len(),
         ])
     }
 
@@ -140,7 +141,7 @@ impl Mark {
 
     /// Takes everything out again that was written since.
     fn restore(&self, tree: &mut Tree, work: &mut Workspace) {
-        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
+        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts, classes, members] = self.0;
         tree.exprs.truncate(exprs);
         tree.expr_lines.truncate(exprs);
         tree.reach.truncate(exprs);
@@ -155,6 +156,8 @@ impl Mark {
         tree.functions.truncate(functions);
         tree.vectors.truncate(vectors);
         tree.texts.truncate(texts);
+        tree.classes.truncate(classes);
+        tree.members.truncate(members);
         tree.restored.truncate(tree.restored.partition_point(|&(call, _)| (call.0 as usize) < exprs));
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
@@ -180,6 +183,7 @@ impl Workspace {
         self.lost.clear(program.protos.len());
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
+        tree.first_classes = program.chunk.first_classes;
         tree.begin(program.distinct_lines != 0);
     }
 
@@ -214,6 +218,8 @@ pub(super) struct Builder<'x, 'a> {
     plain: bool,
     next_loop: usize,
     next_tail: usize,
+    /// Classes that no statement has taken yet.
+    classes: u32,
     fault: Option<Fault>,
 }
 
@@ -246,6 +252,7 @@ pub(in crate::engine) fn function<'a>(
         plain: ir.foreign.is_empty() && ir.blocks.iter().all(|block| block.live),
         next_loop: 0,
         next_tail: 0,
+        classes: 0,
         fault: None,
     };
     builder.start();
@@ -254,6 +261,9 @@ pub(in crate::engine) fn function<'a>(
     }
     builder.enter(BlockId(ir.blocks.len() as u32));
     let body = builder.close_block(0, Around::Function);
+    if builder.classes != 0 {
+        builder.fail(OpId(0), "a class where no source has one");
+    }
     if let Some(fault) = builder.fault {
         mark.restore(tree, work);
         return Err(fault);

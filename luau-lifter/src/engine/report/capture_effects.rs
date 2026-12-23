@@ -246,6 +246,8 @@ mod tests {
             functions,
             string_table: Vec::new(),
             userdata_type_names: Vec::new(),
+            classes: Vec::new(),
+            first_classes: false,
         }
     }
     fn chain(mode: u8, writes_leaf: bool) -> Chunk<'static> {

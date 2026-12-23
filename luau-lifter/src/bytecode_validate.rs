@@ -1,6 +1,7 @@
 //! Validate bytecode indices before any analysis follows them. Parser success
 //! only proves serialization, not that register/constant/branch operands exist.
 use crate::{
+    classes,
     deserializer::{chunk::Chunk, constant::Constant, function::Function},
     instruction::{Instruction, Word},
     op_code::OpCode::{self, *},
@@ -75,7 +76,7 @@ mod tests {
 
     fn chunk(instructions: Vec<Instruction>, constants: Vec<Constant>) -> Chunk<'static> {
         let is_vararg = matches!(instructions[0], Instruction::BC { op_code: LOP_PREPVARARGS, .. });
-        Chunk { version: 9, main: 0, string_table: vec![], userdata_type_names: vec![],
+        Chunk { version: 9, main: 0, string_table: vec![], userdata_type_names: vec![], classes: vec![], first_classes: false,
             functions: vec![Function { max_stack_size: 8, num_parameters: 0, num_upvalues: 0,
                 is_vararg, flags: 0, instructions, constants, functions: vec![], line_defined: 0,
                 function_name: 0, line_gap_log2: None, line_info_delta: None, abs_line_info_delta: None,
@@ -337,6 +338,8 @@ struct Checker<'c> {
     whole: Vec<Whole>,
     /// Behind the captures of the last closure.
     captured: usize,
+    /// Behind the methods of the last class.
+    declared: usize,
     names: Vec<usize>,
 }
 
@@ -346,7 +349,7 @@ pub(crate) fn validate(chunk: &Chunk) -> Result<Vec<Seen>, String> {
         return Err("the main function has upvalues, which nothing gives it".into());
     }
     let (targets, whole, names) = (Vec::new(), Vec::new(), Vec::new());
-    let mut checker = Checker { chunk, id: 0, function: first, size: 0, targets, whole, captured: 0, names };
+    let mut checker = Checker { chunk, id: 0, function: first, size: 0, targets, whole, captured: 0, declared: 0, names };
     chunk.functions.iter().enumerate().map(|(id, function)| {
         (checker.id, checker.function, checker.size) = (id, function, usize::from(function.max_stack_size));
         checker.check()
@@ -375,7 +378,7 @@ impl<'c> Checker<'c> {
         self.targets.clear();
         self.targets.resize(code.len() / 64 + 1, 0);
         self.whole.clear();
-        self.captured = 0;
+        (self.captured, self.declared) = (0, 0);
         let size = u16::from(function.max_stack_size);
         let mut seen = Seen::default();
         let mut pc = 0;
@@ -637,10 +640,44 @@ impl<'c> Checker<'c> {
                 self.register(pc, a + 2 + (aux & 255))?;
                 self.target(code, pc, d)?;
             }
+            LOP_NEWCLASS => {
+                let end = classes::declaration(self.chunk, self.function, pc).map_err(|what| format!("prototype {}, pc {pc}: {what}", self.id))?;
+                self.declared = end;
+                self.whole.push(Whole { pc, words: pc + 2..end });
+            }
+            // One for each method, right behind what makes the class.
             LOP_NEWCLASSMEMBER => {
+                if pc >= self.declared {
+                    return Err(self.error(pc, "class member outside of its class"));
+                }
+            }
+            LOP_CONSTRUCT => {
                 self.register(pc, a)?;
-                self.register(pc, c)?;
-                self.string(pc, aux)?;
+                self.register(pc, b)?;
+                template(&self.function.constants, aux, &mut self.names)
+                    .map_err(|what| format!("prototype {}, pc {pc}: CONSTRUCT {what}", self.id))?;
+            }
+            LOP_FINCONSTRUCT => {
+                match code.get(pc + 1) {
+                    Some(&Instruction::BC { op_code: LOP_CALL, a: callee, b: 2, .. }) if usize::from(callee) + 1 == a && c == 0 => {}
+                    _ => return Err(self.error(pc, "constructor call")),
+                }
+                self.whole.push(Whole { pc, words: pc + 1..pc + 2 });
+            }
+            LOP_GETPRIVATEFIELD | LOP_SETPRIVATEFIELD => {
+                self.register(pc, a)?;
+                self.register(pc, b)?;
+                if c >= usize::from(self.function.num_upvalues) || aux >> if word.code == LOP_GETPRIVATEFIELD { 10 } else { 8 } != 0 {
+                    return Err(self.error(pc, "private member"));
+                }
+                if aux & classes::NAMECALL != 0 {
+                    self.register(pc, a + 1)?;
+                    match code.get(pc + 2) {
+                        Some(Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, a, .. }) if *a == word.a => {}
+                        _ => return Err(self.error(pc, "method call")),
+                    }
+                    self.whole.push(Whole { pc, words: pc + 2..pc + 3 });
+                }
             }
             LOP_PREPVARARGS if pc != 0 => return Err(self.error(pc, "PREPVARARGS")),
             LOP_BREAK => return Err(self.error(pc, "debugger BREAK (original instruction unavailable)")),

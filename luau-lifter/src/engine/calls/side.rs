@@ -326,10 +326,7 @@ impl<'a> Side<'a> {
 
     /// What an operation captures.
     pub fn captures(&self, id: OpId) -> &[Capture] {
-        match self.ir.closures.get(self.ir.op(id).closure.index()) {
-            Some(site) => &self.ir.captures[site.captures.range()],
-            None => &[],
-        }
+        self.ir.taken(self.ir.op(id))
     }
 
     /// What reading a value at some point gives, copies seen through.

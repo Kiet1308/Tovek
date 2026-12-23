@@ -116,6 +116,9 @@ impl Builder<'_, '_> {
             Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
             _ => {}
         }
+        if let Expr::Class(class) = self.tree.expr(expr) {
+            self.holds_class(local, class);
+        }
         if self.declares(value, at) {
             let names = self.names(&[local]);
             // A nil that nothing reads only says that the variable is there.
@@ -128,6 +131,15 @@ impl Builder<'_, '_> {
         }
         self.tree.locals[local.index()].assigned = true;
         self.assign(Expr::Local(local), expr, lines);
+    }
+
+    /// `class A` stores into an `A`: a variable with such a store is called so.
+    fn holds_class(&mut self, local: Local, class: u32) {
+        let variable = &mut self.tree.locals[local.index()];
+        if variable.class == 0 {
+            variable.class = self.tree.classes[class as usize].name.0 + 1;
+        }
+        self.classes -= 1;
     }
 
     /// `target = value`, or `target op= operand` where the value is made of
@@ -196,6 +208,11 @@ impl Builder<'_, '_> {
             LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL => {
                 let target = self.target(id);
                 let value = self.read(id, op.reads.len() - 1);
+                match (self.tree.expr(value), target) {
+                    (Expr::Class(class), Expr::Local(local)) => self.holds_class(local, class),
+                    (Expr::Class(class), Expr::Global(name)) if self.tree.classes[class as usize].name == name => self.classes -= 1,
+                    _ => {}
+                }
                 self.assign(target, value, lines);
             }
             // A statement stands between the items and their table.

@@ -1,4 +1,8 @@
-use super::{Read, Reader, function::Function};
+use super::{
+    Read, Reader,
+    bytecode::{CLASSES, FIRST_CLASSES},
+    function::Function,
+};
 
 #[derive(Debug)]
 pub struct Chunk<'a> {
@@ -12,9 +16,32 @@ pub struct Chunk<'a> {
     /// type tags (`LBC_TYPE_TAGGED_USERDATA_BASE + index`), keyed by that
     /// zero-based index.
     pub userdata_type_names: Vec<(u8, &'a [u8])>,
+    /// The classes of the source, once the input was looked at.
+    pub classes: Vec<Class>,
+    /// They are of the first kind: `class A` is a constant that all of the script
+    /// sees, and `A.new` makes an object.
+    pub first_classes: bool,
+}
+
+/// A class of the source. Copies of the code around it make it again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Class {
+    /// The class a method of which it is written in.
+    pub around: Option<usize>,
+    /// The first of its private fields among all private members of the chunk;
+    /// its private methods follow. Their names stand behind the string table.
+    pub private: usize,
+    pub private_fields: u8,
+    pub private_methods: u8,
 }
 
 impl<'a> Chunk<'a> {
+    /// A place for the name of each private member, behind the string table.
+    pub(crate) fn private_texts(&self) -> Vec<Box<str>> {
+        let count = self.classes.iter().map(|class| usize::from(class.private_fields) + usize::from(class.private_methods)).sum();
+        vec!["".into(); count]
+    }
+
     pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
         let types_version = reader.byte()?;
         if types_version > 3 {
@@ -41,6 +68,8 @@ impl<'a> Chunk<'a> {
             Function::parse(&mut Reader::new(reader.take(size)?), encode_key, version)
         })?;
         let main = reader.number()?;
-        Ok(Self { version, string_table, functions, main, userdata_type_names })
+        let first_classes = version == FIRST_CLASSES;
+        let version = if first_classes { CLASSES } else { version };
+        Ok(Self { version, string_table, functions, main, userdata_type_names, classes: Vec::new(), first_classes })
     }
 }

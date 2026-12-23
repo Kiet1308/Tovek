@@ -99,10 +99,16 @@ impl Checker<'_, '_> {
 
     fn operands(&mut self, id: OpId) -> Result<(), Fault> {
         let op = self.ir.op(id);
+        let mut late = false;
         if op.closure.known() {
+            for at in 0..self.ir.evaluated(op) {
+                late |= self.operand(id, at)?;
+            }
+            if late {
+                self.late(id, 0)?;
+            }
             return self.captured(id);
         }
-        let mut late = false;
         match op.code {
             // The second operand is evaluated only if the first one asks for it,
             // but the bytecode has it already.
@@ -192,7 +198,7 @@ impl Checker<'_, '_> {
     /// The variables among the operands that others change, once the rest is
     /// there.
     pub(super) fn late(&mut self, id: OpId, from: usize) -> Result<(), Fault> {
-        for index in from..self.ir.op(id).reads.len() {
+        for index in from..self.ir.evaluated(self.ir.op(id)) {
             let var = self.plan.variable[self.plan.operands(self.ir.op(id))[index].index()];
             if var.known() && !self.ir.copies_operand(id, index) {
                 self.notice(var, self.ir.operands(id)[index], id)?;
@@ -278,7 +284,7 @@ impl Checker<'_, '_> {
             }
             Act::Statement => {
                 // Those the source has no words for alone.
-                if matches!(op.code, LOP_NEWCLASSMEMBER | LOP_CLOSEUPVALS)
+                if op.code == LOP_CLOSEUPVALS
                     || op.code == LOP_SETLIST && !self.only_filled(id)
                     || !matches!(op.form, Form::Plain | Form::Boolean(_) | Form::Restored(_))
                     || op.effect == Effect::Control
