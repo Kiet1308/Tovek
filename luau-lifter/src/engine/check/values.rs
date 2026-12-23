@@ -295,6 +295,13 @@ impl Checker<'_, '_> {
                 }
                 self.perform(id)?;
                 self.unnamed(id)?;
+                if op.code == LOP_SETLIST && op.consumes.known() {
+                    // The items and the number of each, in a block of their own.
+                    let names = self.work.scope.len() as u32;
+                    self.count(VarId::NONE, id)?;
+                    self.count(VarId::NONE, id)?;
+                    self.forget(names);
+                }
             }
             Act::Compound { read } => self.compound(id, read)?,
             Act::Multiple(at) => self.multiple(id, at)?,
@@ -314,14 +321,13 @@ impl Checker<'_, '_> {
         let ir = self.ir;
         let table = ir.operands(id)[0];
         let maker = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE);
-        !ir.op(id).consumes.known()
-            && maker.is_some_and(|maker| {
-                (maker.0 + 1..id.0).map(OpId).all(|op| {
-                    let reads = ir.operands(op);
-                    let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
-                    !reads[usize::from(fills).min(reads.len())..].contains(&table)
-                })
+        maker.is_some_and(|maker| {
+            (maker.0 + 1..id.0).map(OpId).all(|op| {
+                let reads = ir.operands(op);
+                let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
+                !reads[usize::from(fills).min(reads.len())..].contains(&table)
             })
+        })
     }
 
     /// `local` in front of a statement for the variables that begin with it.
