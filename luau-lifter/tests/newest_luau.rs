@@ -53,6 +53,6 @@ fn a_copy_of_an_unknown_function_is_refused() {
     let at = bytecode.windows(12).rposition(|words| words[0] == 28 && words[8] == 35).expect("a comparison before a product");
     bytecode[at + 8] = 33;
     let refused = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 1, None, Default::default());
-    let message = refused.expect_err("another function").message;
+    let message = refused.expect_err("another function");
     assert!(message.contains("the VM copied a function there"), "{message}");
 }
