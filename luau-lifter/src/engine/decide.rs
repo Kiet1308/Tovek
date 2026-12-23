@@ -23,26 +23,6 @@ mod place;
 mod variables;
 mod webs;
 
-macro_rules! ids {
-    ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
-        $(#[$doc])*
-        #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
-        pub(in crate::engine) struct $name(pub u32);
-
-        impl $name {
-            /// The place of one that is not there.
-            pub const NONE: Self = Self(u32::MAX);
-
-            pub fn index(self) -> usize {
-                self.0 as usize
-            }
-
-            pub fn known(self) -> bool {
-                self != Self::NONE
-            }
-        }
-    )+};
-}
 ids!(
     /// A variable of the function.
     VarId,
@@ -407,10 +387,6 @@ impl Workspace {
         &self.operands
     }
 
-    /// Where the blocks of the function decided last stand.
-    pub fn ranges(&self) -> &Ranges {
-        &self.ranges
-    }
 }
 
 /// Decide a function. A plan in the plain style is right by the way it is

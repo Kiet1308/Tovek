@@ -186,7 +186,6 @@ pub(super) struct Round {
 /// What to take for granted when an operation is looked at again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Assume<'a> {
-    Nothing,
     /// The caller's next operation is this one.
     Same,
     /// It is not: the compiler did it.

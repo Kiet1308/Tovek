@@ -1,6 +1,5 @@
 mod builtins;
 mod bytecode_validate;
-mod capture_effects;
 mod deserializer;
 mod instruction;
 mod op_code;

@@ -38,7 +38,6 @@ use std::cell::{OnceCell, RefCell};
 #[derive(Default)]
 pub(in crate::engine) struct Recovered<'a> {
     calls: Vec<Vec<Restored>>,
-    counts: Vec<u32>,
     /// Strings only an argument has, numbered on behind those of the chunk.
     pub texts: Vec<Box<str>>,
     raw: Vec<Option<Ir<'a>>>,
@@ -50,11 +49,6 @@ impl<'a> Recovered<'a> {
         self.calls.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// How many places call a function that Luau had copied it to.
-    pub fn count(&self, id: ProtoId) -> u32 {
-        self.counts.get(id.index()).copied().unwrap_or(0)
-    }
-
     /// The function without any call put back, if it was built on the way.
     pub fn raw(&mut self, id: ProtoId) -> Option<Ir<'a>> {
         self.raw.get_mut(id.index())?.take()
@@ -64,7 +58,6 @@ impl<'a> Recovered<'a> {
 /// Larger functions are never copied.
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
-const MOST_UPVALUES: usize = 200;
 /// How many functions to compare with a place before looking for ones that do
 /// the same, and how many of those to remember.
 const SOME: usize = 8;
@@ -104,12 +97,8 @@ pub(in crate::engine) fn recover<'a>(
         calls.iter_mut().for_each(|call| hand_on(program, ProtoId(id as u32), call));
     }
     say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
-    let mut counts = vec![0; count];
-    for call in calls.iter().flatten() {
-        counts[call.helper.index()] += 1;
-    }
     let raw = raw.into_iter().map(|side| Some(side.into_inner()??.ir)).collect();
-    Recovered { calls, counts, texts, raw }
+    Recovered { calls, texts, raw }
 }
 
 type Calls = Vec<Vec<Restored>>;
