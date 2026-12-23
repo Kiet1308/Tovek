@@ -222,7 +222,7 @@ fn a_field_that_gets_an_older_value_has_a_variable_for_it() {
 #[test]
 fn a_store_goes_into_a_call_of_constants() {
     let source = output(include_bytes!("fixtures/combined_store_into_a_call_of_constants.luaubc"));
-    assert!(source.contains("\tlocal v = fn(1) -- inferred equivalent call\n\tv[1] = 1\n"), "{source}");
+    assert!(source.contains("\tlocal result = fn(1) -- inferred equivalent call\n\tresult[1] = 1\n"), "{source}");
 }
 
 /// -O2 -g0. Nothing leads to where the function is made, so the code around it
