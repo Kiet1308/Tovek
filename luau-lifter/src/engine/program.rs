@@ -842,6 +842,15 @@ mod tests {
     }
 
     #[test]
+    fn every_text_that_tells_something_is_seen() {
+        assert!(texts(&[b"getfenv"]).environment && texts(&[b"setfenv"]).environment);
+        assert!(texts(&[b"debug"]).debug && texts(&[b"info"]).info && texts(&[b"traceback"]).traceback);
+        let query = |text: &[u8]| texts(&[b"", text]).name_query;
+        assert!([&b"n"[..], b"sn", b"nsl", b"lnaf", b"fan", b"slnaf"].into_iter().all(query));
+        assert!(![&b"s"[..], b"name", b"nx", b"xn", b"slnafs"].into_iter().any(query));
+    }
+
+    #[test]
     fn a_library_is_fixed_until_the_chunk_writes_it() {
         with(SHAPES, |program, _| {
             let main = program.function(program.main());

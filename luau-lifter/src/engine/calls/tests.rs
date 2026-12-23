@@ -56,3 +56,25 @@ fn code_that_does_something_else_is_no_copy() {
     }
     assert!(tried > 30, "{tried}");
 }
+
+/// Functions that do the same are left out for all who ask later, but not those
+/// behind them, and not those that came later.
+#[test]
+fn what_is_left_out_of_a_row_stays_out() {
+    let of = |helper: u32| Start::bare(3, ProtoId(helper));
+    let mut starts = Starts::new(true);
+    starts.add((0..6).map(of));
+    let rest = |starts: &Starts, same: std::ops::Range<u32>| {
+        let mut row = starts.at(3, [0; 3]);
+        let first = row.next().expect("the first").helper.0;
+        row.leave_out(|start| same.contains(&start.helper.0));
+        [first].into_iter().chain(row.map(|start| start.helper.0)).collect::<Vec<_>>()
+    };
+    assert_eq!(rest(&starts, 0..3), [0, 3, 4, 5]);
+    // Known by now, whatever is asked.
+    assert_eq!(rest(&starts, 0..0), [0, 3, 4, 5]);
+    assert_eq!(rest(&starts, 0..5), [0, 5]);
+    starts.add([of(6)]);
+    assert_eq!(rest(&starts, 0..6), [0, 6]);
+    assert_eq!(starts.at(3, [0; 3]).count(), 7);
+}
