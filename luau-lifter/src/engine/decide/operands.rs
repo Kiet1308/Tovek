@@ -232,6 +232,8 @@ impl Operands {
         // `in f()`: the last operands of the header; `helper(a, f())`.
         let listed = given.known()
             && ir.takes_rest(given)
+            // Not where a loop may have come in between.
+            && (is_header(ir.op(given)) || ir.op(given).block == op.block)
             && writes.clone().all(|value| {
                 let named = ir.values[value].range.known() && !is_header(ir.op(given));
                 self.of[value].uses == 1 && self.of[value].reader == given && ir.values[value].joined == 0 && !named
