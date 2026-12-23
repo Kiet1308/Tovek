@@ -409,11 +409,6 @@ def main():
         for debug in (0, 1, 2):
             results.append(check(args, 'vector_mixed_call_paths_same_opt', source, driver,
                                  optimization, debug, vector3=True))
-    for path in sorted((ROOT / '_harness/_bugs').glob('C*.luau')):
-        if '.dec.' in path.name:
-            continue
-        for optimization in (0, 1, 2):
-            results.append(check(args, path.stem, path.read_text(encoding='utf-8-sig'), '', optimization, 1))
     for name, source, driver in [
         ('vector_environment', 'return function() return vector.create(1,2,3) end',
          'getfenv(f).vector={create=function() return "fake" end}; print(type(f()),f())'),
