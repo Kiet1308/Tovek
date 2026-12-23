@@ -184,3 +184,11 @@ fn a_variable_is_the_target_of_one_value() {
     let source = output(include_bytes!("fixtures/combined_one_target_twice.luaubc"));
     assert!(source.contains("\tlocal _ = p3 % p\n\tp = p2\n") && !source.contains("p, p ="), "{source}");
 }
+
+/// -O1 -g2. Nothing stands in the arms, so the tests jump to the `return`: the
+/// same one that the program gets to behind the empty arm.
+#[test]
+fn an_empty_arm_leads_to_the_return_behind_it() {
+    let source = output(include_bytes!("fixtures/combined_empty_arms_before_a_return.luaubc"));
+    assert!(source.contains("\tif value and not low and not high then\n\t\tif first then\n"), "{source}");
+}
