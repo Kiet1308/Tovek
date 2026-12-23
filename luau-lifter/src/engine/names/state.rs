@@ -7,7 +7,7 @@ use super::{
     Agreed, Best, Namer,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
-    uses::{self, BREAKS, DECLARED, Home, Kind, LATER, LOOP, RESULT, THROUGH, Use, any},
+    uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Unary};
@@ -52,7 +52,7 @@ impl Namer<'_> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
-        if best.rank() == 0 && !binding.has(!any(&[Kind::Set, Kind::Tested]) & !LATER) && binding.has(any(&[Kind::Tested])) {
+        if best.rank() == 0 && binding.has(any(&[Kind::Tested])) && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) {
             // `local ok, text = load() if ok then`.
             let mut stores = self.stores(local);
             let several = |used: Use| {
