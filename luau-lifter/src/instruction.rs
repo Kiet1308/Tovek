@@ -77,7 +77,7 @@ impl Word {
     }
 
     /// The words of a function, each opcode multiplied with `key`.
-    pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static str> {
+    pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static &'static str> {
         // One more, so that every word has one behind it.
         let mut all = vec![Self::NOP; words.len() + 1];
         let mut known = true;
@@ -94,10 +94,10 @@ impl Word {
             at += 1 + usize::from(layout.aux);
         }
         if !known {
-            return Err("an unknown operation");
+            return Err(&"an unknown operation");
         }
         if at != words.len() {
-            return Err("the second word of an operation is missing");
+            return Err(&"the second word of an operation is missing");
         }
         all.pop();
         Ok(all)

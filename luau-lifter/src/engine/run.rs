@@ -49,7 +49,9 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    names: names::Workspace,
     tree: Tree,
+    print: print::Workspace,
 }
 
 #[derive(Default)]
@@ -200,7 +202,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text
@@ -233,7 +235,7 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
-    let names = timed(Stage::Names, || names::assign(&mut tree, &input));
+    let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -243,7 +245,7 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build, tree } = work;
+    let Workspace { planner, build, tree, .. } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {

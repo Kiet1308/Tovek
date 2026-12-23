@@ -53,7 +53,7 @@ impl Builder<'_, '_> {
         let (function, holder) = self.called(id, call);
         let mut callee = self.local(holder);
         if let Some(name) = call.member {
-            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+            callee = self.tree.around(Expr::Field { base: callee, name: Text(name) }, Lines::default(), callee);
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
@@ -76,7 +76,7 @@ impl Builder<'_, '_> {
                     self.constant(id, constants.get(constant as usize))
                 }
             };
-            let id = self.push(expr, Lines::default());
+            let id = self.tree.leaf(expr);
             self.work.list.push(id);
         }
         // What is not passed is nil. The first one stays: it says that the
@@ -118,7 +118,7 @@ impl Builder<'_, '_> {
             || (single || within.is_some_and(|(_, callee)| self.takes_no_more(callee, count)))
                 && !within.is_some_and(|(call, _)| self.copies_early(call, last));
         if !bare || backtick {
-            let one = self.push(Expr::One(last), Lines::default());
+            let one = self.tree.around(Expr::One(last), Lines::default(), last);
             *self.work.list.last_mut().expect("it was there") = one;
         } else if single {
             self.mark_single(last);
@@ -208,7 +208,7 @@ impl Builder<'_, '_> {
                 Expr::Local(local) => self.ir.copied && self.tree.locals[local.index()].parameter,
                 _ => false,
             };
-            return !self.program.standard()
+            return self.program.replaceable
                 && self.program.optimized
                 && !args.is_empty()
                 && self.tree.list(args).iter().all(constant);
