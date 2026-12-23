@@ -427,6 +427,10 @@ impl Variables {
             return false;
         }
         let reg = usize::from(ir.values[value].reg.0);
+        // A copy made for a closure is in no register of the function.
+        if reg >= self.passing.len() {
+            return false;
+        }
         let held = self.held(reg);
         // Only a call leaves its result above the variable it is for.
         let copied = (op.code == LOP_MOVE).then(|| ir.operands(id)[0]);

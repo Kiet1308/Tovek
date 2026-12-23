@@ -303,7 +303,12 @@ impl<'x, 'a> Walk<'x, 'a> {
                 Err(_) if self.order.stuck => return,
                 Err(Again::From(from)) if self.careful => {
                     let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
-                    self.top = self.order.waiting[waited].below;
+                    // Forged code reads a place of a compound store elsewhere.
+                    let Some(&Waiting { below, .. }) = self.order.waiting.get(waited) else {
+                        self.order.stuck = true;
+                        return;
+                    };
+                    self.top = below;
                     self.order.waiting.truncate(waited);
                     self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
                     self.decided = self.decided.min(from);
