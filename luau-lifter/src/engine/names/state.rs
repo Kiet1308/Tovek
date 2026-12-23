@@ -7,7 +7,7 @@ use super::{
     Agreed, Best, Namer,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
-    uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use, any},
+    uses::{self, BREAKS, DECLARED, Home, Kind, LATER, LOOP, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Unary};
@@ -51,6 +51,18 @@ impl Namer<'_> {
         }
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
+        }
+        if best.rank() == 0 && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) && binding.has(any(&[Kind::Tested])) {
+            // `local ok, text = load() if ok then`.
+            let mut stores = self.stores(local);
+            let several = |used: Use| {
+                used.has(RESULT)
+                    && used.slot == 0
+                    && matches!(self.tree.stmts[used.other.index()], Stmt::Declare { names, .. } if names.len > 1)
+            };
+            if stores.next().is_some_and(several) && stores.next().is_none() {
+                best.offer(w::success, 33);
+            }
         }
         if best.rank() == 0
             && binding.stores != 0
@@ -145,6 +157,10 @@ impl Namer<'_> {
                     _ => own::name(self, store.node),
                 }
             };
+            // What stands in for a thing that is not there.
+            if own.is_none() && self.is(store.node) == Is::Table {
+                continue;
+            }
             sources += 1;
             compared |= matches!(self.is(store.node), Is::Binary(Binary::Equal, ..));
             match (own, found) {
@@ -814,6 +830,14 @@ impl Namer<'_> {
         {
             best.offer(w::SELF, 59);
         }
+        // A record that changes.
+        if !functions
+            && items.len() > 1
+            && binding.has(any(&[Kind::FieldSet]))
+            && items.iter().all(|item| matches!(item.key, Key::Name(_)))
+        {
+            best.offer(w::state, 26);
+        }
         // `{ __mode = "k" }` is a metatable and no class.
         if (functions || empty) && self.is_class(local) || empty && binding.has(any(&[Kind::Receiver])) {
             best.offer(w::class, 34);
@@ -828,6 +852,13 @@ impl Namer<'_> {
             {
                 best.offer(name, 97);
             }
+        }
+        // `{ "rbxassetid://1", "rbxassetid://2" }`.
+        let asset = |namer: &mut Self, item: &Item| {
+            item.key == Key::Next && namer.string(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
+        };
+        if items.len() > 1 && items[..items.len().min(4)].iter().all(|item| asset(self, item)) {
+            best.offer(w::assetIds, 35);
         }
         self.filled(local, items, best);
     }

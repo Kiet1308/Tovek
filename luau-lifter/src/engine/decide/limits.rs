@@ -9,6 +9,8 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// The variables Luau has room for.
 const ROOM: usize = 200;
+/// The registers it has for them and what stands above them.
+const REGISTERS: usize = 255;
 
 /// A variable from its declaration to the end of the last statement that has
 /// to do with it.
@@ -23,54 +25,65 @@ struct Life {
 }
 
 /// Put blocks around variables if a function has more than Luau has room for.
+/// `size`: how many registers its bytecode uses.
 pub(super) fn scopes(
     ir: &Ir<'_>,
     style: Style,
+    size: u8,
     operands: &Operands,
     variables: &Variables,
     ranges: &Ranges,
     plan: &mut Plan,
 ) -> Result<(), Fault> {
     let flags = plan.tails.len();
-    if plan.vars.len() + flags <= ROOM {
+    let size = usize::from(size);
+    if plan.vars.len() + flags <= ROOM.min(REGISTERS - size.min(REGISTERS)) {
         return Ok(());
     }
+    // Two variables may have had one register, one after the other. What stood
+    // above all of them, calls and lists, needs as much room as before.
+    let mut taken = [false; 256];
+    plan.vars.iter().for_each(|var| taken[usize::from(var.reg.0)] = true);
+    let below = taken[..size.min(REGISTERS)].iter().filter(|&&taken| taken).count();
+    let room = ROOM.min(REGISTERS + below - size.min(REGISTERS));
     let mut lives = lives(ir, operands, variables, ranges, plan);
     // A name nothing reads takes room others need.
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
     lives.retain(|_| kept.next() == Some(true));
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
-    if fit(&lives, ranges, plan) {
-        return Ok(());
-    }
-    if style != Style::Readable {
+    let mut most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
+    if most > room && style != Style::Readable {
         share(&mut lives, operands, ranges.ranges.len(), plan);
-        if fit(&lives, ranges, plan) {
-            return Ok(());
-        }
+        most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
+    }
+    // Not all of them need a register: Luau works constants out.
+    if most <= room.max(ROOM) {
+        return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
 }
 
-/// Find the blocks that are needed, shorter ones first. False: they are not enough.
-fn fit(lives: &[Life], ranges: &Ranges, plan: &mut Plan) -> bool {
-    let room = ROOM.saturating_sub(plan.tails.len());
+/// Find the blocks that are needed, shorter ones first, for no more than `room`
+/// variables at once. Gives how many there still are.
+fn fit(lives: &[Life], ranges: &Ranges, room: usize, plan: &mut Plan) -> usize {
     let mut held = vec![0usize; ranges.ranges.len()];
     let mut by_range = lives.to_vec();
     by_range.sort_by_key(|life| life.range);
     plan.scopes.clear();
+    let mut most = crowded(lives, ranges, &plan.scopes, &mut held);
     for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
-        if crowded(lives, ranges, &plan.scopes, &mut held) <= room {
-            return true;
+        if most <= room {
+            break;
         }
         plan.scopes.clear();
         for own in by_range.chunk_by(|a, b| a.range == b.range) {
             stretches(own, longest, &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
+        most = crowded(lives, ranges, &plan.scopes, &mut held);
     }
-    crowded(lives, ranges, &plan.scopes, &mut held) <= room
+    most
 }
 
 /// No blocks part `b = f(a)`, `c = f(b)`, ...: there a variable takes over one

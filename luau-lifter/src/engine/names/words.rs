@@ -497,13 +497,6 @@ pub(super) fn of_tools(name: &str) -> bool {
         .iter().any(|end| name.ends_with(end))
 }
 
-/// What follows a verb at the start of a name, whatever the case of the first
-/// letter.
-pub(super) fn begins<'a>(name: &'a str, verb: &str) -> Option<&'a str> {
-    let (head, rest) = name.split_at_checked(verb.len())?;
-    (head.as_bytes()[0].eq_ignore_ascii_case(&verb.as_bytes()[0]) && head[1..] == verb[1..]).then_some(rest)
-}
-
 /// Where the next word with a capital starts.
 pub(super) fn second_word(name: &str) -> Option<usize> {
     name.bytes().skip(1).position(|b| b.is_ascii_uppercase()).map(|at| at + 1)
