@@ -162,7 +162,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.tree.expr(item.value),
                 Expr::Call { .. } | Expr::Method { .. } | Expr::One(_) | Expr::Vector(_)
             );
-            short &= !call || self.column() - start <= SHORT_CALL;
+            // A call on several lines may end left of where it began: it is not short.
+            short &= !call || (start..=start + SHORT_CALL).contains(&self.column());
             self.put(if last { " }" } else { ", " });
         }
         self.at.next = outer;

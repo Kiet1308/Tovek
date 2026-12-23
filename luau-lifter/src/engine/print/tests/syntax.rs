@@ -448,5 +448,7 @@ fn the_deepest_program_fits_a_small_stack() {
         let body = [b.give(&[deep]), b.give(&[sum])];
         assert!(b.print(&body).ends_with(')'));
     };
-    std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+    // A megabyte is what Windows and wasm give. Frames are several times as large without optimisation.
+    let room = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(room).spawn(run).unwrap().join().unwrap();
 }
