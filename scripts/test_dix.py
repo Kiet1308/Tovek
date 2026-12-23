@@ -527,6 +527,9 @@ class Whole(unittest.TestCase):
             local box = buffer.create(8)
             buffer.writeu8(box, 1, 7)
             local function twice(n) return n + n end
+            local list = {}
+            list[#list + 1] = ("ab"):rep(2)
+            print(`{#list}`, list[1])
             for index = 1, 3 do print(part.double(index), twice(index), math.random(10)) end
             print(pcall(part.check, "x"))
             return part.double(2), 'end'""",
@@ -539,8 +542,10 @@ class Whole(unittest.TestCase):
         "level": "local function make() return function() end end\nprint(make() == make())",
         "lines": 'print("two")\nprint(debug.info(1, "l") < 3)',
     }
-    # What a tool may do wrong in `one__main`: (text, text in its place, what becomes of the file).
-    FAULTS = (("return part", 'print("more")\nreturn part', "wrong"), ("print(pcall(part.check, \"x\"))", "", "wrong"),
+    # What a tool may write in `one__main`: (text, text in its place, what becomes of the file).
+    FAULTS = (('list[#list + 1] = ("ab"):rep(2)', 'table.insert(list, string.rep("ab", 2))', "right"),
+              ("`{#list}`", "tostring(#list)", "right"),
+              ("return part", 'print("more")\nreturn part', "wrong"), ("print(pcall(part.check, \"x\"))", "", "wrong"),
               ("box, 1, 7", "box, 1, 8", "wrong"), ("part.double(2)", "part.double(3)", "wrong"),
               ("return part.double(2)", "if true then error(4, 0) end return 4", "wrong"),
               ("'end'", "'END'", "wrong"), ("local box", "local = box", "broken"))
@@ -615,7 +620,8 @@ pathlib.Path(sys.argv[2]).write_text(texts[hashlib.sha256(pathlib.Path(sys.argv[
             self.assertEqual([results["Mine"]["scores"][key] for key in ("struct", "names")], [100, 100])
             for number, (*_, became) in enumerate(self.FAULTS):
                 row = results[str(number)]
-                self.assertEqual([row["counts"]["real"], row["failed"]["real"]], [{became: 1, "right": 1}, ["one__main"]])
+                self.assertEqual((became, row["counts"]["real"]), (became, dict(right=2) if became == "right" else {became: 1, "right": 1}))
+                self.assertEqual(row["failed"]["real"], [] if became == "right" else ["one__main"])
             self.assertEqual(results["return nil"]["counts"]["real"], dict(wrong=2))
             self.assertEqual(results["return nil"]["scores"]["index"], 0)
             self.assertEqual(results["Source, names v1"]["counts"]["real"], dict(right=2))
