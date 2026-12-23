@@ -7,7 +7,7 @@
 //! that means two things.
 
 use super::{
-    operands::{COUNTS, MOVED, SEVERAL},
+    operands::{CLOSE, COUNTS, EASY, MOVED, SEVERAL},
     webs::Webs,
     *,
 };
@@ -323,12 +323,15 @@ impl Variables {
         self.named.clear();
         self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
         let mut backwards = false;
+        // A register may go on with its variable wherever something is stored.
+        let mut odd = keeps || webs.any() || !self.inner.is_empty();
         let mut closings = operands.closings.iter().copied().peekable();
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
                 if !plan.chosen[join.index()].known() || operands.of[join.index()].forced {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
+                    odd |= webs.any();
                 }
             }
             let (first, last) = (block.ops.start as usize, block.ops.end as usize - 1);
@@ -337,6 +340,14 @@ impl Variables {
                     self.close(ir, close, plan.ends[at]);
                 }
                 let Reading { uses, reader, told, .. } = operands.of[value];
+                // Nearly all: an operand of an operation right behind it. The
+                // registers above it are free.
+                let reg = usize::from(ir.values[value].reg.0);
+                if told & (CLOSE | EASY) == CLOSE | EASY && !odd && reg >= usize::from(ir.parameters) {
+                    self.top = self.top.min(reg);
+                    self.passing[reg] = if part { (ValueId::NONE, 0) } else { (ValueId(value as u32), range) };
+                    continue;
+                }
                 let header = told & COUNTS != 0;
                 if !operands.used(ir, ValueId(value as u32)) && !header {
                     // What it takes to make it can be noticed.
@@ -345,7 +356,6 @@ impl Variables {
                     }
                     continue;
                 }
-                let reg = usize::from(ir.values[value].reg.0);
                 // The register of a parameter is written by `p = ...` alone.
                 if reg < usize::from(ir.parameters) {
                     operands.of[value].forced |= reader.known() && !self.is_inner(value) && !part;
@@ -380,6 +390,7 @@ impl Variables {
                 // The variables of a `for` are gone behind its body.
                 let range = if header { ranges.of[at + 1] } else { range };
                 self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
+                odd |= webs.any();
             }
             while let Some(close) = closings.next_if(|close| close.index() <= last) {
                 self.close(ir, close, plan.ends[at]);

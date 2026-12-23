@@ -24,7 +24,7 @@ use super::{
     *,
 };
 use crate::{
-    engine::{names, program::Ops},
+    engine::{names, program::Codes},
     op_code::OpCode::*,
 };
 
@@ -198,7 +198,7 @@ pub(super) struct Walk<'x, 'a> {
 }
 
 /// What evaluates its operands and makes no value.
-const CONTROL: Ops = Ops::of(&[
+static CONTROL: Codes = Codes::of(&[
     LOP_JUMPIF,
     LOP_JUMPIFNOT,
     LOP_JUMPIFEQ,
@@ -219,7 +219,7 @@ const CONTROL: Ops = Ops::of(&[
 ]);
 
 /// Comparisons that Luau turns round: `b > a` is `a < b`.
-const RELATIONS: Ops = Ops::of(&[LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE]);
+static RELATIONS: Codes = Codes::of(&[LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE]);
 
 impl<'x, 'a> Walk<'x, 'a> {
     pub(super) fn new(

@@ -51,6 +51,24 @@ impl Ops {
     }
 }
 
+/// The same as a table, for a set that is asked for at every operation.
+pub(in crate::engine) struct Codes([bool; 256]);
+
+impl Codes {
+    pub const fn of(codes: &[OpCode]) -> Self {
+        let (mut all, mut at) = ([false; 256], 0);
+        while at < codes.len() {
+            all[codes[at] as usize] = true;
+            at += 1;
+        }
+        Self(all)
+    }
+
+    pub fn has(&self, code: OpCode) -> bool {
+        self.0[code as usize]
+    }
+}
+
 /// One function of the chunk. [`Program::function`] has the rest.
 #[derive(Clone, Copy, Debug)]
 pub(in crate::engine) struct Proto {
