@@ -821,7 +821,7 @@ impl<'a> Sides<'_, 'a> {
             shares: Vec::new(),
             ways: vec![next],
         };
-        let mut into = |act: &mut Act<'a>, code: OpCode, reads: Vec<Operand<'a>>| {
+        let into = |act: &mut Act<'a>, code: OpCode, reads: Vec<Operand<'a>>| {
             act.code = code;
             act.reads = reads;
             act.writes = vec![a];
