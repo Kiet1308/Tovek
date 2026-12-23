@@ -197,11 +197,11 @@ fn closures_in_two_arms_hold_one_variable() {
 #[test]
 fn a_known_value_stays_a_variable() {
     outputs(include_bytes!("fixtures/tests_of_a_known_value.luaubc"), |source| {
-        assert!(source.contains("\t\tif p == \"b\" then\n\t\t\treport(p2)\n\t\tend\n"), "{source}");
-        assert!(source.contains("\t\tif p == \"a\" then\n\t\t\treport(\"same\")\n"), "{source}");
-        assert!(source.contains("\t\tif check(p) then\n\t\t\treport(p < p2)\n"), "{source}");
-        assert!(source.contains("\tif p == nil then\n\t\tif p ~= nil then\n\t\t\treport(\"never\")\n\t\tend\n"), "{source}");
-        assert!(source.contains("\t\t\tv = false\n\t\telseif p == \"attribute\" then\n\t\t\tlocal v2 = p2[key]\n\t\t\tv = shaped(v2, v2)\n"), "{source}");
+        assert!(source.contains("\t\tif kind == \"b\" then\n\t\t\treport(p)\n\t\tend\n"), "{source}");
+        assert!(source.contains("\t\tif kind == \"a\" then\n\t\t\treport(\"same\")\n"), "{source}");
+        assert!(source.contains("\t\tif check(kind) then\n\t\t\treport(kind < p)\n"), "{source}");
+        assert!(source.contains("\tif kind == nil then\n\t\tif kind ~= nil then\n\t\t\treport(\"never\")\n\t\tend\n"), "{source}");
+        assert!(source.contains("\t\t\tv = false\n\t\telseif kind == \"attribute\" then\n\t\t\tlocal v2 = p[key]\n\t\t\tv = shaped(v2, v2)\n"), "{source}");
     });
 }
 

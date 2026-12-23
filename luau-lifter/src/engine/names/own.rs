@@ -183,6 +183,20 @@ fn at<'a, S: Values<'a>>(of: &S, value: S::Value, depth: usize) -> Option<Own> {
         // `attributes[name] or attributes.Icon`: an entry looked up by a
         // computed key says nothing, what stands in for it does.
         Is::Or(first, second) => match of.is(first) {
+            // `x and a or b` chooses.
+            Is::And(last) if !constant(of, second) && !matches!(of.is(second), Is::Or(..)) => {
+                let named = |value| {
+                    inner(value).or_else(|| {
+                        let (name, rank) = of.called(value)?;
+                        own(name.to_owned(), rank.min(59))
+                    })
+                };
+                let first = named(last)?;
+                match named(second) {
+                    Some(second) => either(first, second),
+                    None => Some(first),
+                }
+            }
             Is::Index { .. } => inner(second).filter(|own| own.rank >= MEANINGFUL).or_else(|| inner(first)),
             // Any other default may be no child at all.
             _ => inner(first).filter(|own| own.name != "child" || of.is(second) == Is::Nil),
@@ -518,7 +532,7 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
         return made(words::camel(class), 60);
     }
     if let Some(used) = words::of_hook(name) {
-        return made(words::camel(used), 54);
+        return made(words::camel(used), 44);
     }
     if let Some(asked) = words::of_predicate(words::public(name)) {
         return made(words::camel(asked), 60);

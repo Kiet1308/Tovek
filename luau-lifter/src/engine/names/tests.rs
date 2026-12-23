@@ -148,6 +148,11 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = if x then y.Speed else 5 print(a)", "speed"),
         ("local a = if x then y.WalkSpeed else z.RunSpeed print(a)", "speed"),
         ("local a = if x then y.Speed else f() print(a)", "v"),
+        ("local a = x and script or y.Part print(a)", "v"),
+        ("local a = x and y.Left or z.Left print(a)", "left"),
+        ("local a = page:add_section() print(a)", "section"),
+        ("local a = lib.on_surface(x) print(a)", "v"),
+        ("local a = f() if a == \"Sword\" then g() elseif a == \"Gun\" then h() end", "kind"),
         ("local a = config:Get({ \"Settings\", \"Volume\" }) print(a)", "volume"),
         ("local a = config:GetExpect(\"Settings.Volume\") print(a)", "volume"),
         ("local a = x:JSONDecode(y) print(a)", "decoded"),
@@ -311,6 +316,7 @@ fn variables_that_change_have_a_role() {
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
         ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
+        ("local a = #x while f() do a -= 1 end print(a)", "count"),
         ("local a = 0 function f(b) print(b.Time - a) a = b.Time end", "time value"),
         ("local a = x.Mode function f() local b = x.Mode if b ~= a then a = b end end", "lastMode mode"),
         ("local a for b, c in x do if c > 5 then a = b end end print(a)", "foundKey k v"),
@@ -406,6 +412,7 @@ fn a_parameter_is_what_it_is_stored_as() {
         ("function f(a) x:SetAttribute(\"Level\", a) end", "level"),
         ("function f(a) assert(a, \"No serviceBag\") end", "serviceBag"),
         ("function f(a) return { onClose = a } end", "onClose"),
+        ("function remove(a) print(a.pet) end", "p"),
         ("function f(a) x.EXTREMELY_DANGEROUS_usedAsValue = a end", "p"),
     ]);
 }

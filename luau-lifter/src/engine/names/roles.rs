@@ -235,7 +235,7 @@ impl<'t> Namer<'t> {
         let mut argument = Agreed::Unseen;
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
-        let (mut optional, mut read) = (0, 0);
+        let (mut optional, mut read, mut texts) = (0, 0, 0);
         let mut owners = Agreed::Unseen;
         for &used in self.census.uses(local) {
             shape.more = shape.more || parameter && !self.reckons(used);
@@ -280,6 +280,7 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Key => shape.key = true,
+                Kind::Operand if self.meets_a_text(used) => texts += 1,
                 Kind::Operand if self.meets_a_vector(used) => {
                     shape.more = true;
                     best.offer("vector", 22);
@@ -437,6 +438,9 @@ impl<'t> Namer<'t> {
                 best.offer(if self.is_number(self.census.bindings[local.index()].only) { "index" } else { "key" }, 18);
             }
         }
+        if texts > 1 {
+            best.offer("kind", 19);
+        }
         if best.rank() < TYPE
             && let Some(word) = self.type_word(local)
         {
@@ -558,6 +562,14 @@ impl<'t> Namer<'t> {
 
     fn constructs(&self, function: FnId) -> bool {
         matches!(self.function_name(function), Some("new" | "New" | "create" | "Create" | "__init" | "init" | "constructor"))
+    }
+
+    /// `x == "Sword"`.
+    fn meets_a_text(&self, used: Use) -> bool {
+        let Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right } = self.tree.expr(used.node) else {
+            return false;
+        };
+        matches!(self.bare(if used.slot == 0 { right } else { left }), Expr::String(_))
     }
 
     /// `x + Vector3.new(...)`.

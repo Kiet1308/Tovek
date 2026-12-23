@@ -25,7 +25,7 @@ pub(super) enum Clock {
 enum Step {
     /// `x + value` or `x - value`.
     Add(Id),
-    Sub,
+    Sub(Id),
     Concat,
     /// `math.max(x, value)`.
     Extreme(&'static str, Id),
@@ -332,7 +332,7 @@ impl<'t> Namer<'t> {
         let is = |id: Id| self.local(id) == Some(local);
         let binary = |op, left: bool, other| match op {
             Binary::Add => Step::Add(other),
-            Binary::Sub if left => Step::Sub,
+            Binary::Sub if left => Step::Sub(other),
             Binary::Concat if left => Step::Concat,
             _ => Step::Same,
         };
@@ -374,7 +374,7 @@ impl<'t> Namer<'t> {
     fn changes(&self, local: Local, best: &mut Best) {
         let mut units = 0;
         let mut sums = Vec::new();
-        let (mut debits, mut joins, mut others) = (0, 0, 0);
+        let (mut debits, mut taken, mut joins, mut others) = (0, 0, 0, 0);
         let mut extreme = Agreed::Unseen;
         let mut noun: Agreed<Option<String>> = Agreed::Unseen;
         let (mut numbers, mut strings, mut zeros) = (0, 0, 0);
@@ -388,7 +388,10 @@ impl<'t> Namer<'t> {
             match self.step(local, store).filter(|_| !store.has(RESULT)) {
                 Some(Step::Add(value)) if self.bare(value) == Expr::Number(1.0) => units += 1,
                 Some(Step::Add(value)) => sums.push(value),
-                Some(Step::Sub) => debits += 1,
+                Some(Step::Sub(value)) => {
+                    debits += 1;
+                    taken += u32::from(self.bare(value) == Expr::Number(1.0));
+                }
                 Some(Step::Concat) => joins += 1,
                 Some(Step::Extreme(kind, value)) if !self.is_constant(value) => {
                     extreme.note(kind);
@@ -402,7 +405,7 @@ impl<'t> Namer<'t> {
                 Some(_) => others += 1,
                 None => match self.bare(store.node) {
                     _ if store.has(RESULT) => others += 1,
-                    Expr::Number(_) => numbers += 1,
+                    Expr::Number(_) | Expr::Unary { op: Unary::Length, .. } => numbers += 1,
                     Expr::Unary { op: Unary::Minus, value } if self.is_constant(value) || self.is_huge(value) => {
                         numbers += 1
                     }
@@ -426,7 +429,9 @@ impl<'t> Namer<'t> {
         let added = sums.len() as u32;
         let all = units + added + debits + joins + others + numbers + strings + zeros + truths + falses + copies;
         let only = |kinds: u32| others == 0 && all == kinds && extreme == Agreed::Unseen;
-        if units + added != 0 && only(units + added + debits + numbers + zeros) {
+        if debits != 0 && debits == taken && added == 0 && only(units + debits + numbers) {
+            best.offer("count", 46);
+        } else if units + added != 0 && only(units + added + debits + numbers + zeros) {
             if let Some(place) = self.place(local) {
                 best.offer(place, 46);
             } else if sums.is_empty() && debits == 0 {

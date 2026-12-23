@@ -249,7 +249,11 @@ fn textual(name: &str) -> bool {
 enum Known {
     Nothing,
     Number,
-    Instance,
+    /// It has fields, or is an Instance. `named`: with a word for what kind of
+    /// thing already.
+    Thing {
+        named: bool,
+    },
 }
 
 /// The best name so far, and what the fields and methods say.
@@ -276,7 +280,7 @@ impl Poll {
         let fits = match self.kind {
             Known::Nothing => true,
             Known::Number => numeric,
-            Known::Instance => !numeric && !textual(name),
+            Known::Thing { named } => (!numeric || name == "value" && !named) && !textual(name),
         };
         if !fits {
             return;
@@ -326,8 +330,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         let what = if free { what } else { what.to_ascii_uppercase() };
         let mut poll = Poll {
             start: Usage(SEED).text(std::str::from_utf8(&[what]).expect("a letter")).next(),
-            kind: if name == "instance" {
-                Known::Instance
+            kind: if name == "instance" || namer.census.uses(local).iter().any(|used| used.kind == Kind::Field) {
+                Known::Thing { named: !free }
             } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
                 Known::Number
             } else {

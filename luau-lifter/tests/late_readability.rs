@@ -696,8 +696,8 @@ fn copies_whose_power_folded_solve_it_back() {
     let source = decompile(POW_SPECIALIZATION);
     assert!(source.contains("-- 4 equivalent calls inferred from this helper\n\tlocal v = math.pow(10, exponent)\n"), "{source}");
     for line in [
-        "p2 = round(p2, 2) -- inferred equivalent call\n",
-        "p2 = round(p2 / 100, 4) -- inferred equivalent call\n",
+        "p = round(p, 2) -- inferred equivalent call\n",
+        "p = round(p / 100, 4) -- inferred equivalent call\n",
         "p = round(p, 4) -- inferred equivalent call\n",
         "return round(p, 3) -- inferred equivalent call\n",
     ] {

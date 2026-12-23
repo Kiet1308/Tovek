@@ -293,8 +293,8 @@ pub(super) fn of_predicate(name: &str) -> Option<&str> {
 /// `useFavorites` of React gives the favorites. What the hooks of React itself
 /// give is named by what they are given.
 pub(super) fn of_hook(name: &str) -> Option<&str> {
-    name.strip_prefix("use").filter(|rest| {
-        rest.starts_with(upper)
+    name.strip_prefix("use_").or_else(|| name.strip_prefix("use")).filter(|rest| {
+        (rest.starts_with(upper) || name.starts_with("use_"))
             && !matches!(*rest, "Memo" | "Effect" | "LayoutEffect" | "Selector" | "Reducer" | "State" | "Callback")
     })
 }
@@ -336,7 +336,7 @@ fn made_by(name: &str) -> Option<&str> {
 /// something else.
 fn given_by(name: &str) -> Option<&str> {
     let (verb, rest) = name.split_at(name.find(upper)?);
-    if matches!(verb, "next" | "to" | "compute" | "calculate" | "load" | "fetch" | "read" | "parse" | "render" | "spawn"
+    if matches!(verb, "add" | "next" | "to" | "compute" | "calculate" | "load" | "fetch" | "read" | "parse" | "render" | "spawn"
         | "generate" | "request" | "query" | "select" | "pick" | "choose" | "derive" | "extract" | "collect" | "gather"
         | "lookup" | "search" | "detect" | "determine" | "evaluate" | "measure" | "sample" | "allocate" | "register"
         | "compose" | "new" | "open" | "acquire" | "obtain" | "retrieve" | "wrap" | "as" | "decode" | "encode"
@@ -544,7 +544,7 @@ pub(super) fn of_callee(name: &str) -> Option<String> {
     if let Some(result) = result_of(name).or_else(|| result_of(words(name).next()?).filter(|done| participle(done))) {
         return Some(result.to_owned());
     }
-    let verb = &lowered[..lowered.find(upper).unwrap_or(lowered.len())];
+    let verb = words(&lowered).next()?;
     // The rest of a word that starts with a verb is no noun either.
     if name.len() < 3 || acts(&lowered) || acts(verb) || made_by(&(verb.to_owned() + "X")).is_some()
         || given_by(&(verb.to_owned() + "X")).is_some() || noun(&capitalized(name)).is_none()
