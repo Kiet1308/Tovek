@@ -64,6 +64,7 @@ mod names_in_scope;
 mod names_of_state_variables;
 mod naming_shapes;
 mod combined_features;
+mod newest_luau;
 mod number_builtin_arguments;
 mod numeric_loop_return;
 mod observer_capture;
