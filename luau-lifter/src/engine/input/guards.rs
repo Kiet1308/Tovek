@@ -120,7 +120,8 @@ fn target(code: &[Word], pc: usize) -> Option<usize> {
         word if word.d() == -2 && pc > 0 && is_trampoline(code, pc - 1) => code[pc - 1].d() - 1,
         word => word.d(),
     };
-    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len())
+    // Never into an operation.
+    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len() && (to == 0 || !code[to - 1].code.has_aux()))
 }
 
 impl Caller {
@@ -858,6 +859,10 @@ impl<'a> Sides<'_, 'a> {
             LOP_GETGLOBAL => into(&mut act, LOP_GETGLOBAL, vec![constant(aux as usize)?]),
             LOP_SETGLOBAL => act.reads = vec![constant(aux as usize)?, reg(a)],
             LOP_GETIMPORT => {
+                // The VM keeps what the path led to in the constant.
+                if !matches!(function.constants.get(word.d() as usize)?, Constant::Import(path) if *path == aux as usize) {
+                    return None;
+                }
                 let names = (0..aux >> 30).map(|at| constant((aux >> (20 - 10 * at)) as usize & 1023));
                 into(&mut act, LOP_GETIMPORT, names.collect::<Option<_>>()?);
             }
