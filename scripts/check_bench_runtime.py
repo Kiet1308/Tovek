@@ -3,12 +3,11 @@
 
 Each program is compiled at O0, O1 and O2, decompiled, and compiled again at the
 same level. The isolated VM then runs both chunks with a seeded RNG, a counted
-clock and recording wrappers around the standard libraries, so the comparison
-covers the order, arguments and results of library calls (but not of those a
-program that does the same may leave out or add) as well as printed output,
-returned values and errors. Recording stops after CALL_LIMIT calls; a program
-cut short there also runs to completion without the wrappers, where its own
-checks, output and results are compared.
+clock and recording wrappers around the library calls that change something, so
+the comparison covers the order, arguments and results of those calls as well as
+printed output, returned values and errors. Recording stops after CALL_LIMIT
+calls; a program cut short there also runs to completion without the wrappers,
+where its own checks, output and results are compared.
 """
 
 from __future__ import annotations
@@ -122,30 +121,21 @@ pairs = function(t)
     return next, t, nil
 end
 
--- Not recorded, as a program that does the same may make another number of them:
--- calls the compiler may work out itself (`foldBuiltin` in BuiltinFolding.cpp),
--- and those that only move a list, `{ f() }` and `table.pack(f())` alike.
-local silent = {}
-for library, names in {
-    math = "abs acos asin atan2 atan ceil cosh cos deg exp floor fmod ldexp log10 log max min pow rad sinh sin sqrt tanh tan clamp sign round lerp isnan isinf isfinite",
-    bit32 = "arshift band bnot bor bxor btest extract lrotate lshift replace rrotate rshift",
-    string = "byte char len sub",
-    vector = "create",
-    table = "pack unpack move",
-} do
-    for name in string.gmatch(names, "%S+") do silent[library .. "." .. name] = true end
-end
+-- Recorded are the calls that ask the world or change something. What a pure
+-- function gives shows by its use, and there is more than one way to spell it:
+-- `s:rep(2)` and `string.rep(s, 2)`, a folded `math.max(1, 2)`. A list grows and
+-- shrinks by `t[#t + 1] = v` as by `table.insert`, which is not recorded either.
+local recorded = { math = { "random", "randomseed" }, table = { "sort", "clear", "freeze" }, buffer = { "copy", "fill" } }
 
 math.randomseed(20)
-for _, library in if not TRACE then {} else { "math", "string", "table", "bit32", "buffer", "vector", "utf8" } do
-    local original, copy = getfenv()[library], {}
-    for key, value in original do
-        local name = library .. "." .. key
-        copy[key] = if rawtype(value) == "function" and not silent[name] then wrap(name, value) else value
+for library, names in if TRACE then recorded else {} do
+    local copy = {}
+    for name, value in getfenv()[library] do
+        local changes = table.find(names, name) or string.match(name, "^write")
+        copy[name] = if changes then wrap(library .. "." .. name, value) else value
     end
     getfenv()[library] = copy
 end
-if TRACE then tostring, tonumber = wrap("tostring", tostring), wrap("tonumber", tonumber) end
 local ticks = 0
 local function tick() ticks += 0.001 return ticks end
 os = { clock = wrap("clock", tick), time = wrap("time", tick), date = os.date, difftime = os.difftime }
