@@ -50,11 +50,15 @@ fn a_function_is_new_or_one_object_as_in_the_bytecode() {
 
 /// The code of `read` stands in the function that `nested` returns, which takes
 /// the variable `selected` for it and so is a new one each time. With the call
-/// there it would take `read` alone, and that never changes where Luau compiles
-/// the output without copying `read` again. Built with `luau-compile --binary -O2 -g0`.
+/// there it takes `read` alone. Where Luau copies `read` again it still is new;
+/// what is too large for that has to name the variable. Built with
+/// `luau-compile --binary -O2 -g0`.
 #[test]
 fn a_function_keeps_the_variable_that_makes_it_new() {
-    let bytecode = include_bytes!("fixtures/new_function_with_a_call_put_back.luaubc");
-    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
-    assert!(source.contains("\treturn function()\n\t\treturn v and v.id or \"missing\"\n"), "{source}");
+    let small = include_bytes!("fixtures/new_function_with_a_call_put_back.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(small, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\treturn function()\n\t\treturn fn() -- inferred equivalent call\n"), "{source}");
+    let large = include_bytes!("fixtures/new_function_with_a_large_copy.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(large, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\treturn function(p)\n\t\tlocal _ = v\n\t\treturn fn(p) -- inferred equivalent call\n"), "{source}");
 }

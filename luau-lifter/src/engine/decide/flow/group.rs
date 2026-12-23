@@ -108,8 +108,7 @@ impl Flow<'_, '_> {
         work.others.clear();
         work.wholes.clear();
         work.back.clear();
-        work.barrier.clear();
-        work.barrier.resize(count + 1, false);
+        refill(&mut work.barrier, count + 1, false);
         work.barrier[count] = true;
         for (at, block) in ir.blocks.iter().enumerate() {
             let step = ir.op(OpId(block.ops.end - 1));
@@ -133,8 +132,7 @@ impl Flow<'_, '_> {
         work.back.sort_unstable_by_key(|&(head, latch)| (head, std::cmp::Reverse(latch)));
         work.parts.clear();
         work.parts.resize(count, Part::of(0));
-        work.starts.clear();
-        work.starts.resize(count, 0);
+        refill(&mut work.starts, count, 0);
         for block in (0..count as u32).rev() {
             if !ir.blocks[block as usize].live {
                 self.work.parts[block as usize] = Part::of(block);
@@ -413,11 +411,12 @@ impl Flow<'_, '_> {
         loop {
             let next = part.last + 1;
             if let Exit::Value { tests, edge, .. } = part.exit {
-                // Behind a constant that decides, Luau leaves operands nothing runs.
+                // Behind a constant that decides, Luau leaves operands nothing runs. The
+                // end of a loop that never goes round is none of them.
                 let join = self.target(edge);
                 if tests
                     && self.ir.blocks[next as usize..join as usize].iter().all(|block| !block.live)
-                    && !self.work.barrier[join as usize]
+                    && !self.work.barrier[next as usize..=join as usize].contains(&true)
                     && self.entered_only(join, block, part.last)
                 {
                     return self.go_on(block, part, join, given);
@@ -783,6 +782,9 @@ impl Flow<'_, '_> {
             let reader = self.operands.of[value.index()].reader;
             if ir.value(value).joined == 1 {
                 // Tested, and handed on to the join behind.
+                if !matches!(ir.op(reader).code, LOP_JUMPIF | LOP_JUMPIFNOT) {
+                    return false;
+                }
                 value = self.join(EdgeId(ir.block(ir.op(reader).block).out.start), value).unwrap_or(ValueId::NONE);
                 continue;
             }

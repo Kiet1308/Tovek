@@ -3,7 +3,7 @@
 //! computes to the same bits, and is folded into them again, so it stands for
 //! the constant wherever that stands.
 
-use super::literal::is_whole;
+use super::literal::{is_whole, millionths};
 use crate::engine::tree::Binary;
 use rustc_hash::FxHashMap;
 use std::f64::consts::PI;
@@ -22,6 +22,8 @@ pub(in crate::engine) struct Spelling {
     pub compact: bool,
     /// Numerator and denominator by the bits of the magnitude.
     fractions: FxHashMap<u64, (u64, u64)>,
+    /// No number of the program is a fraction or a part of a turn.
+    plain: bool,
 }
 
 /// What makes a vector.
@@ -80,8 +82,11 @@ pub(super) enum Spelled {
 
 impl Spelling {
     /// `numbers`: every number constant of the program.
-    pub fn new(math: bool, vector: Constructor, masks: bool, numbers: impl IntoIterator<Item = f64>) -> Self {
-        Self { math, vector, masks, compact: false, fractions: fractions(numbers) }
+    pub fn new(math: bool, vector: Constructor, masks: bool, numbers: &[f64]) -> Self {
+        let fractions = fractions(numbers);
+        let angles = || numbers.iter().any(|&number| !is_short(number) && angle(number, true) != Spelled::Decimal);
+        let plain = fractions.is_empty() && !(math && angles());
+        Self { math, vector, masks, compact: false, fractions, plain }
     }
 
     pub(super) fn of(&self, number: f64, place: Place) -> Spelled {
@@ -92,6 +97,9 @@ impl Spelling {
             } else {
                 Spelled::Decimal
             };
+        }
+        if self.plain && number.is_finite() {
+            return Spelled::Decimal;
         }
         if !self.fractions.is_empty()
             && let Some(&(p, q)) = self.fractions.get(&number.abs().to_bits())
@@ -169,6 +177,12 @@ const MAX_DENOMINATOR: u64 = 1000;
 const MAX_NUMERATOR: u64 = 1 << 31;
 /// A decimal of fewer digits reads as well as any fraction.
 const MIN_DIGITS: usize = 10;
+
+/// Whether a number surely has fewer digits. No part of a turn does.
+fn is_short(number: f64) -> bool {
+    millionths(number).is_some_and(|millionths| millionths < 1_000_000_000)
+}
+
 /// What sources divide by for a reason of their own, the likelier first:
 /// frames and seconds, color channels, degrees, screen sizes.
 const PREFERRED: [u64; 5] = [60, 255, 360, 1080, 1920];
@@ -202,8 +216,8 @@ impl Fraction {
 
 /// The fractions among the numbers of a program, each over the denominator
 /// its source most likely had. `38 / 51` is nobody's: it was `190 / 255`.
-fn fractions(numbers: impl IntoIterator<Item = f64>) -> FxHashMap<u64, (u64, u64)> {
-    let mut found: Vec<Fraction> = numbers.into_iter().filter_map(|number| lowest(number.abs())).collect();
+fn fractions(numbers: &[f64]) -> FxHashMap<u64, (u64, u64)> {
+    let mut found: Vec<Fraction> = numbers.iter().filter_map(|number| lowest(number.abs())).collect();
     if found.is_empty() {
         return FxHashMap::default();
     }
@@ -241,15 +255,10 @@ fn fractions(numbers: impl IntoIterator<Item = f64>) -> FxHashMap<u64, (u64, u64
 
 fn lowest(number: f64) -> Option<Fraction> {
     let range = 1.0 / MAX_DENOMINATOR as f64..MAX_NUMERATOR as f64;
-    if !range.contains(&number) || is_whole(number) {
+    if !range.contains(&number) || is_whole(number) || is_short(number) {
         return None;
     }
-    // Most have few digits, which a division tells: it gives the number next
-    // to the decimal, as reading that does.
-    let millionths = (number * 1e6 + 0.5) as i64 as f64;
-    if millionths < 1e9 && millionths / 1e6 == number {
-        return None;
-    }
+    let (p, q) = convergent(number)?;
     let mut buffer = ryu::Buffer::new();
     let decimal = buffer.format_finite(number);
     let digits =
@@ -257,7 +266,6 @@ fn lowest(number: f64) -> Option<Fraction> {
     if digits.count() < MIN_DIGITS {
         return None;
     }
-    let (p, q) = convergent(number)?;
     (written_length(p, q) < decimal.len()).then_some(Fraction {
         bits: number.to_bits(),
         p,
@@ -267,8 +275,9 @@ fn lowest(number: f64) -> Option<Fraction> {
     })
 }
 
-/// The first convergent of the continued fraction of `number` that divides to
-/// it. By Legendre's theorem every fraction in range that does is one.
+/// The fraction of small numbers that divides to `number`. By Legendre's theorem
+/// it is a convergent of the continued fraction, and so close that the next one
+/// has a larger denominator than is looked for: only the last one can be it.
 fn convergent(number: f64) -> Option<(u64, u64)> {
     // number = mantissa / 2^shift; in range, 22 <= shift <= 62.
     let bits = number.to_bits();
@@ -279,17 +288,15 @@ fn convergent(number: f64) -> Option<(u64, u64)> {
     while b != 0 {
         let whole = a / b;
         (a, b) = (b, a % b);
-        q = (q.1, whole.saturating_mul(q.1).saturating_add(q.0));
-        if q.1 > MAX_DENOMINATOR {
-            return None;
+        let next = whole.saturating_mul(q.1).saturating_add(q.0);
+        if next > MAX_DENOMINATOR {
+            break;
         }
+        q = (q.1, next);
         // About `number` times a small one.
         p = (p.1, whole * p.1 + p.0);
-        if p.1 < MAX_NUMERATOR && (p.1 as f64 / q.1 as f64).to_bits() == bits {
-            return Some((p.1, q.1));
-        }
     }
-    None
+    (p.1 < MAX_NUMERATOR && (p.1 as f64 / q.1 as f64).to_bits() == bits).then_some((p.1, q.1))
 }
 
 fn written_length(p: u64, q: u64) -> usize {

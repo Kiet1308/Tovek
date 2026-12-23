@@ -18,6 +18,9 @@ fn bad_invocations_say_why() {
         (&[bytecode, "--stats-json"][..], "--stats-json requires a path"),
         (&[bytecode, "--assume-standard-libraries", "--preserve-builtin-arity"][..], "conflicts with"),
         (&["no-such-file.luaubc"][..], "cannot read no-such-file.luaubc"),
+        (&["-e", bytecode][..], "the bytecode file comes first, in front of -e"),
+        (&["decompile-folder", bytecode, "out"][..], "is no folder"),
+        (&["decompile-folder", env!("CARGO_MANIFEST_DIR"), bytecode][..], "is a file"),
     ] {
         let (code, stderr) = run(args);
         assert_eq!(code, Some(2), "{args:?}: {stderr}");
@@ -52,5 +55,27 @@ fn a_file_named_as_a_script_names_its_module() {
         let source = source(file, args);
         assert!(source.contains(&format!("return {module}\n")), "{file} {args:?}:\n{source}");
     }
+    let _ = std::fs::remove_dir_all(folder);
+}
+
+/// The scripts are often all there is of a game: nothing is written over them.
+#[test]
+fn a_folder_run_keeps_the_scripts_it_reads() {
+    let folder = std::env::temp_dir().join(format!("tovek-in-place-{}", std::process::id()));
+    let inner = folder.join("inner");
+    std::fs::create_dir_all(inner.join("inner")).unwrap();
+    // `out` would hold `inner/a.lua`, which is a script of `src`.
+    let scripts = [folder.join("a.lua"), inner.join("a.lua")];
+    scripts.iter().for_each(|script| std::fs::write(script, "-- Script Path: a\nAA==").unwrap());
+    let [out, deeper] = [&folder, &inner].map(|out| out.to_str().unwrap());
+    for out in [out, deeper] {
+        let (code, stderr) = run(&["decompile-folder", folder.to_str().unwrap(), out, "--output-extension", "lua"]);
+        assert_eq!(code, Some(2), "{stderr}");
+        assert!(stderr.contains("would be written over"), "{stderr}");
+    }
+    assert!(scripts.iter().all(|script| std::fs::read(script).unwrap().ends_with(b"AA==")));
+    // With another extension nothing is lost.
+    let (_, stderr) = run(&["decompile-folder", folder.to_str().unwrap(), out]);
+    assert!(stderr.contains("Output: "), "{stderr}");
     let _ = std::fs::remove_dir_all(folder);
 }

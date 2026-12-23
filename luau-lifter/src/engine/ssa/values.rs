@@ -37,7 +37,8 @@ pub(super) struct Open {
     base: u8,
 }
 
-/// So many registers are cleared at a time, most often more than there are.
+/// So many registers are cleared or copied at a time, most often more than there
+/// are: a loop of another length each time is guessed wrong.
 const STRIDE: usize = 16;
 
 /// What the registers hold now, and what they held at the end of each block that
@@ -47,7 +48,7 @@ pub(super) struct Registry {
     /// From `limit` on [`UNSET`], as is all behind the last register.
     now: [Held; 256 + STRIDE],
     limit: usize,
-    /// By block, `width` for each, and how many of them were in use.
+    /// By block, `width` for each, some [`STRIDE`]s, and how many of them were in use.
     held: Vec<Held>,
     used: Vec<u32>,
     width: usize,
@@ -61,7 +62,8 @@ impl Default for Registry {
 
 impl Registry {
     fn begin(&mut self, blocks: usize, width: usize) {
-        self.width = width;
+        self.width = width.next_multiple_of(STRIDE);
+        let width = self.width;
         self.used.clear();
         self.clear_from(0);
         if self.held.len() < blocks * width {
@@ -99,7 +101,9 @@ impl Registry {
     /// A block ends, and others may ask what it left.
     fn keep(&mut self) {
         let start = self.used.len() * self.width;
-        self.held[start..start + self.limit].copy_from_slice(&self.now[..self.limit]);
+        for at in (0..self.limit).step_by(STRIDE) {
+            self.held[start + at..][..STRIDE].copy_from_slice(&self.now[at..][..STRIDE]);
+        }
         self.used.push(self.limit as u32);
     }
 
@@ -240,7 +244,10 @@ impl Builder<'_, '_> {
         let limit = others.iter().fold(regs.used[first], |least, edge| least.min(regs.used[source(edge)])) as u8;
         // They have it still if control only goes on.
         if first + 1 != at {
-            regs.now[..usize::from(limit)].copy_from_slice(&regs.held[first * regs.width..][..usize::from(limit)]);
+            // What is too much is cleared below.
+            for at in (0..usize::from(limit)).step_by(STRIDE) {
+                regs.now[at..][..STRIDE].copy_from_slice(&regs.held[first * regs.width + at..][..STRIDE]);
+            }
             regs.limit = regs.limit.max(usize::from(limit));
         }
         regs.clear_from(limit);

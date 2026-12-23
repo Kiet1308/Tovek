@@ -62,6 +62,9 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
                     }
                 }
             }
+            if let Some(low) = ir.closed_above(id) {
+                now[regs.partition_point(|&reg| reg < low)..].fill(ValueId::NONE);
+            }
             let place = |reg: Reg| regs.binary_search(&reg).ok();
             for join in ir.joins(id) {
                 if let Some(place) = place(ir.value(join).reg)

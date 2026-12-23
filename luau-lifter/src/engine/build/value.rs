@@ -242,7 +242,8 @@ impl Builder<'_, '_> {
             && let Some(base) = self.folded(self.plan.operands(op)[0], left)
             && let Some(number) = power(base, exponent)
         {
-            return self.tree.leaf(Expr::Number(number));
+            let number = self.number(number);
+            return self.tree.leaf(number);
         }
         self.push(Expr::Binary { op: binary, left, right }, self.lines(id))
     }

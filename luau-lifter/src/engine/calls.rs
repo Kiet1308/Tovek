@@ -307,6 +307,8 @@ struct Known {
     likeness: OnceCell<u64>,
     /// See [`Finder::has_name`].
     named: OnceCell<bool>,
+    /// See [`Finder::scope_end`].
+    ended: OnceCell<Pc>,
     /// How it goes on, as it is and with its calls put back.
     shapes: [OnceCell<Box<Shape>>; 2],
 }
@@ -346,7 +348,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
             let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
-            Some(Box::new(Side::new(self.program, ir)))
+            Some(Box::new(Side::new(self.program, *ir)))
         }).as_deref()
     }
 
@@ -404,7 +406,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             let side = match calls {
                 Some(calls) => self.again[id.index()].get_or_init(|| match whole {
-                    Some(whole) => Some(Box::new(Side::new(program, whole.with(program, id, calls)))),
+                    Some(whole) => Some(Box::new(Side::new(program, *whole.with(program, id, calls)))),
                     None => self.build(id, calls).map(Box::new),
                 }).as_deref(),
                 // The compiler may have copied what it calls, along with it.
@@ -436,7 +438,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         'a: 'l,
     {
         let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
-        Some(Side::new(self.program, ir))
+        Some(Side::new(self.program, *ir))
     }
 
     /// Whether a function has code on a line where a copy can start.
@@ -838,7 +840,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         self.ahead.clear();
         // Of functions that do the same: those that are done, and those that fit.
         let (mut turns, mut alike, mut fits) = (0, Vec::new(), Vec::new());
-        for start in starts.at(line, own).filter(|start| start.helper < id) {
+        let mut row = starts.at(line, own);
+        // Those of the functions behind this one come last.
+        while let Some(start) = row.next().filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
             if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
@@ -852,14 +856,19 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     continue;
                 }
             }
-            // Of many functions that do the same the first from each scope is
-            // enough: a script may have thousands.
+            // A script may have thousands of them, but few are there at a place.
             turns += 1;
-            let like = (turns > SOME && !self.lines && !again).then(|| {
+            if turns > SOME && !self.lines && !self.in_scope(id, start.helper, side.ir.op(here).pc) {
+                continue;
+            }
+            // Of many that do the same the first from each scope is enough.
+            let like_of = |start: &Start| {
                 let site = self.site(start.helper).map(|site| site.home);
                 (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
-            });
-            if like.is_some_and(|like| alike.contains(&like)) {
+            };
+            let like = (turns > SOME && !self.lines && !again).then(|| like_of(start));
+            if let Some(like) = like.filter(|like| alike.contains(like)) {
+                row.leave_out(|other| other.helper < id && like_of(other) == like);
                 continue;
             }
             let note = |alike: &mut Vec<_>| alike.extend(like.filter(|_| alike.len() < SOME));
@@ -901,6 +910,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 }
                 continue;
             };
+            if !self.in_scope(id, start.helper, side.ir.op(here).pc) {
+                continue;
+            }
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -1039,11 +1051,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// there. A function that is never stored in anything but its variable
     /// stays what it is.
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
-        let Some(&creation) = self.site(helper) else { return false };
-        // A table has a name behind its constructor, and the functions in there
-        // cannot call each other through it.
-        let named = if self.has_name(helper) { Some(creation.pc) } else { self.member(helper).map(|member| member.2) };
-        let Some(named) = named else { return false };
+        let (Some(&creation), Some(named)) = (self.site(helper), self.name_of(helper)) else { return false };
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
@@ -1059,6 +1067,45 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             inner = site.home;
         }
+    }
+
+    /// The last word of what gives a function its name. A table has one behind
+    /// its constructor, and the functions in there cannot call each other
+    /// through it.
+    fn name_of(&self, id: ProtoId) -> Option<Pc> {
+        if self.has_name(id) { self.site(id).map(|site| site.pc) } else { self.member(id).map(|member| member.2) }
+    }
+
+    /// Whether the variable of a function is there at a word of another one, as
+    /// far as registers tell.
+    fn in_scope(&self, caller: ProtoId, helper: ProtoId, mut place: Pc) -> bool {
+        let Some(&Creation { home, pc, .. }) = self.site(helper) else { return false };
+        let mut inner = caller;
+        while inner != home {
+            let Some(site) = self.site(inner) else { return false };
+            (inner, place) = (site.home, site.pc);
+        }
+        pc < place && place < self.scope_end(helper)
+    }
+
+    /// Where the register of a function goes to something else: there it is no
+    /// variable any more.
+    fn scope_end(&self, id: ProtoId) -> Pc {
+        *self.known[id.index()].ended.get_or_init(|| {
+            let end = || {
+                let ir = &self.raw(self.site(id)?.home)?.ir;
+                let made = ir.by_pc[self.name_of(id)?.index()];
+                let value = ir.op(made).writes.range().next().map_or_else(|| ir.operands(made)[0], |value| ValueId(value as u32));
+                let reg = ir.value(value).reg;
+                // Or a call has its frame there.
+                let over = |op: &&ssa::Op| {
+                    ir.values[op.writes.range()].iter().any(|value| value.reg == reg)
+                        || op.code == LOP_CALL && op.form == Form::Plain && ir.code[op.pc.index()].a <= reg.0
+                };
+                ir.ops[made.index() + 1..].iter().find(over).map(|op| op.pc)
+            };
+            end().unwrap_or(Pc(u32::MAX))
+        })
     }
 
     /// One number for all functions with the same code on the same variables.
@@ -1229,7 +1276,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let block = ir.block(ir.op(start).block).ops.start;
         let first = (block..start.0).rev().take_while(|&op| side.alone(OpId(op))).last().unwrap_or(start.0);
         for op in (first..end.0).map(OpId).filter(|&op| ir.op(op).code == LOP_MOVE) {
-            let value = ValueId(ir.op(op).writes.start);
+            // Code nothing leads to writes no value.
+            let Some(value) = ir.op(op).writes.range().next().map(|value| ValueId(value as u32)) else { continue };
             let reader = ir.value(value).reader;
             if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
                 continue;

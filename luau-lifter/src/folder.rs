@@ -18,7 +18,7 @@ use publish::{
 };
 use work::{
     ExportManifestInventory, VoltExportCounts, Work, WorkKind, build_work_from_export_manifest,
-    build_work_with_extension,
+    build_work_with_extension, overwritten,
 };
 use luau_lifter::{DecompileDiagnostic, EngineOptions};
 use rayon::prelude::*;
@@ -43,7 +43,7 @@ pub fn run_with_cache(
     let start = Instant::now();
     let options = options.into();
 
-    let (_src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
+    let (src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
             match build_work_from_export_manifest(src, out, output_extension, manifest) {
                 Ok((src_root, out_root, work, inventory)) => (src_root, out_root, work, inventory, Vec::new()),
@@ -72,6 +72,11 @@ pub fn run_with_cache(
         eprintln!("no .lua files found under {}", src.display());
     }
 
+    if let Some(output) = overwritten(&src_root, &out_root, &work) {
+        eprintln!("error: {} is a script of SRC and would be written over", output.display());
+        return 2;
+    }
+
     let generation_lock = match acquire_output_generation_lock(&out_root) {
         Ok(lock) => lock,
         Err(error) => {
@@ -95,7 +100,7 @@ pub fn run_with_cache(
                 eprintln!("error: invalid cache byte limit");
                 return 2;
             };
-            match cache::Cache::open(path, max_bytes, &_src_root, &out_root) {
+            match cache::Cache::open(path, max_bytes, &src_root, &out_root) {
                 Ok(cache) => Some(cache),
                 Err(error) => { eprintln!("error: cache: {error}"); return 2; }
             }

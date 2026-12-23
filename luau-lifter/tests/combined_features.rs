@@ -85,3 +85,61 @@ fn keys_raise_as_luau_has_it_and_entries_do_not() {
     assert!(source.contains("[(0 / 0)] = 1\nlocal v"), "{source}");
     assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
 }
+
+/// -O1 -g2. Luau closed a variable declared behind one `continue` of a `repeat`
+/// only where the turn runs to its end, not in front of another `continue`.
+#[test]
+fn a_continue_that_closes_nothing_ends_the_scope_all_the_same() {
+    let source = output(include_bytes!("fixtures/combined_continue_behind_a_continue.luaubc"));
+    assert!(source.contains("\tif count ~= skipped then\n\t\tlocal ok, message = pcall(attempt, count)\n"), "{source}");
+    assert!(source.contains("\t\tif not ok then\n\t\t\tprint(\"again\")\n\t\tend\n\tend\nuntil count >= 3\n"), "{source}");
+}
+
+/// -O2 -g0. A variable that something is stored in while closures share it is
+/// no function that Luau copies, though the function in it does the same.
+#[test]
+fn no_copy_is_of_a_function_in_a_variable_that_changes() {
+    let source = output(include_bytes!("fixtures/combined_function_in_a_shared_variable.luaubc"));
+    assert!(source.starts_with("local function fn() -- 3 equivalent calls inferred from this helper\n"), "{source}");
+    assert!(source.contains("fn2 = function()\n\tfn() -- inferred equivalent call\nend\n"), "{source}");
+}
+
+/// -O2 -g0. Every way to the second function makes the first one, but its scope
+/// has ended: the register holds something else.
+#[test]
+fn a_function_is_not_called_behind_its_scope() {
+    let source = output(include_bytes!("fixtures/combined_helper_behind_its_scope.luaubc"));
+    assert!(source.contains("function add(x)\n\ttotal = limit + x\nend"), "{source}");
+}
+
+/// -O2 -g0. The words that set up the fast path in a copied function make no
+/// value, whatever stands where theirs would be.
+#[test]
+fn words_that_make_nothing_are_no_arguments() {
+    let source = output(include_bytes!("fixtures/combined_words_of_a_fast_call.luaubc"));
+    assert!(source.contains("\treturn function()\n\t\tfn2(p) -- inferred equivalent call\n\tend\n"), "{source}");
+}
+
+/// -O0 -g0. What a choice gives may go right into the operation that ends the
+/// function, which has no way on.
+#[test]
+fn a_chosen_operand_goes_to_the_end_of_the_function() {
+    let source = output(include_bytes!("fixtures/combined_choice_handed_to_a_return.luaubc"));
+    assert!(source.contains("\t\tp %= if wide then p2 else Limit\n"), "{source}");
+}
+
+/// -O1 -g1. The walk goes back to the first of several targets, where nothing
+/// waits for a reader yet.
+#[test]
+fn an_assignment_may_be_the_first_thing_taken_back() {
+    let source = output(include_bytes!("fixtures/combined_targets_of_an_assignment.luaubc"));
+    assert!(source.contains("\tprint(v4, v2, v3)\n\tlocal _ = v4 - 0\n"), "{source}");
+}
+
+/// -O2 -g1. A copy of a copy reads the shared variable where the first one does,
+/// which is before the call.
+#[test]
+fn a_copy_of_a_shared_variable_stays_in_front_of_a_call() {
+    let source = output(include_bytes!("fixtures/combined_copy_before_the_closure.luaubc"));
+    assert!(source.contains("local v2 = v\nlocal list = { next(), v2, v2 }\n") && source.ends_with("print(#list)"), "{source}");
+}

@@ -96,7 +96,7 @@ const MAX_CODE_LEN: usize = 16 * 1024 * 1024; // 16 MiB — one script's bytecod
 enum Error {
     #[error("there was an IO error: {0}")]
     Io(#[from] io::Error),
-    #[error("invalid base64 data recieved: {0}")]
+    #[error("invalid base64 data received: {0}")]
     Base64(#[from] base64::DecodeError),
     /// Malformed request framing (bad JSON / bad `MDB1` frame / bad header). This
     /// is distinct from a single script failing to decompile, which is reported
