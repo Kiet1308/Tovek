@@ -152,6 +152,9 @@ pub struct Function<'a> {
     /// Compiler-recorded type information (bytecode version >= 4, types
     /// version 2/3), when the prototype carries any.
     pub type_info: Option<FunctionTypeInfo>,
+    /// The words were put in the order of the compiler, and what is known by
+    /// word is gone.
+    pub moved: bool,
 }
 
 impl<'a> Function<'a> {
@@ -222,6 +225,7 @@ impl<'a> Function<'a> {
             debug_locals,
             debug_upvalue_name_indices,
             type_info,
+            moved: false,
         })
     }
 }

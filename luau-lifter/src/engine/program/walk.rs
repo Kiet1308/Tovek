@@ -23,6 +23,8 @@ pub(in crate::engine) struct Refused {
 
 /// The chunk holds copies the VM made, which [`crate::engine::input`] takes out.
 pub(in crate::engine) const GUARDED: &str = "guarded";
+/// A loop does not end where Luau has its end.
+pub(in crate::engine) const MISPLACED: &str = "loop_layout";
 
 /// In a box, so that an answer fits the registers.
 type Checked<T> = Result<T, Box<Refused>>;
@@ -209,6 +211,11 @@ impl<'c> Walk<'c> {
     }
 
     #[cold]
+    fn misplaced(&self, pc: usize, what: &str) -> Box<Refused> {
+        Box::new(Refused { code: MISPLACED, message: format!("prototype {}, pc {pc}: {what}", self.id) })
+    }
+
+    #[cold]
     fn of_function(&self, what: &str) -> Box<Refused> {
         refused(format!("prototype {}: {what}", self.id))
     }
@@ -270,7 +277,7 @@ impl<'c> Walk<'c> {
             return Err(self.jumped_into(at));
         }
         if let Some(&open) = self.headers.last() {
-            return Err(self.error(self.facts.jumps[open].pc as usize, "FORGPREP/FORGLOOP pair"));
+            return Err(self.misplaced(self.facts.jumps[open].pc as usize, "invalid FORGPREP/FORGLOOP pair"));
         }
         if !self.prepared.is_empty() {
             self.generators()?;
@@ -690,11 +697,11 @@ impl<'c> Walk<'c> {
         self.register(pc, usize::from(word.a) + 2 + count)?;
         self.jumps(pc, word.d())?;
         let Some(header) = self.headers.pop() else {
-            return Err(refused(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id)));
+            return Err(self.misplaced(pc, "FORGLOOP without FORGPREP"));
         };
         let Jump { pc: header, target } = self.facts.jumps[header];
         if self.code[header as usize].a != word.a || target as usize != pc {
-            return Err(self.error(header as usize, "FORGPREP/FORGLOOP pair"));
+            return Err(self.misplaced(header as usize, "invalid FORGPREP/FORGLOOP pair"));
         }
         Ok(())
     }
