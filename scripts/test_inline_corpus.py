@@ -8,9 +8,14 @@ from check_inline_corpus import (
 )
 
 
-def stats(count, proto=0):
-    claims = [{"proto": proto, "calls": count}] if count else []
-    return {"reconstructed_calls": {"total": count}, "calls_by_helper": claims}
+def stats(count, helper=0, owner=1):
+    told = [{"owner": owner, "helper": helper, "calls": count}] if count else []
+    return {"reconstructed_calls": {"total": count}, "calls_by_owner": told}
+
+
+def compiled(inlined):
+    """What the compiler did to the caller of a case."""
+    return dict(caller=1, helper=0, inlined=inlined, events=[dict(owner=1, helper=0)] * inlined)
 
 
 class InlineCorpus(unittest.TestCase):
@@ -32,16 +37,17 @@ class InlineCorpus(unittest.TestCase):
                                  [(c.driver, c.name, c.order) for c in negative])
                 self.assertTrue(all(a.source != b.source for a, b in zip(positives, negative, strict=True)))
 
-    def test_bytecode_identity_prevents_a_claim_on_either_twin(self):
+    def test_twins_are_marked_and_a_call_nobody_copied_is_refused(self):
         rows = [dict(case="100", signature="a", inlined=i) for i in (1, 0)]
         rows.append(dict(case="100", signature="b", inlined=1))
         mark_ambiguous(rows)
         self.assertEqual([r["ambiguous"] for r in rows], [True, True, False])
-        for row in rows[:2]:
-            self.assertEqual(audit_claim(self.case, row, stats(0), set()), 0)
-            with self.assertRaisesRegex(ValueError, "indistinguishable"):
-                audit_claim(self.case, row, stats(1), set())
-        self.assertEqual(audit_claim(self.case, rows[2], stats(1), {"100"}), 1)
+        copied, written = compiled(1), compiled(0)
+        for row in (copied, written):
+            self.assertFalse(audit_claim(self.case, row, stats(0), set()))
+        self.assertTrue(audit_claim(self.case, copied, stats(1), {self.case.name}))
+        with self.assertRaisesRegex(ValueError, "nothing was copied"):
+            audit_claim(self.case, written, stats(1), set())
 
     def test_alternate_stores_change_only_a_manual_caller(self):
         for group in self.groups.values():
@@ -118,7 +124,7 @@ class InlineCorpus(unittest.TestCase):
         def evidence(index):
             return {"group": "g", "case": index}
 
-        rows = [dict(evidence(i), inlined=1, claims=int(i == 0), ambiguous=i == 1) for i in range(6)]
+        rows = [dict(evidence(i), inlined=1, audited=i == 0, ambiguous=i == 1) for i in range(6)]
         controls = {"additional_manual_stores": [evidence(2)],
                     "additional_manual_expressions": [evidence(3)],
                     "erased_argument_variants": [evidence(2), evidence(4), evidence(4)]}
@@ -126,17 +132,16 @@ class InlineCorpus(unittest.TestCase):
                          {"recovered": 1, "no_call_twin": 3, "erased_only": 1, "unexplained": 1})
         self.assertEqual(rows[2]["ambiguity_evidence"], ["manual_store", "erased_argument"])
         self.assertEqual(rows[4]["ambiguity_evidence"], ["erased_argument"])
-        rows[1]["claims"] = 1
-        with self.assertRaisesRegex(ValueError, "ambiguous"):
-            account_for_calls(rows, controls)
+        # A call that is back counts as that, whatever else could have been written.
+        rows[1]["audited"] = True
+        self.assertEqual(account_for_calls(rows, controls)["recovered"], 2)
 
     def test_lost_recovery_wrong_prototype_and_unreported_call(self):
-        row = dict(ambiguous=False, inlined=1)
         missing = stats(0)
         missing["reconstructed_calls"]["total"] = 1
-        for value in (stats(1, 3), stats(1, False), stats(2), stats(0), missing):
+        for value in (stats(1, helper=3), stats(1, owner=0), stats(2), stats(0), stats(-1), missing):
             with self.assertRaises(ValueError):
-                audit_claim(self.case, row, value, {self.case.name})
+                audit_claim(self.case, compiled(1), value, {self.case.name})
 
     def test_changed_or_missing_inputs_fail_the_lock(self):
         rows = [dict(case="one", signature="a", inlined=0, ambiguous=False)]

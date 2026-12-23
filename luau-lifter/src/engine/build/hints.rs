@@ -52,11 +52,7 @@ impl Hints {
                 let mut value = tree.args[at as usize];
                 // A call is one value for the declaration as it is.
                 for _ in 0..if let Expr::Table { .. } = tree.expr(value) { 1 } else { 2 } {
-                    tree.exprs.push(Expr::One(value));
-                    if !tree.expr_lines.is_empty() {
-                        tree.expr_lines.push(Lines::default());
-                    }
-                    value = Id(tree.exprs.len() as u32 - 1);
+                    value = tree.push(Expr::One(value), Lines::default());
                 }
                 tree.args[at as usize] = value;
             }
