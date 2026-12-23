@@ -89,8 +89,9 @@ pub(in crate::engine) struct Input<'a> {
 }
 
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
-/// and the annotations.
-pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
+/// and the annotations. None: a class hides what its methods read, whatever that
+/// is called.
+pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Option<Names> {
     if !input.chunk.classes.is_empty() {
         private::spell(tree, input);
     }
@@ -98,7 +99,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide(true);
-    let spelled = spell::spell(&mut namer, input);
+    let spelled = spell::spell(&mut namer, input)?;
     let types = types::annotations(&namer);
     let first = input.chunk.string_table.len() + tree.texts.len();
     let mut texts = Texts { pool: &namer.pool, text: namer.pool.texts.clone(), first, new: Vec::new() };
@@ -124,7 +125,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>) -> Names {
     for function in spelled.methods {
         tree.functions[function.index()].method = true;
     }
-    Names { of, said }
+    Some(Names { of, said })
 }
 
 /// What the evidence says of every variable.

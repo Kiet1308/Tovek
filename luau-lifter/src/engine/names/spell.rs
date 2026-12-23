@@ -16,7 +16,7 @@ use super::{
     FUNCTION, Input, Namer, RECORDED, Word,
     methods::Receiver,
     own::{self, Is, Values},
-    uses::Home,
+    uses::{Declared, Home},
     words,
 };
 use crate::engine::tree::{FnId, Id, Local, NONE};
@@ -53,6 +53,7 @@ struct Open {
 
 struct Speller<'n, 't> {
     namer: &'n mut Namer<'t>,
+    banned: &'n [(Word, Local)],
     unique: bool,
     names: Vec<Name>,
     globals: Vec<(Word, u32)>,
@@ -61,9 +62,48 @@ struct Speller<'n, 't> {
     spelled: Vec<Word>,
 }
 
-pub(super) fn spell(namer: &mut Namer<'_>, input: &Input<'_>) -> Spelled {
+/// None: no names are right.
+pub(super) fn spell(namer: &mut Namer<'_>, input: &Input<'_>) -> Option<Spelled> {
+    let mut banned = Vec::new();
+    let word = |namer: &mut Namer<'_>, declared: &Declared| {
+        let name = namer.tree.classes[declared.class as usize].name;
+        namer.pool.spelled(name, namer.tree.text(namer.strings, name))
+    };
+    let words: Vec<_> = (0..namer.census.classes.len()).map(|at| word(namer, &namer.census.classes[at].clone())).collect();
+    loop {
+        let spelled = spell_without(namer, input, &banned);
+        // Where the variable of a class is called otherwise, the class keeps its
+        // name in a block of its own, and nothing else has that within.
+        let apart = |(&declared, &word): (&Declared, &Option<Word>)| {
+            let name = namer.tree.classes[declared.class as usize].name;
+            let word = word.filter(|&word| declared.local.0 != u32::MAX && spelled.names[declared.local.index()] != word)?;
+            Some((declared, name, word))
+        };
+        let before = banned.len();
+        for (Declared { start, end, .. }, name, word) in namer.census.classes.iter().zip(&words).filter_map(apart) {
+            let within = |at: u32| (start..end).contains(&at);
+            let text = |text| namer.tree.text(namer.strings, text);
+            if namer.census.globals.iter().any(|&(global, at)| within(at) && text(global) == text(name)) {
+                return None;
+            }
+            banned.extend(namer.census.order.iter().filter_map(|&local| {
+                let hidden = spelled.names[local.index()] == word
+                    && namer.census.bindings[local.index()].visible < start
+                    && namer.census.uses(local).iter().any(|used| within(used.at));
+                hidden.then_some((word, local))
+            }));
+        }
+        if banned.len() == before {
+            return Some(spelled);
+        }
+    }
+}
+
+/// `banned`: who cannot be called what.
+fn spell_without(namer: &mut Namer<'_>, input: &Input<'_>, banned: &[(Word, Local)]) -> Spelled {
     let variable = namer.pool.word("v");
     let mut speller = Speller {
+        banned,
         unique: input.unique,
         names: Vec::new(),
         globals: Vec::new(),
@@ -201,7 +241,7 @@ impl Speller<'_, '_> {
             times.get(times.partition_point(|&(_, at)| at < binding.visible)).is_some_and(|&(_, at)| at <= binding.end)
         };
         let loops = matches!(binding.home, Home::Counter(_) | Home::Each(..));
-        if name.blocked || self.unique && name.used && !loops || within(&self.globals, name.globals) {
+        if name.blocked || self.banned.contains(&(word, local)) || self.unique && name.used && !loops || within(&self.globals, name.globals) {
             return false;
         }
         if name.holder != 0 {

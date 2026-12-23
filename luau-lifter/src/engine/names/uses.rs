@@ -176,6 +176,16 @@ pub(super) struct Made {
     pub renders: bool,
 }
 
+/// When the methods of a class are written.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Declared {
+    pub class: u32,
+    /// The variable it goes to, or no variable of the tree.
+    pub local: Local,
+    pub start: u32,
+    pub end: u32,
+}
+
 pub(super) struct Census<'t> {
     tree: &'t Tree,
     strings: &'t [&'t [u8]],
@@ -186,6 +196,7 @@ pub(super) struct Census<'t> {
     /// As they are declared.
     pub order: Vec<Local>,
     pub functions: Vec<Made>,
+    pub classes: Vec<Declared>,
     pub calls: Vec<(Id, u32)>,
     /// `base.name = value`.
     pub stores: Vec<(Id, Id)>,
@@ -278,6 +289,7 @@ impl<'t> Census<'t> {
             bindings: vec![nowhere; tree.locals.len()],
             order: Vec::with_capacity(tree.locals.len()),
             functions: vec![Made::default(); tree.functions.len()],
+            classes: Vec::new(),
             calls: Vec::with_capacity(tree.exprs.len() / 8),
             stores: Vec::with_capacity(tree.stmts.len() / 4),
             globals: Vec::with_capacity(tree.exprs.len() / 8),
@@ -418,8 +430,7 @@ impl<'t> Census<'t> {
                     let visible = self.tick();
                     self.declare(name, Home::Local { top: self.top }, visible);
                     self.set(name, value, node, 0, DECLARED);
-                    self.methods(value, class);
-                    self.drain();
+                    self.methods(value, class, name);
                     return true;
                 }
                 if let (&[name], &[value]) = (names, values)
@@ -446,6 +457,29 @@ impl<'t> Census<'t> {
             }
             Stmt::Assign { targets, values } => {
                 let (targets, values) = (tree.list(targets), tree.list(values));
+                if let (&[target], &[value]) = (targets, values)
+                    && let Expr::Class(class) = tree.expr(value)
+                {
+                    if let Some(base) = tree.classes[class as usize].base() {
+                        self.value(base);
+                    }
+                    match tree.expr(target) {
+                        Expr::Local(local) => {
+                            self.methods(value, class, local);
+                            self.set(local, value, node, 0, 0);
+                        }
+                        // It is called like the class.
+                        _ => {
+                            self.methods(value, class, Local(u32::MAX));
+                            if let Expr::Global(name) = tree.expr(target) {
+                                self.defined.push((name, value));
+                            }
+                            self.target(target, value);
+                            self.drain();
+                        }
+                    }
+                    return true;
+                }
                 for (index, &value) in values.iter().enumerate() {
                     match targets.get(index).map(|&target| tree.expr(target)) {
                         Some(Expr::Local(local)) => self.operand(value, Kind::Copied, Id(local.0), NONE, 0, 0),
@@ -729,12 +763,6 @@ impl<'t> Census<'t> {
                 self.arguments(id, args, count);
             }
             Expr::Function(function) => self.function(function),
-            Expr::Class(class) => {
-                if let Some(base) = tree.classes[class as usize].base() {
-                    self.operand(base, Kind::Other, NONE, NONE, 0, 0);
-                }
-                self.methods(id, class);
-            }
             Expr::Table { items } => {
                 for item in &tree.items[items.range()] {
                     match item.key {
@@ -798,16 +826,20 @@ impl<'t> Census<'t> {
         }
     }
 
-    fn methods(&mut self, id: Id, class: u32) {
+    /// The methods of a class that goes to a variable, if it does.
+    fn methods(&mut self, id: Id, class: u32, local: Local) {
         let tree = self.tree;
+        let start = self.tick();
         for member in &tree.members[tree.classes[class as usize].members.range()] {
             if member.method != NONE
                 && let Expr::Function(function) = tree.expr(member.method)
             {
                 self.functions[function.index()].place = Place::Entry(id, member.name);
-                self.stack.push(member.method);
+                self.function(function);
             }
         }
+        let end = self.tick();
+        self.classes.push(Declared { class, local, start, end });
     }
 
     fn arguments(&mut self, call: Id, args: u32, count: u16) {
