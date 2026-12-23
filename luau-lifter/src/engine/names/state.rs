@@ -55,6 +55,12 @@ impl Namer<'_> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
+        if best.rank() == 0
+            && binding.stores > 1
+            && let Some(name) = self.goes_on_from(local)
+        {
+            best.own(Some(Own { name, rank: 24, noun: false }));
+        }
         if best.rank() == 0 && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) && binding.has(any(&[Kind::Tested])) {
             // `local ok, text = load() if ok then`.
             let mut stores = self.stores(local);
@@ -316,7 +322,10 @@ impl Namer<'_> {
                 let (name, rank) = self.name(source);
                 if let Some(store) = copied.filter(|store| !store.has(DECLARED)) {
                     self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
-                } else if rank > HOW_MADE && !matches!(name, w::UNREAD | w::SELF) && self.binding(source).stores == 1 {
+                } else if self.binding(source).stores > 1 {
+                    // What it held then, as it gets something else now and then.
+                    self.copies(local, source, false, best);
+                } else if rank > HOW_MADE && !matches!(name, w::UNREAD | w::SELF) {
                     best.offer(name, rank.min(60) - 1);
                 }
             }
@@ -781,6 +790,51 @@ impl Namer<'_> {
         })
     }
 
+    /// `local current = part while current do current = current.Parent end`
+    fn goes_on_from(&mut self, local: Local) -> Option<Word> {
+        let first = self.stores(local).next().filter(|first| first.has(DECLARED) && !first.has(RESULT))?;
+        let source = self.local(first.node)?;
+        self.copy_of(source, w::current)
+    }
+
+    /// `currentPart` of `part`. A map, a function and a constant are called by
+    /// what they are for, which their copy is not.
+    fn copy_of(&mut self, source: Local, when: Word) -> Option<Word> {
+        let noun = self.copied(source).1.filter(|&noun| !vague(self.pool, noun) && !self.pool.participle(noun))?;
+        let only = self.binding(source).only;
+        let fixed = only != NONE && (matches!(self.bare(only), Expr::Function(_)) || self.is_constant(only) || self.is_huge(only));
+        let name = self.name(source).0;
+        let text = self.pool.str(name);
+        let of_all = text.starts_with("by") || text.contains("By") || text.starts_with("empty") || self.pool.is(name, CAPITALIZED);
+        (!fixed && !of_all && name != w::dict).then(|| self.pool.joined(when, noun))
+    }
+
+    /// What a variable is called that is copied, and the word for a copy of it
+    /// that stands behind `last` or `current`.
+    fn copied(&mut self, source: Local) -> (Word, Option<Word>) {
+        let (name, rank) = self.name(source);
+        let name = match name {
+            w::k => w::key,
+            w::i | w::j => w::index,
+            _ => name,
+        };
+        let named = rank > HOW_MADE && !self.pool.is(name, GENERATED) && !matches!(name, w::UNREAD | w::r#fn | w::n | w::flag);
+        let noun = named.then(|| match name {
+            w::now => w::time,
+            _ => {
+                let text = self.pool.str(name);
+                let noun = ["new", "last", "currently", "current", "initial", "default"]
+                    .iter()
+                    .find_map(|word| text.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
+                match noun.map(words::uncapitalized) {
+                    Some(noun) => self.pool.word(&noun),
+                    None => self.pool.uncapitalized(name),
+                }
+            }
+        });
+        (name, noun)
+    }
+
     /// A variable that keeps what another one held: the smallest one a loop
     /// has seen, the last one, or what the loop looked for.
     fn copies(&mut self, local: Local, source: Local, searched: bool, best: &mut Best) {
@@ -804,34 +858,15 @@ impl Namer<'_> {
         // Made in a turn of a loop and kept behind it.
         let outlives = self.binding(source).visible > self.binding(local).visible;
         let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
-        let (name, rank) = self.name(source);
-        let name = match name {
-            w::k => w::key,
-            w::i | w::j => w::index,
-            _ => name,
-        };
+        let (name, noun) = self.copied(source);
         // The one before is told apart from the one there is.
         let same = best.0.filter(|own| own.name == name).map(|own| own.rank);
-        let named = rank > HOW_MADE && !self.pool.is(name, GENERATED) && !matches!(name, w::UNREAD | w::r#fn | w::n | w::flag);
-        let noun = named.then(|| match name {
-            w::now => w::time,
-            _ => {
-                let text = self.pool.str(name);
-                let noun = ["new", "last", "currently", "current"]
-                    .iter()
-                    .find_map(|word| text.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
-                match noun.map(words::uncapitalized) {
-                    Some(noun) => self.pool.word(&noun),
-                    None => self.pool.uncapitalized(name),
-                }
-            }
-        });
         // Without a noun it waits for one, and names nothing else.
         let keeps = |namer: &mut Self, word: Word, best: &mut Best| {
             best.own(Some(Own {
                 name: namer.pool.joined(word, noun.unwrap_or(w::value)),
                 rank: same.map_or(if noun.is_some() { 45 } else { 44 }, |rank| rank.saturating_add(1)),
-                noun: noun.is_some(),
+                noun: noun.is_some() && word != w::previous,
             }));
         };
         if least != most {
@@ -840,13 +875,15 @@ impl Namer<'_> {
             keeps(self, if self.binding(local).stores == 1 { w::previous } else { w::last }, best);
         } else if searched || outlives && kept && noun.is_some() {
             best.offer(noun.map_or(w::found, |noun| self.pool.joined(w::found, noun)), 35);
-        } else if let Some(noun) = noun
-            && self.binding(source).function != self.binding(local).function
-            && !vague(self.pool, noun)
-            && !self.pool.participle(noun)
-        {
-            // Kept outside of the function that was told.
-            best.offer(self.pool.joined(w::current, noun), 36);
+        } else {
+            // Kept outside of the function that was told, or read once from there.
+            let outside = self.binding(source).function != self.binding(local).function;
+            let then = !outside && self.binding(local).stores == 1 && self.binding(source).stores > 1;
+            if (outside || then)
+                && let Some(name) = self.copy_of(source, if outside { w::current } else { w::previous })
+            {
+                best.own(Some(Own { name, rank: 36, noun: outside }));
+            }
         }
     }
 

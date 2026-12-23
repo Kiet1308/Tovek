@@ -471,7 +471,7 @@ fn guards_joined_across_nested_copies_are_calls() {
 #[test]
 fn an_argument_temp_goes_into_a_call_inside_an_expression() {
     let source = decompile(ARGUMENT_TEMP_INTO_HOST);
-    assert!(source.contains("local v = math.max(hashInt(p.Id, 3) % 10000 / 10000 - 0.5, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
+    assert!(source.contains("local clamped = math.max(hashInt(p.Id, 3) % 10000 / 10000 - 0.5, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(!source.contains("local id"), "{source}");
 }
@@ -842,5 +842,5 @@ fn a_value_the_helper_captures_stays_a_local() {
     const CAPTURED: &[u8] = include_bytes!("fixtures/captured_argument.luaubc");
     let source = decompile(CAPTURED);
     assert!(!source.contains("UNNAMED"), "{source}");
-    assert!(source.contains("\tlocal v = 1 - config.a or 2\n"), "{source}");
+    assert!(source.contains("\tlocal remaining = 1 - config.a or 2\n"), "{source}");
 }
