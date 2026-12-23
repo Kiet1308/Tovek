@@ -279,7 +279,7 @@ fn a_module_import_keeps_its_result_only_when_the_bytecode_requests_it() {
 #[test]
 fn a_name_in_brackets_is_a_field_among_computed_keys() {
     let (source, _, _) = traced(Request::new(include_bytes!("fixtures/store_hash.luaubc"), 1));
-    let stores = "\tlocal v = {}\n\tv[p.a] = \"first\"\n\tv[p.b] = \"second\"\n\tv.default = \"last\"\n";
+    let stores = "\tlocal dict = {}\n\tdict[p.a] = \"first\"\n\tdict[p.b] = \"second\"\n\tdict.default = \"last\"\n";
     assert_eq!(source.matches(stores).count(), 2, "{source}");
 }
 

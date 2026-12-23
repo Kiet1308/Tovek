@@ -43,7 +43,7 @@ fn joined_strings_and_fields_of_a_template_are_taken_apart() {
     assert_eq!(
         function(&decompile(), "checks"),
         "function v.checks(p, x)\n\
-         \tcheck(x < p, \"order\") -- inferred equivalent call\n\
+         \tcheck(p > x, \"order\") -- inferred equivalent call\n\
          \tcheck(p ~= 0, \"divisor\") -- inferred equivalent call\n\
          \treturn vector(0, 1), vector(p, 0), vector(x, p) -- inferred equivalent call\n\
          end\n"
@@ -168,7 +168,7 @@ fn a_constant_that_a_copy_loads_is_no_call_of_another_function() {
     let bytecode = include_bytes!("fixtures/constant_of_a_copy.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default())
         .expect("fixture decompiles");
-    assert!(source.contains("v[i] = put(p) -- inferred equivalent call"), "{source}");
+    assert!(source.contains("list[i] = put(p) -- inferred equivalent call"), "{source}");
     assert!(!source.contains("once(0)"), "{source}");
 }
 
@@ -197,12 +197,12 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     let source = luau_lifter::Request::new(include_bytes!("fixtures/arguments_seen_in_parts.luaubc"), 1).execute().unwrap().source;
     for call in [
         // `band(by, 0xFFFF)` and `rshift(by, 16)`; `0 * first` stands behind the rest.
-        " = widen(#v, 7, 2246822535) -- inferred equivalent call\n",
-        " = widen(0, v2, 3) -- inferred equivalent call\n",
+        " = widen(#list, 7, 2246822535) -- inferred equivalent call\n",
+        " = widen(0, v, 3) -- inferred equivalent call\n",
         "\nflags(80, \"small\") -- inferred equivalent call\n",
         // `300 + i` is `i + 300` where the compiler knows both for numbers.
-        "\nplace(300, tostring(v2)) -- inferred equivalent call\n",
-        "\nplace(#v, \"a longer name\")\n",
+        "\nplace(300, tostring(v)) -- inferred equivalent call\n",
+        "\nplace(#list, \"a longer name\")\n",
         // What shows says it, before anything made up.
         "\nshow(\"\") -- inferred equivalent call\nshow(nil) -- inferred equivalent call\nshow(\"done\")",
     ] {

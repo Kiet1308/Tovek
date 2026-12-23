@@ -77,12 +77,18 @@ impl Builder<'_, '_> {
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
+        // All results of a call are one expression where they stand.
+        let mut several = false;
         for argument in &call.arguments {
             let expr = match *argument {
                 Place::Made { .. } | Place::Entered { .. } => {
                     let id = self.read(id, read);
                     read += 1;
-                    self.work.list.push(id);
+                    if self.work.list[base..].last() == Some(&id) && self.gives_many(id) {
+                        several = true;
+                    } else {
+                        self.work.list.push(id);
+                    }
                     continue;
                 }
                 Place::Nil | Place::Nothing | Place::Unsaid => Expr::Nil,
@@ -109,7 +115,7 @@ impl Builder<'_, '_> {
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)), call.arguments.last() == Some(&Place::Rest));
+        self.cut_last(base, Some((id, callee)), several || call.arguments.last() == Some(&Place::Rest));
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };

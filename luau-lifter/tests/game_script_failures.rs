@@ -27,8 +27,8 @@ fn a_return_from_a_loop_skips_the_code_after_it() {
     let body = source.split("local function useWhile(").nth(1).expect("useWhile").split("\nend").next().unwrap();
     let found = body.split("print(\"while\", ").nth(1).expect("the result is printed").split('.').next().unwrap();
     let region = body.split("\n\tif not found then\n").nth(1).expect("the rest of the helper runs where the first loop found nothing");
-    let second = region.split("in v2 do\n").nth(1).expect("its second loop");
-    assert!(second.contains(&format!("\t{found} = v4\n")), "the second loop's result is lost:\n{source}");
+    let second = region.split("in list2 do\n").nth(1).expect("its second loop");
+    assert!(second.contains(&format!("\t{found} = item\n")), "the second loop's result is lost:\n{source}");
 }
 
 /// "an open SETLIST without a proved native constructor" (#11).
@@ -42,7 +42,7 @@ fn nested_lists_ending_in_open_calls_stay_constructors() {
 #[test]
 fn builtins_take_open_call_results() {
     let source = decompile(include_bytes!("fixtures/fastpcall_open_arguments.luaubc"));
-    for call in [".FireServer, v, many())", ".max(many())"] {
+    for call in [".FireServer, functions, many())", ".max(many())"] {
         assert!(source.contains(call), "{call} missing:\n{source}");
     }
 }
