@@ -290,26 +290,40 @@ pub(in crate::engine) enum Style {
 /// for all that cannot.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Operands {
-    /// Beside [`Ir::values`]: has to be a variable, whoever reads it.
-    pub forced: Vec<bool>,
-    /// Beside [`Ir::values`]: how many operands it is. An operation that says
-    /// nothing has none, and an entry of a literal does not read the table.
-    pub uses: Vec<u32>,
-    /// Beside [`Ir::values`]: the last operation it is an operand of.
-    pub reader: Vec<OpId>,
-    /// Beside [`Ir::values`]: what its reader tells about it at once.
-    pub told: Vec<u8>,
-    /// Beside [`Ir::values`]: in a variable that closures share.
-    pub shared: Vec<bool>,
-    /// Beside [`Ir::values`]: a closure has it.
-    pub captured: Vec<bool>,
-    /// Beside [`Ir::ops`]: the literal in [`Plan::literals`] a store is an
-    /// entry of, or a table op makes.
-    pub entry: Vec<LiteralId>,
+    /// Beside [`Ir::values`].
+    pub of: Vec<Reading>,
+    /// Copies, stores and calls, in order: all that an assignment with several
+    /// targets or the read of an old value is made of.
+    pub moves: Vec<OpId>,
+    /// Where Luau closes what closures share, in order.
+    pub closings: Vec<OpId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
     /// Stores into tables that are no entries, nor is what follows them.
     pub closes: Vec<OpId>,
+}
+
+/// What the operations that read a value say about it.
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Reading {
+    /// How many operands it is. An operation that says nothing has none, and an
+    /// entry of a literal does not read the table.
+    pub uses: u32,
+    /// The last operation it is an operand of.
+    pub reader: OpId,
+    /// Has to be a variable, whoever reads it.
+    pub forced: bool,
+    /// In a variable that closures share.
+    pub shared: bool,
+    /// A closure has it.
+    pub captured: bool,
+    /// What the reader tells about it at once.
+    pub told: u8,
+}
+
+impl Reading {
+    pub const NONE: Self =
+        Self { uses: 0, reader: OpId::NONE, forced: false, shared: false, captured: false, told: 0 };
 }
 
 /// A stretch of the program in which a variable can be declared: the function,

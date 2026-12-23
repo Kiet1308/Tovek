@@ -6,7 +6,7 @@
 
 use super::{
     literals::TABLES,
-    operands::{CLOSE, FRAMED, frame, framed},
+    operands::{CLOSE, frame, framed},
     order::*,
     *,
 };
@@ -26,7 +26,7 @@ const SHORT: u16 = 8;
 const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
-const DEEP: u8 = 100;
+pub(super) const DEEP: u8 = 100;
 
 /// A value that may stand at its reader.
 struct Asked {
@@ -43,7 +43,7 @@ impl Walk<'_, '_> {
     /// whether it is an operand in the source for certain.
     pub(super) fn stands(&mut self, depth: u8, end: OpId, from: From, value: ValueId) -> Option<bool> {
         let ir = self.ir;
-        let reader = self.operands.reader[value.index()];
+        let reader = self.operands.of[value.index()].reader;
         // A choice goes on the straight line of its first test.
         let maker = match from {
             From::Op(maker) => maker,
@@ -51,7 +51,7 @@ impl Walk<'_, '_> {
         };
         let made = ir.op(maker).block;
         let pending = self.is_pending(end);
-        let told = self.operands.told[value.index()];
+        let told = self.operands.of[value.index()].told;
         // Nearly all are read by an operation right behind them, for which only
         // the registers and lines matter.
         let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
@@ -59,7 +59,7 @@ impl Walk<'_, '_> {
             if TABLES.has(ir.op(maker).code) && self.reads_badly(maker, reader, value) {
                 return None;
             }
-            if pending || told & FRAMED != 0 {
+            if pending || framed(ir, reader, value) {
                 return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
@@ -128,7 +128,7 @@ impl Walk<'_, '_> {
     /// what other blocks read, and what no register tells about.
     fn apart(&mut self, end: OpId, from: From, maker: OpId, value: ValueId, depth: u8) -> Option<Option<bool>> {
         let ir = self.ir;
-        let reader = self.operands.reader[value.index()];
+        let reader = self.operands.of[value.index()].reader;
         let (made, read) = (ir.op(maker).block, ir.op(reader).block);
         let straight = made == read || self.plan.straight(made, read);
         // A copy of a variable means the variable, unless that may be stored
@@ -161,7 +161,7 @@ impl Walk<'_, '_> {
         }
         if self.style == Style::Plain {
             let stays = self.variables.part[made.index()]
-                || self.operands.entry[reader.index()].known()
+                || matches!(self.plan.acts[reader.index()], Act::Entry(_))
                 || next(ir, self.plan, end, reader);
             return Some(stays.then_some(false));
         }
@@ -194,7 +194,7 @@ impl Walk<'_, '_> {
             // `({ Init = f }).Init()`
             LOP_GETTABLEKS if first => {
                 let field = ir.op(reader).writes.start as usize;
-                let next = self.operands.reader[field];
+                let next = self.operands.of[field].reader;
                 next.known()
                     && matches!(ir.op(next).code, LOP_CALL | LOP_NAMECALL)
                     && ir.operands(next).first() == Some(&ValueId(field as u32))
@@ -243,7 +243,7 @@ impl Walk<'_, '_> {
             if !matches!(self.plan.acts[reader.index()], Act::Place | Act::Forward) || ir.op(reader).writes.len() != 1 {
                 return false;
             }
-            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+            reader = self.operands.of[ir.op(reader).writes.start as usize].reader;
             if !reader.known() {
                 return false;
             }
@@ -351,7 +351,7 @@ impl Walk<'_, '_> {
     fn beside(&self, reader: OpId, value: ValueId, end: OpId) -> impl Iterator<Item = Seen> + '_ {
         let operands = self.ir.operands(reader);
         operands.iter().enumerate().filter_map(move |(at, &read)| {
-            let last = self.operands.reader[read.index()] == reader && read != value && !operands[..at].contains(&read);
+            let last = self.operands.of[read.index()].reader == reader && read != value && !operands[..at].contains(&read);
             let from = self.operand(read).1.filter(|_| last)?;
             let whole = match from {
                 From::Op(maker) => match self.plan.acts[maker.index()] {
@@ -374,7 +374,7 @@ impl Walk<'_, '_> {
             copy.and_then(|copy| ir.maker(ir.operands(copy)[0])).is_some_and(table)
         };
         let Some(value) = ir.op(copy).writes.range().next() else { return false };
-        let reader = self.operands.reader[value];
+        let reader = self.operands.of[value].reader;
         reader.known()
             && matches!(ir.op(reader).code, LOP_CALL | LOP_NAMECALL)
             && ir.operands(reader).iter().filter(|value| copied(value)).count() > 1
@@ -414,7 +414,7 @@ impl Walk<'_, '_> {
             if self.operands.seen_through(value) {
                 return false;
             }
-            reader = self.operands.reader[value.index()];
+            reader = self.operands.of[value.index()].reader;
         }
         let op = ir.op(reader);
         if let Form::For { numeric: false, .. } = op.form {
@@ -448,7 +448,7 @@ impl Walk<'_, '_> {
     fn is_text(&self, mut reader: OpId) -> bool {
         let ir = self.ir;
         while self.plan.acts[reader.index()] == Act::Forward {
-            reader = self.operands.reader[ir.op(reader).writes.start as usize];
+            reader = self.operands.of[ir.op(reader).writes.start as usize].reader;
         }
         ir.op(reader).code == LOP_NAMECALL
             && matches!(ir.constant(reader), Some(&Constant::String(name)) if self.program.string(name) == Some(b"format"))
@@ -529,10 +529,10 @@ impl Walk<'_, '_> {
                 }
                 LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
                     value = ValueId(ir.op(reader).writes.start);
-                    if self.operands.uses[value.index()] != 1 || ir.value(value).joined != 0 {
+                    if self.operands.of[value.index()].uses != 1 || ir.value(value).joined != 0 {
                         return false;
                     }
-                    reader = self.operands.reader[value.index()];
+                    reader = self.operands.of[value.index()].reader;
                 }
                 _ => return false,
             }

@@ -106,7 +106,7 @@ impl Builder<'_, '_> {
     pub(super) fn take(&mut self, held: Held) -> Kind {
         self.ir.reads.push(ValueId(held));
         if let Some(value) = self.ir.values.get_mut(held as usize) {
-            value.reads += u32::from(value.reader != self.op);
+            value.reads += 1;
             value.reader = self.op;
             value.kind
         } else {
@@ -919,7 +919,7 @@ impl Builder<'_, '_> {
             let read = &mut ir.reads[at as usize];
             *read = value(*read);
             let join = &mut ir.values[read.index()];
-            join.reads += u32::from(join.reader != op);
+            join.reads += 1;
             join.reader = op;
         }
         for capture in &mut ir.captures {
