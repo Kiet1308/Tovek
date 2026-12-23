@@ -90,16 +90,17 @@ struct Speller<'n, 'w> {
     namer: &'n mut Namer<'w>,
     on: &'n mut Workspace,
     unique: bool,
+    vector3: bool,
 }
 
 /// Spells every variable. The functions that are written as methods, or none if
 /// no names are right.
-pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Option<Vec<FnId>> {
+pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool, vector3: bool) -> Option<Vec<FnId>> {
     work.banned.clear();
     let census = namer.census;
     let words: Vec<_> = census.classes.iter().map(|class| class_name(namer, class)).collect();
     loop {
-        let methods = spell_all(namer, work, unique);
+        let methods = spell_all(namer, work, unique, vector3);
         // Where the variable of a class is called otherwise, the class keeps its
         // name in a block of its own, and nothing else has that within.
         let before = work.banned.len();
@@ -130,14 +131,14 @@ fn class_name(namer: &mut Namer<'_>, declared: &Declared) -> (Text, Option<Word>
     (name, namer.pool.spelled(namer.source, name))
 }
 
-fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<FnId> {
+fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool, vector3: bool) -> Vec<FnId> {
     work.names.clear();
     work.open.clear();
     work.events.clear();
     let nothing = work.names.place(w::v.0, Name::default());
     work.spelled.clear();
     work.spelled.resize(namer.tree.locals.len(), nothing);
-    let mut speller = Speller { namer, on: work, unique };
+    let mut speller = Speller { namer, on: work, unique, vector3 };
     speller.gather();
     let census = speller.namer.census;
     let mut methods = Vec::new();
@@ -206,10 +207,16 @@ impl Speller<'_, '_> {
                 self.block(word);
             }
         }
-        // A vector constant is printed as a call of one of the two.
+        // A vector constant is printed as a call of one of the two: three
+        // numbers make a `Vector3` in a game.
         if census.vectors {
-            self.block(w::vector);
-            self.block(w::Vector3);
+            let wide = self.namer.tree.vectors.iter().any(|parts| parts[3] != 0.0);
+            if !self.vector3 || wide {
+                self.block(w::vector);
+            }
+            if self.vector3 {
+                self.block(w::Vector3);
+            }
         }
         for &(local, text) in self.namer.on.recorded.iter().rev() {
             let word = self.namer.on.named[local.index()].name;

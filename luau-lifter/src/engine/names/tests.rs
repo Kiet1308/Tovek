@@ -39,7 +39,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         first_classes: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default())
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, reasons: false }, &mut Workspace::default())
         .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
@@ -461,9 +461,12 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.play(y, a)", "options"),
         ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.merge(a, y)", "v"),
         ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
+        ("local function f(a) self._loadedSignal:Connect(a) end f()", "f onLoaded"),
         ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
         // Where it goes in is no thing, and what is looked for in it is one.
         ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
+        // Two that change places.
+        ("local a, b = {}, {} for c = 1, 9 do a, b = b, a b[c] = a[c] + 1 end print(a, b)", "list list2 i"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),

@@ -134,9 +134,9 @@ impl<'a> Scopes<'a> {
                     let name = self.tree.text(self.strings, name);
                     self.global(if super::words::legal(name) { name } else { b"getfenv" });
                 }
-                Expr::Vector(_) => {
-                    self.global(b"vector");
-                    self.global(b"Vector3");
+                Expr::Vector(vector) => {
+                    let three = self.tree.vectors[vector as usize][3] == 0.0;
+                    self.global(if self.names.vector3 && three { b"Vector3" } else { b"vector" });
                 }
                 Expr::Function(function) => self.function(function),
                 Expr::Class(class) => self.class(class, None),

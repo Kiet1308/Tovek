@@ -52,6 +52,8 @@ use crate::deserializer::chunk::Chunk;
 pub(in crate::engine) struct Names {
     /// Beside [`Tree::locals`].
     pub of: Vec<Text>,
+    /// [`Input::vector3`], which these names go with.
+    pub vector3: bool,
     said: Vec<(Reason, u8)>,
 }
 
@@ -88,6 +90,8 @@ pub(in crate::engine) struct Input<'a> {
     pub script: Option<&'a str>,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// Constant vectors are written `Vector3.new(...)`, not `vector.create(...)`.
+    pub vector3: bool,
     /// [`Names::reason`] will be asked for.
     pub reasons: bool,
 }
@@ -119,7 +123,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide_again();
-    let methods = spell::spell(&mut namer, speller, input.unique)?;
+    let methods = spell::spell(&mut namer, speller, input.unique, input.vector3)?;
     let types = types::annotations(&mut namer);
     let mut said = Vec::new();
     if input.reasons {
@@ -145,7 +149,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     for function in methods {
         tree.functions[function.index()].method = true;
     }
-    Some(Names { of, said })
+    Some(Names { of, vector3: input.vector3, said })
 }
 
 /// What the evidence says of every variable. `silent`: names that say nothing.

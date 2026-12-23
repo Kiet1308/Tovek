@@ -576,10 +576,11 @@ impl Namer<'_> {
             && !shape.of_instance()
             && shape.types.count_ones() < 2
             // What has fields may be unpacked too, but is no list; but for the
-            // `n` of `table.pack`.
+            // `n` of `table.pack`. One that is asked for its type is of more kinds.
+            && !(word == w::buf && shape.probed)
             && !(word == w::list && shape.different.0.iter().flatten().any(|&field| self.text(field) != w::n))
         {
-            let kind = matches!(word, w::list | w::value | w::text | w::callback | w::instance);
+            let kind = matches!(word, w::list | w::value | w::text | w::callback | w::instance | w::buf);
             best.offer(
                 word,
                 match binding.home {
@@ -640,11 +641,14 @@ impl Namer<'_> {
                     }
                     &[]
                 }
-                w::Connect | w::Once | w::ConnectParallel if slot == 0 => {
+                w::Connect | w::connect | w::Once | w::ConnectParallel if slot == 0 => {
                     if let Is::Field { key, .. } = self.is(object)
                         && let Some(event) = self.pool.kept(key)
                     {
-                        let name = "on".to_owned() + &words::capitalized(self.pool.str(event));
+                        // `onLoaded` for `self._loadedSignal`.
+                        let event = words::public(self.pool.str(event));
+                        let event = event.strip_suffix("Signal").filter(|event| !event.is_empty()).unwrap_or(event);
+                        let name = "on".to_owned() + &words::capitalized(event);
                         said.callback.note(self.pool.word(&name));
                     }
                     &[]
