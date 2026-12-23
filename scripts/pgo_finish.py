@@ -16,7 +16,7 @@ from roadmap_v2 import sha256
 
 def build_source_hash(source):
     files = [source / 'Cargo.toml', source / 'Cargo.lock']
-    for name in ('ast', 'cfg', 'restructure', 'luau-lifter', 'lua51-lifter', 'lua51-deserializer', 'luau-worker', 'web-server'):
+    for name in ('luau-lifter', 'luau-worker', 'web-server'):
         files += [path for path in (source / name).rglob('*') if path.is_file()
                   and path.suffix in ('.rs', '.toml', '.lock', '.c', '.h', '.cpp', '.S')]
     digest = hashlib.sha256()
