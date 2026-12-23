@@ -68,7 +68,8 @@ class Maker:
     def __init__(self, seed):
         self.rng = rng = random.Random(f"grammar:{seed}")
         self.off = {rule for rule in ("shadow", "meta", "coroutine", "helper", "many", "compound", "choice", "table", "closure",
-                                      "vararg", "leave", "while", "generic", "text", "error", "global", "method", "one", "builtin", "twin", "taken", "member", "library")
+                                      "vararg", "leave", "while", "generic", "text", "error", "global", "method", "one", "builtin", "twin", "taken", "member", "library",
+                                      "idiom")
                     if rng.random() < 0.3}
         self.deep = rng.choice([1, 2, 2, 3, 3, 4])
         self.scopes, self.function, self.left, self.fresh = [{}], Function(True), rng.choice([6, 12, 25, 25, 40, 70]), 0
@@ -368,8 +369,42 @@ class Maker:
         self.scopes.pop()
         return out or [self.event(1)]
 
+    def idiom(self):
+        """What scripts write again and again, with anything in its places."""
+        rng = self.rng
+        found = [v for v in self.visible() if v.kind not in ("fn",) and v.name != "Object"]
+        if not found:
+            return None
+        x, y = rng.choice(found[-6:]), rng.choice(found[-6:])
+        value = lambda kind="any", depth=1: self.expression(kind, depth)
+        way = "return\n" if not self.function.loops else rng.choice(["break\n", "continue\n", "return\n"])
+        shapes = [
+            lambda: ["if not ", x.name, " then\n", x.name, " = ", value(x.kind), "\nend\n"],
+            lambda: ["if ", x.name, " then\n", x.name, " = ", value(x.kind), "\nend\n"],
+            lambda: [x.name, " = ", x.name, " and ", value(x.kind), " or ", value(x.kind), "\n"],
+            lambda: ["if ", self.condition(1), " then\n", x.name, " = true\nelse\n", x.name, " = false\nend\n"],
+            lambda: ["if ", self.condition(1), " then\n", x.name, " = ", value(x.kind), "\nelse\n", x.name, " = ", value(x.kind), "\nend\n"],
+            lambda: ["if ", self.condition(1), " then\n", [self.event(1)], "Emit(1)\nelse\n", [self.event(1)], "Emit(1)\nend\n"],
+            lambda: ["if ", self.condition(1), " then\n", [self.event(1)], "elseif ", self.condition(1), " then\n", [self.event(1)], "else\n", way, "end\n"],
+            lambda: ["if ", x.name, " == 1 then\n", [self.event(1)], "elseif ", x.name, " == 2 then\n", [self.event(1)], "elseif ", x.name,
+                     ' == "a" then\n', way, "end\n"],
+            lambda: ["for _, item in ", value("tbl"), " do\nif item == ", value(), " then\n", y.name, " = item\nbreak\nend\nend\n"]
+            if y.kind == "any" else [],
+            lambda: ["for i = 1, 3 do\nif i == ", value("num"), " then\ncontinue\nend\n", [self.event(1)], "end\n"],
+            lambda: ["Emit(1, ", x.name, ")\nEmit(2, ", x.name, ")\nEmit(3, ", x.name, ")\n"],
+            lambda: [x.name, ", ", y.name, " = ", y.name, ", ", x.name, "\n"] if x.kind == y.kind else [],
+            lambda: ["Object.k = Object.k or ", value(), "\n"],
+            lambda: ["Object[", value("str", 0), "] = Object[", value("str", 0), "] or {}\n"],
+            lambda: ["Object.x, ", x.name, " = ", value("num"), ", ", value(x.kind), "\n"],
+            lambda: ["do\nlocal old = ", x.name, "\n", x.name, " = ", value(x.kind), "\nEmit(old, ", x.name, ")\nend\n"],
+        ]
+        parts = rng.choice(shapes)()
+        return Node("s", *parts) if parts else None
+
     def statement(self):
         rng = self.rng
+        if self.on("idiom", 0.12):
+            return self.idiom() or self.event()
         draw = rng.random()
         if draw < 0.2:
             return self.local()
