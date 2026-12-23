@@ -12,7 +12,7 @@ impl Checker<'_, '_> {
     /// A table constructor, evaluated for an operation behind its last entry.
     /// Nobody can see the table before that: whoever reads it reads this value,
     /// and that is either here or in the variable it is stored in after it.
-    pub(super) fn literal(&mut self, id: LiteralId, table: OpId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn literal(&mut self, id: LiteralId, table: OpId, reader: OpId) -> Proof {
         let plan = self.plan;
         let Some(&Literal { table: own, last, entries }) = plan.literals.get(id.index()) else {
             return self.fault(table, "a literal the plan does not have");
@@ -60,7 +60,7 @@ impl Checker<'_, '_> {
     }
 
     /// `name = value`, `[key] = value`.
-    fn entry(&mut self, id: OpId) -> Result<(), Fault> {
+    fn entry(&mut self, id: OpId) -> Proof {
         self.runs(id)?;
         let mut late = false;
         for at in 1..self.ir.op(id).reads.len() {
@@ -80,7 +80,7 @@ impl Checker<'_, '_> {
     }
 
     /// Items of the list, behind `listed` others.
-    fn items(&mut self, id: OpId, listed: usize) -> Result<usize, Fault> {
+    fn items(&mut self, id: OpId, listed: usize) -> Proof<usize> {
         let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
         let first = (first as usize).wrapping_sub(1);
         if first < listed || first - listed > GAP {
@@ -100,7 +100,7 @@ impl Checker<'_, '_> {
     /// The entries of a table made from a template are written in its order, so
     /// they have to be stored in that order. One that is there already can be
     /// stored again: it is written a second time, where it is stored.
-    fn template(&self, table: OpId, entry: OpId, from: usize) -> Result<usize, Fault> {
+    fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
         let Some(Constant::String(name)) = self.key(entry) else {
             return self.fault(entry, "an entry the template has no place for");
         };
@@ -135,7 +135,7 @@ impl Checker<'_, '_> {
     /// Luau makes a table as large as its literal says, and `pairs` goes over
     /// it by where the keys lie. So the hash part has to be the one the entries
     /// ask for.
-    fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Result<(), Fault> {
+    fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
         let Instruction::BC { b, aux: array, .. } = self.ir.word(table) else { unreachable!("a NEWTABLE") };
         if keyed == 0 {
             return Ok(());
@@ -170,10 +170,10 @@ impl Checker<'_, '_> {
 
     /// `base[key] op= value`: the base and the key are evaluated once, then the
     /// old value is read, then the operand.
-    pub(super) fn compound(&mut self, id: OpId, read: OpId) -> Result<(), Fault> {
+    pub(super) fn compound(&mut self, id: OpId, read: OpId) -> Proof {
         let (ir, plan) = (self.ir, self.plan);
         let bad = "no compound assignment";
-        let (store, load) = (ir.op(id), *ir.ops.get(read.index()).ok_or(ir.op(id).pc.fault(bad))?);
+        let (store, Some(&load)) = (ir.op(id), ir.ops.get(read.index())) else { return self.fault(id, bad) };
         let same_word = match (store.code, load.code) {
             (LOP_SETTABLE, LOP_GETTABLE) | (LOP_SETUPVAL, LOP_GETUPVAL) => true,
             (LOP_SETTABLEKS, LOP_GETTABLEKS) | (LOP_SETGLOBAL, LOP_GETGLOBAL) => {
@@ -248,7 +248,7 @@ impl Checker<'_, '_> {
 
     /// `a, t.b = x, y` or `a, t.b = f()`: tables and keys, then the values, then
     /// the stores from left to right.
-    pub(super) fn multiple(&mut self, id: OpId, at: u32) -> Result<(), Fault> {
+    pub(super) fn multiple(&mut self, id: OpId, at: u32) -> Proof {
         let (ir, plan) = (self.ir, self.plan);
         let Some(&Multiple { stores, call }) = plan.multiples.get(at as usize) else {
             return self.fault(id, "an assignment the plan does not have");

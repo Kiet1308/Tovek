@@ -173,7 +173,7 @@ impl Checker<'_, '_> {
 
     // ---- declare, read, store
 
-    pub(super) fn declare(&mut self, var: VarId, at: OpId) -> Result<(), Fault> {
+    pub(super) fn declare(&mut self, var: VarId, at: OpId) -> Proof {
         self.count(var, at)?;
         let known = &mut self.work.vars[var.index()];
         if known.declared {
@@ -189,7 +189,7 @@ impl Checker<'_, '_> {
     }
 
     /// One more name in scope, for a variable of the plan or for nothing.
-    pub(super) fn count(&mut self, var: VarId, at: OpId) -> Result<(), Fault> {
+    pub(super) fn count(&mut self, var: VarId, at: OpId) -> Proof {
         self.work.scope.push(var);
         if self.work.scope.len() as u32 > LOCALS {
             return self.fault(at, "more variables at once than a function can have");
@@ -211,7 +211,7 @@ impl Checker<'_, '_> {
     }
 
     /// The variable a value lives in has to hold it now.
-    pub(super) fn look(&mut self, var: VarId, wanted: ValueId, reader: OpId) -> Result<(), Fault> {
+    pub(super) fn look(&mut self, var: VarId, wanted: ValueId, reader: OpId) -> Proof {
         let known = self.work.vars[var.index()];
         if !known.declared {
             return self.fault(reader, "a variable that is read where it is not in scope");
@@ -223,7 +223,7 @@ impl Checker<'_, '_> {
     }
 
     /// `from`: the operation that puts it into the register.
-    pub(super) fn store(&mut self, value: ValueId, from: OpId) -> Result<(), Fault> {
+    pub(super) fn store(&mut self, value: ValueId, from: OpId) -> Proof {
         let var = self.plan.variable[value.index()];
         let known = self.work.vars[var.index()];
         if !known.declared {
@@ -355,7 +355,7 @@ impl Checker<'_, '_> {
 
     /// The program is at the start of a block: put together what is known from
     /// all the ways that lead there. False if none does.
-    pub(super) fn arrive(&mut self, block: u32) -> Result<bool, Fault> {
+    pub(super) fn arrive(&mut self, block: u32) -> Proof<bool> {
         let joins = self.joined(block);
         let first = std::mem::replace(&mut self.work.reached[block as usize], NONE);
         let Some(&Way { next, state, .. }) = self.work.ways.get(first as usize) else { return Ok(false) };
@@ -430,25 +430,25 @@ impl Checker<'_, '_> {
     }
 
     /// A variable holds a join if on every way it holds what the join takes.
-    fn settle_join(&mut self, block: u32, join: ValueId, var: VarId, first: u32) -> Result<(), Fault> {
+    fn settle_join(&mut self, block: u32, join: ValueId, var: VarId, first: u32) -> Proof {
         let pc = self.ir.op(OpId(self.ir.blocks[block as usize].ops.start)).pc;
-        let bad = || Err(pc.fault("a variable that does not get its value on every way"));
+        let bad = |checker: &Self| checker.wrong(pc, "a variable that does not get its value on every way");
         let known = self.work.vars[var.index()];
         if !known.declared {
-            return bad();
+            return bad(self);
         }
         let mut way = first;
         while let Some(&Way { next, state, by, given }) = self.work.ways.get(way as usize) {
             way = next;
             if known.plain {
                 if given != join {
-                    return bad();
+                    return bad(self);
                 }
                 continue;
             }
             let slots = self.work.states[state as usize].slots;
             let there = self.work.kept[slots.range()].get(known.slot as usize).filter(|slot| slot.var == var);
-            let Some(&Slot { holds, .. }) = there else { return bad() };
+            let Some(&Slot { holds, .. }) = there else { return bad(self) };
             let right = match by {
                 _ if given == join => holds == join.0,
                 By::Edge(edge) => {
@@ -467,7 +467,7 @@ impl Checker<'_, '_> {
                 }
             };
             if !right {
-                return bad();
+                return bad(self);
             }
         }
         if !known.plain {
@@ -483,7 +483,7 @@ impl Checker<'_, '_> {
 
     /// What a value of a block is when control comes over an edge that leads
     /// there, maybe through empty blocks. `given` has its value already.
-    pub(super) fn over(&mut self, value: ValueId, edge: EdgeId, block: u32, given: ValueId) -> Result<ValueId, Fault> {
+    pub(super) fn over(&mut self, value: ValueId, edge: EdgeId, block: u32, given: ValueId) -> Proof<ValueId> {
         let mut path = [edge; 2];
         let mut long = Vec::new();
         let target = |edge: EdgeId| self.ir.edges[edge.index()].target.0;
@@ -525,7 +525,7 @@ impl Checker<'_, '_> {
 
     /// The program is at the first block of a loop, before the first turn. The
     /// first `slots` variables are not made anew by each turn.
-    pub(super) fn enter_loop(&mut self, head: u32, latch: u32, slots: u32) -> Result<(), Fault> {
+    pub(super) fn enter_loop(&mut self, head: u32, latch: u32, slots: u32) -> Proof {
         let from = self.ir.blocks[head as usize].ops.start;
         for at in 0..slots as usize {
             let Slot { var, holds, .. } = self.work.now[at];
@@ -547,7 +547,7 @@ impl Checker<'_, '_> {
 
     /// Control goes back over `edge` to the head of a loop. `carried` is what
     /// was assumed there, `start` what was known.
-    pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Result<(), Fault> {
+    pub(super) fn go_round(&mut self, edge: EdgeId, carried: u32, start: u32) -> Proof {
         let end = self.ir.edges[edge.index()].source;
         let bad = |checker: &Self| {
             checker.fault(checker.ir.end(end), "a variable that a turn of a loop leaves with another value")
