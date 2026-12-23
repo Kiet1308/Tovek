@@ -631,7 +631,8 @@ impl<'a> Program<'a> {
             found.clear();
             let words = function.instructions.len();
             let mut add = |reg: u8, start: usize, end: usize, name: u32, native: bool| {
-                if start < end && end <= words && reg < function.max_stack_size {
+                // Nothing reads a variable whose range is empty, but it has a name.
+                if (start < end || start == end && name != 0) && end <= words && reg < function.max_stack_size {
                     let (start, end) = (Pc(start as u32), Pc(end as u32));
                     found.push((found.len(), Range { reg: Reg(reg), start, end, name, owner: RangeId::NONE, native }));
                 }
