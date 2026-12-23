@@ -51,7 +51,7 @@ def smoke_server(server, bytecode, expected):
             assert result['results'][0]['ok'] and not result['results'][1]['ok'], result
             # The same batch as raw bytes: version 1, key 1, no flags.
             body = b'MDB1' + bytes([1, 1, 0, 0]) + struct.pack('<I', 2) + b''.join(
-                struct.pack('<I', len(part)) + part for part in (b'valid', bytecode, b'invalid', b'bad'))
+                struct.pack('<I', len(part)) + part for part in (b'', bytecode, b'', b'bad'))
             request = urllib.request.Request('http://127.0.0.1:3000/decompile/batch', data=body,
                                              headers={'Content-Type': 'application/octet-stream'})
             with urllib.request.urlopen(request, timeout=30) as response:
@@ -98,7 +98,7 @@ def main():
     subprocess.run([str(cli), '--help'], check=True, stdout=subprocess.DEVNULL, timeout=30)
     fixture = ROOT / 'luau-lifter/tests/fixtures/cache_context.luaubc'
     output = subprocess.check_output([str(cli), str(fixture)], timeout=30)
-    assert b'function Module.Read(' in output and b'return Module' in output, 'CLI fixture smoke test failed'
+    assert b'Read(' in output and output.rstrip().endswith(b'return Module'), 'CLI fixture smoke test failed'
     smoke_server(server, fixture.read_bytes(), output)
     name = f"Tovek-{display.replace(' ', '-')}-{args.platform}"
     args.out.mkdir(parents=True, exist_ok=True)

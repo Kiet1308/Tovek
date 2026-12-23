@@ -182,8 +182,8 @@ pub(in crate::engine) struct Value {
     pub reg: Reg,
     pub kind: Kind,
     pub definition: Definition,
-    /// How many operations read it, and the last of them. A join has a reader,
-    /// or is an input of one that has.
+    /// How many operands of operations it is, and the last operation that reads
+    /// it. A join has a reader, or is an input of one that has.
     pub reads: u32,
     pub reader: OpId,
     /// How many inputs of joins it is.
@@ -662,6 +662,10 @@ impl<'a> Ir<'a> {
 #[derive(Default)]
 pub(in crate::engine) struct Workspace {
     spare: Vec<Ir<'static>>,
+    /// What a closure takes a copy of is copied right before that. Where Luau
+    /// put the code of a function in place, that is a variable which the next
+    /// turn of a loop may store in, and no source says so without a copy.
+    pub copies: bool,
     // ---- by word
     /// A bit for each word where a block starts.
     lead: Vec<u64>,

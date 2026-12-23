@@ -7,7 +7,7 @@ use super::{
     pool::{By, Own, Pool, Word},
     vocabulary as w,
     words::{
-        begins, camel, camel_case, capitalized, connective, noun, of_hook, of_predicate, of_title, participle, public,
+        camel, camel_case, capitalized, connective, noun, of_hook, of_predicate, of_title, participle, public,
         second_word, uncapitalized, unqualified, upper, words,
     },
 };

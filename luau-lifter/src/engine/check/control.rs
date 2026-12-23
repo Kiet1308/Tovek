@@ -270,6 +270,7 @@ impl Checker<'_, '_> {
                     }
                     self.work.rounds.pop();
                     self.leave_loop(round.carried);
+                    self.give_back(round.state);
                     // That it ends some time is taken for granted.
                     self.close_list();
                 }
@@ -521,7 +522,7 @@ impl Checker<'_, '_> {
         if self.ir.block(latch).live {
             self.enter_loop(head.0, latch.0, slots)?;
         }
-        let state = self.keep();
+        let state = self.hold_on();
         let round = self.round();
         (round.carried, round.state) = (carried, state);
         Ok(())
