@@ -118,10 +118,13 @@ fn check(artifact: &DecompileArtifact, report: &EngineReport) -> Value {
         let shown = at(&place["span"]);
         let (callee, _) = shown.split_once('(').expect("a call");
         assert!(shown.ends_with(')'), "{shown}");
-        // A function of a table is called through it.
+        // A function of a table is called through it, and a method by its name.
         match place["current_callee_binding"].as_str() {
             Some(callee_id) => assert_eq!(bindings[callee_id]["name"], callee),
-            None => assert!(callee.contains('.'), "{shown}"),
+            None => {
+                let from = number(&place["span"]["start"]["byte_offset"]);
+                assert!(callee.contains('.') || text[..from].ends_with(':'), "{shown}");
+            }
         }
         assert!(report.calls.by_helper.iter().any(|row| row.helper == callee), "{shown}");
         *counted.entry(number(&event["callee_prototype"])).or_default() += 1;
