@@ -1,9 +1,11 @@
 //! The way in: a script is read here, and refused if Luau could not have
 //! written it. No later stage looks for that again.
 
+mod act;
 mod graph;
 mod guards;
 mod layout;
+mod settle;
 
 use super::{
     Limits, budget,
@@ -23,6 +25,7 @@ use crate::{
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
 pub(super) use layout::mend;
+pub(super) use settle::{exchange, settle};
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);

@@ -17,12 +17,11 @@
 //! values, before anything but the call is taken out. Only of a function of
 //! another script there is nothing to prove it with.
 
-mod act;
 mod proof;
 
-use act::Value;
+use super::act::{Act, Operand, REGISTERS, Value, target};
 use crate::{
-    deserializer::{chunk::Chunk, constant::Constant, function::Function},
+    deserializer::{chunk::Chunk, function::Function},
     engine::program::is_trampoline,
     instruction::Word,
     op_code::OpCode::{self, *},
@@ -39,9 +38,6 @@ pub(in crate::engine) struct Guarded {
     /// None: one of another script, which the VM copies as well.
     pub callee: Option<usize>,
 }
-
-/// How many registers a function can have.
-const REGISTERS: usize = 256;
 
 struct Guard {
     /// The CMPPROTO, and the first word that is there for it alone.
@@ -243,17 +239,6 @@ impl Cut {
         }
         Some(all)
     }
-}
-
-/// Where the jump of an operation goes, over the longer jump before it.
-fn target(code: &[Word], pc: usize) -> Option<usize> {
-    let offset = match code[pc] {
-        word if word.code == LOP_LOADB => i32::from(word.c),
-        word if word.d() == -2 && pc > 0 && is_trampoline(code, pc - 1) => code[pc - 1].d() - 1,
-        word => word.d(),
-    };
-    // Never into an operation.
-    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len() && (to == 0 || !code[to - 1].code.has_aux()))
 }
 
 impl Caller {
