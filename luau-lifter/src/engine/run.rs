@@ -229,9 +229,10 @@ pub(in crate::engine) fn in_order<T>(
     facts: Facts,
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
+    let mut guarded = facts.guarded.clone();
     match write(chunk, facts) {
-        Err(Stop::Refused(proto, fault)) if input::mend(chunk) => {
-            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, facts).ok());
+        Err(Stop::Refused(proto, fault)) if input::mend(chunk, &mut guarded) => {
+            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, Facts { guarded, ..facts }).ok());
             again.ok_or(Stop::Refused(proto, fault))
         }
         done => done,
