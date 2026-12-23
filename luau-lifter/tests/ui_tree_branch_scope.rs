@@ -1,14 +1,9 @@
-//! A declarative UI tree rebuilds around a captured local assigned on both
-//! paths of an `if` before its capture.
+//! A tree of an interface is one expression again where all its parts are made from
+//! a variable that a closure shares, here stored into on both sides of an `if`
+//! before that. No call in the tree can change it.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false ui_tree_branch_scope.luau`.
-//! Moving each child's construction past the reads of `scope` needs proof
-//! that no call changes `scope`. Only a captured local written once counted
-//! as such, so a Fusion story's `local scope; if outer then scope = ... else
-//! scope = ... end` kept the whole tree in temps (`local frame =
-//! scope:New("Frame")`, `local v4 = ...`, `v2[children] = { v4, ... }`). Every
-//! write precedes the capture, so the cell never changes once captured.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/ui_tree_branch_scope.luaubc");
 

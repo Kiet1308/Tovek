@@ -1,10 +1,9 @@
-//! `x = if c then x else e` stores on one side of the test only. Luau
-//! compiles no instruction for the side that keeps `x`, and the new core
-//! printed one anyway: `if c then x = x else x = e end`, 142 times in the
-//! game corpus. The side that keeps the variable is now no statement, and a
-//! variable tested for itself reads `x = x or e`, or `if x then x = e end`.
+//! `x = if c then x else e` stores on one side of the test only, and Luau compiles
+//! nothing for the other. That side is no statement (`x = x`), and a variable tested
+//! for itself reads `x = x or e`, or `if x then x = e end`.
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/choice_keeping_its_variable.luaubc");

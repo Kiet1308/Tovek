@@ -1,12 +1,8 @@
-//! A rebuilt arithmetic helper call folds into the expression that uses it.
+//! The result of a small function that was put back stands in the expression that
+//! uses it: `Color3.new(inverse(c.R), ...)`, without a local for each.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false arithmetic_result_fold.luau`.
-//! The early arithmetic de-inliner declared each result with a plain call,
-//! which temp inlining never moves, so Fusion `sRGB.fromLinear` kept
-//! `local new = Color3.new; local v = inverse(c.R) ... return new(v, v2, v3)`.
-//! Declared as one result, the way the lifter declares any `local r = f()`,
-//! it folds under the usual ordering proofs.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/arithmetic_result_fold.luaubc");
 

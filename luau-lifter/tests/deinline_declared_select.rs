@@ -1,14 +1,8 @@
-//! A helper whose return diamonds canon fuses into one select matches a site
-//! SSA already fused into the result's declaration.
+//! A copy of a function whose two returns became one value, `c and K or B`, also
+//! with a constant that the caller has under a name of its own.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false deinline_declared_select.luau`.
-//! With a truthy literal arm, SSA writes the inlined copy as
-//! `local r = c and K or B`, one declaration, while the value matcher looked
-//! for `local r` followed by the region assigning it. The expression
-//! de-inliner could not take over: it runs after constant rehoisting, which
-//! had rewritten the copy's `1e-6` into the caller's `DISTANCE_EPSILON`
-//! (Roblox `HandleDash` `horizontalUnit`, 6 sites below V2.1.1).
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/deinline_declared_select.luaubc");
 

@@ -1,14 +1,9 @@
-//! Source locals of `do` blocks the output flattens stay within Luau's 200
-//! local limit when debug information names them.
+//! 220 times `do local a = f(i); t[i] = g(i) + a end`, with one name (`same_name`) or
+//! a name for each block (`distinct_names`). A function may have 200 locals: the
+//! blocks stay, and each local in its own.
 //!
 //! The accompanying sources were compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O1 -g2 --fflags=false locals_over_limit_*.luau`.
-//! Each repeats `do local a = f(i); t[i] = g(i) + a end` 220 times, with one
-//! name (`same_name`) or a name per block (`distinct_names`). At -g2 every
-//! `a` carries its own debug interval, which kept it out of the shared
-//! storage temporaries get: the output declared 220 locals and did not
-//! compile ("Out of local registers"). The output puts the `do` blocks back,
-//! each local in its own scope under its own name.
 
 const SAME_NAME: &[u8] = include_bytes!("fixtures/locals_over_limit_same_name.luaubc");
 const DISTINCT_NAMES: &[u8] = include_bytes!("fixtures/locals_over_limit_distinct_names.luaubc");
