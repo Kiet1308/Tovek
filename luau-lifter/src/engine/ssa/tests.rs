@@ -78,10 +78,9 @@ fn all_fixtures_agree_with_the_oracle() {
         for key in [1, 203] {
             let Ok(Input::Program(program)) = Input::read(&bytes, key, Default::default()) else { continue };
             let mut chunk = program.chunk;
-            // Blocks in another order are for the core only once they are put back.
-            let name = path.file_name().unwrap().to_string_lossy();
-            if name.starts_with("moved_blocks") || name.starts_with("moved_loops") {
-                mend(&mut chunk);
+            // The driver puts moved code back once a script was refused.
+            if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
+                assert!(mend(&mut chunk), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {
