@@ -993,10 +993,25 @@ fn a_table_nothing_names_is_called_by_its_kind() {
         ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
         ("local a = { Head = true } print(a[f()])", "set"),
         ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        ("local Internal = require(x.Internal) local a = {} a[Internal] = g() print(a[Internal])", "Internal dict"),
         // Cleared by a new one.
         ("local a = {} a[x.Name] = g() local function f() a = {} end f()", "byName f"),
+        ("local a = x:FindFirstChild(y) if not a then a = Instance.new(\"Folder\") end print(a)", "folder"),
         // A record, not a list.
         ("local a = {} a[1] = f() a.kind = g() x(a)", "v"),
+    ]);
+}
+
+#[test]
+fn a_parameter_nothing_names_is_called_by_what_is_asked_of_it() {
+    check_all(&[
+        ("function f(a) if a then g() end end", "flag"),
+        ("function f(a) if a == \"Sword\" then g() end end", "kind"),
+        ("function f(a) g(a[h()]) end", "dict"),
+        ("function f(a) g(a[x.Name]) end", "byName"),
+        // Only the module that has the key knows what is under it.
+        ("local Internal = require(x.Internal) function f(a) g(a[Internal]) end", "Internal p"),
+        ("function f(a) if a then g(a) end end", "p"),
     ]);
 }
 

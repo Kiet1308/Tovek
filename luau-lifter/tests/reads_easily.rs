@@ -91,7 +91,7 @@ fn a_loop_written_out_is_a_loop_without_lines() {
     for part in [
         "\nlocal function fn2(buf, offset, item) -- 1 equivalent call inferred from this helper\n",
         "\n\tfor i = 0, 7 do\n\t\tfn2(buf, i * 4, list[i + 1]) -- inferred equivalent call\n\tend\n",
-        "\n\tfor i = 0, 3 do\n\t\tp[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
+        "\n\tfor i = 0, 3 do\n\t\tlist2[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
     ] {
         assert!(source.contains(part), "no\n{part}\nin\n{source}");
     }

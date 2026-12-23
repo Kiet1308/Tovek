@@ -250,7 +250,7 @@ fn a_function_literal_writing_captured_parameters_is_its_factory_call() {
 #[test]
 fn an_allocation_past_nil_padding_is_the_call_that_makes_it() {
     let source = decompile(OVER_PADDING);
-    assert!(source.starts_with("local function build(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n"), "{source}");
+    assert!(source.starts_with("local function build(flag) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n"), "{source}");
     // The call Luau inlined with a constant `false` allocates and stores nothing.
     assert!(source.contains("print(#build(false)) -- inferred equivalent call"), "{source}");
 }
@@ -323,7 +323,7 @@ fn a_value_capture_is_not_the_current_value_after_register_reuse() {
     // where the source makes it. The later inlined region returns the
     // phi-selected input and stays a select, not a second `captured()`.
     assert_eq!(source.matches("captured()").count(), 2, "{source}");
-    assert!(source.contains("if p2 then v else p"), "{source}");
+    assert!(source.contains("if flag then v else p"), "{source}");
 }
 
 #[test]
@@ -619,7 +619,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(sum * 100 + 0.5) / 100) -- inferred equivalent call\n",
         "\tlocal clamped = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
-        "\tlocal current = if p3 then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
+        "\tlocal current = if flag then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
     }
@@ -628,7 +628,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
 #[test]
 fn a_select_kept_in_its_default_reads_as_and_or() {
     let source = decompile(VALUE_CHAIN_KEEPS_TARGET);
-    for line in ["\treturn success and result or p2\n",
+    for line in ["\treturn success and result or p\n",
         "safeEnum(v, data.Mode, v.Loop) -- inferred equivalent call\n",
         "Mode = safeEnum(v, data.FlipbookMode), -- inferred equivalent call\n"]
     {
