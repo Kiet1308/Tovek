@@ -436,6 +436,7 @@ impl Builder<'_, '_> {
         for &read in self.plan.operands(ir.op(id)) {
             let mut brought = ways().map(|(way, steps)| {
                 way[..steps].iter().rev().fold(read, |value, &edge| match ir.value(value).definition {
+                    _ if Some(value) == stored => value,
                     Definition::Join { block, .. } if block == ir.edges[edge.index()].target => ir.input(value, edge),
                     _ => value,
                 })
