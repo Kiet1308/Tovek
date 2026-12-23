@@ -25,7 +25,8 @@ REVISIONS = {
     "pr15": "e45968d1a0fe26928144eaa890be89c975b48fb2",
 }
 MODES = {"plain": 1, "stats": 1, "trace": 4, "both": 4}
-ROBLOX = {"events_shared_return", "vector_spelling_roblox", "folded_angles", "register_of_a_dead_local_roblox"}
+ROBLOX = {"events_shared_return", "vector_spelling_roblox", "folded_angles", "register_of_a_dead_local_roblox",
+          "more_variables_than_room"}
 
 
 def cases(public):
