@@ -86,5 +86,5 @@ fn a_closure_gets_a_copy_of_what_is_stored_again() {
 #[test]
 fn what_a_closure_stores_in_is_no_constant_and_no_known_function() {
     let source = function("stored_by_the_handler");
-    assert!(source.contains("\tcallback((fn(") && source.contains(" ^ 2)))\n"), "{source}");
+    assert!(source.contains("\tcallback((fn(") && source.ends_with(" ^ 2)))"), "{source}");
 }
