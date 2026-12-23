@@ -186,7 +186,6 @@ impl Builder<'_, '_> {
             return returned;
         }
         self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
-        self.work.holds.push(NO_FUNCTION);
         let module = Local(self.tree.locals.len() as u32 - 1);
         // Its brackets went around all of it, so the first function that
         // follows stands apart.

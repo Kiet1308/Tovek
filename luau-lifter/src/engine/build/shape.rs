@@ -35,9 +35,8 @@ pub(in crate::engine) struct Scratch {
     done: Vec<Draft>,
     /// Blocks still to walk.
     lists: Vec<List>,
-    /// The variables without a recorded name that several stores fill and one
-    /// operation reads, and where the expressions of the function start.
-    pub once: Vec<Local>,
+    pub counts: Counts,
+    /// Where the expressions of the function start.
     pub first: usize,
 }
 
@@ -75,7 +74,7 @@ impl Builder<'_, '_> {
             rest: 0..0,
             done: &mut shape.done,
             lists: &mut shape.lists,
-            once: &shape.once,
+            source: Some(Source { ir: self.ir, plan: self.plan, first: self.first, counts: &mut shape.counts }),
             first: shape.first,
             above: std::mem::replace(&mut shape.above, UNKNOWN),
             no_nan: shape.no_nan,
@@ -151,8 +150,6 @@ impl Builder<'_, '_> {
         shaper.drafts.truncate(start);
         if around == Around::Function {
             shaper.arms.clear();
-            // The counters of loops that came back.
-            self.work.holds.resize(self.tree.locals.len(), NO_FUNCTION);
         }
         body
     }
@@ -183,12 +180,35 @@ struct Shaper<'x> {
     rest: std::ops::Range<usize>,
     done: &'x mut Vec<Draft>,
     lists: &'x mut Vec<List>,
-    once: &'x [Local],
+    /// None for a tree without a plan.
+    source: Option<Source<'x>>,
     first: usize,
     /// See [`Scratch::above`].
     above: u32,
     no_nan: bool,
     roomy: bool,
+}
+
+/// Where the function comes from.
+struct Source<'x> {
+    ir: &'x Ir<'x>,
+    plan: &'x Plan,
+    /// The first variable of the plan in the tree.
+    first: Local,
+    counts: &'x mut Counts,
+}
+
+impl Source<'_> {
+    /// Whether several stores fill a variable without a recorded name and one
+    /// operation reads it.
+    fn reads_once(&mut self, local: Local) -> bool {
+        let Some(var) = local.0.checked_sub(self.first.0) else { return false };
+        let Some(&Var { range, shared, invented, .. }) = self.plan.vars.get(var as usize) else { return false };
+        !shared
+            && !invented
+            && self.ir.ranges.get(range.index()).is_none_or(|range| range.name == 0)
+            && matches!(self.counts.of(self.ir, self.plan, VarId(var)), (2.., 1))
+    }
 }
 
 impl Shaper<'_> {
@@ -778,7 +798,7 @@ impl Shaper<'_> {
         let &[returned] = tree.list(returned) else { return false };
         let Expr::Local(local) = tree.expr(returned) else { return false };
         let Some(&Draft { stmt: Stmt::If { arms, other }, .. }) = self.done.last() else { return false };
-        if other.is_empty() || self.once.binary_search(&local).is_err() {
+        if other.is_empty() || !self.source.as_mut().is_some_and(|source| source.reads_once(local)) {
             return false;
         }
         let bare = |draft: &Draft| matches!(draft.stmt, Stmt::Declare { names, values: List::EMPTY } if tree.bindings[names.range()] == [local]);

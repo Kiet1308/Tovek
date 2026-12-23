@@ -121,7 +121,6 @@ impl Workspace {
                 register: u8::MAX,
                 ..Variable::default()
             });
-            self.holds.push(NO_FUNCTION);
         }
         let captures = List { start: captures as u32, len: (tree.bindings.len() - captures) as u32 };
         let function = closure::declare(program, tree, self, proto, FnId(0), Pc(0), captures);
@@ -157,7 +156,6 @@ impl Workspace {
             }
             tree.bindings.push(Local(tree.locals.len() as u32));
             tree.locals.push(Variable { debug, register: u8::MAX, ..Variable::default() });
-            self.holds.push(id);
             let function = tree.push(Expr::Function(id), Lines::default());
             tree.args.push(function);
             let last = |all: usize| List { start: all as u32 - 1, len: 1 };
