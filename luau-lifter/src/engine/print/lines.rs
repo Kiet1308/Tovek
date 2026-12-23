@@ -42,10 +42,6 @@ impl<'a> Source<'a> {
         self.tree.expr_lines[id.index()].reach
     }
 
-    fn of_all(&self, values: List) -> Reach {
-        self.tree.list(values).iter().fold(Reach::NONE, |all, &id| all.with(self.reach(id)))
-    }
-
     // ---- statements
 
     /// The line the test of an arm starts on.
@@ -55,53 +51,15 @@ impl<'a> Source<'a> {
         lines.first
     }
 
-    /// The line a statement starts on. A header without a line stands above
-    /// its body.
+    /// The line a statement starts on.
     pub fn first(&self, statement: usize) -> u32 {
-        if !self.known() {
-            return 0;
-        }
-        let tree = self.tree;
-        let above = |header: Lines, body: List| match header.first {
-            0 if !body.is_empty() => self.first(body.start as usize).saturating_sub(1),
-            line => line,
-        };
-        match tree.stmts[statement] {
-            Stmt::If { arms, .. } => {
-                let arm = &tree.arms[arms.start as usize];
-                above(Lines::at(self.arm(arm)), arm.body)
-            }
-            Stmt::Do(body) => above(tree.lines_at(statement), body),
-            Stmt::While { test, body } => above(self.of(test), body),
-            Stmt::Repeat { body, .. } => above(Lines::default(), body),
-            Stmt::Count { from, to, step, body, .. } => {
-                let mut lines = self.of(step);
-                lines.include(self.of(from));
-                lines.include(self.of(to));
-                above(lines, body)
-            }
-            Stmt::Each { values, body, .. } => above(self.of_all(values).lines(), body),
-            _ => self.simple(statement).first,
-        }
+        self.tree.stmt_lines.get(statement).map_or(0, |row| row.first)
     }
 
-    /// The lines of a statement without a body.
-    fn simple(&self, statement: usize) -> Lines {
+    /// The line a statement ends on, given the line `next` a later one starts on.
+    fn last(&self, statement: usize, next: u32) -> u32 {
         let tree = self.tree;
-        let lines = match tree.stmts[statement] {
-            Stmt::Declare { values, .. } | Stmt::Return(values) => self.of_all(values),
-            Stmt::Assign { targets, values } => self.of_all(targets).with(self.of_all(values)),
-            Stmt::Compound { target, value, .. } => self.reach(target).with(self.reach(value)),
-            Stmt::Call(call) => self.reach(call),
-            _ => Reach::NONE,
-        };
-        lines.with(Reach::of(tree.lines_at(statement))).lines()
-    }
-
-    /// The line a statement ends on that starts on `first`, given the line `next`
-    /// a later one starts on.
-    fn last(&self, statement: usize, first: u32, next: u32) -> u32 {
-        let tree = self.tree;
+        let Row { own, first, last, asks } = tree.stmt_lines[statement];
         match tree.stmts[statement] {
             Stmt::If { arms, other } => {
                 let arm = &tree.arms[arms.last().expect("an if has an arm")];
@@ -127,24 +85,20 @@ impl<'a> Source<'a> {
                 line => line,
             },
             simple => {
-                let start = first;
+                if first == 0 {
+                    return 0;
+                }
                 // Where a call put back may stand on any of several lines, what
                 // it gives belongs to the next statement.
-                let own = tree.lines_at(statement).last;
+                if matches!(simple, Stmt::Declare { .. }) && own.last > first && next == own.last + 1 {
+                    return own.last;
+                }
+                let start = if let Stmt::Compound { .. } = simple { first.max(own.last) } else { first };
                 match simple {
-                    _ if start == 0 => 0,
-                    Stmt::Declare { .. } if own > start && next == own + 1 => own,
-                    Stmt::Call(call) => start.max(self.end(call, start, next)),
+                    _ if !asks => start.max(last),
+                    Stmt::Call(value) | Stmt::Compound { value, .. } => start.max(self.end(value, start, next)),
                     Stmt::Declare { values, .. } | Stmt::Assign { values, .. } | Stmt::Return(values) => {
-                        let held = self.of_all(values);
-                        if !held.asks {
-                            return start.max(held.lines().last);
-                        }
                         tree.list(values).iter().fold(start, |end, &value| end.max(self.end(value, start, next)))
-                    }
-                    Stmt::Compound { value, .. } => {
-                        let start = start.max(tree.lines_at(statement).last);
-                        start.max(self.end(value, start, next))
                     }
                     _ => start,
                 }
@@ -152,16 +106,12 @@ impl<'a> Source<'a> {
         }
     }
 
-    fn ends(&self, statement: usize, next: u32) -> u32 {
-        self.last(statement, self.first(statement), next)
-    }
-
     /// The line of the `end` below a body, which is that of its header if all
     /// of it is.
     fn closed(&self, body: List, header: u32, next: u32) -> u32 {
         let Some(last) = body.last() else { return 0 };
         let below = || match last.checked_sub(1).filter(|&before| before >= body.start as usize) {
-            Some(before) => match self.ends(before, next) {
+            Some(before) => match self.last(before, next) {
                 0 => 0,
                 line => line + 1,
             },
@@ -172,21 +122,20 @@ impl<'a> Source<'a> {
             // No instruction carries its line.
             Stmt::Break | Stmt::Continue => below(),
             // Nor that of a constant stored where paths meet.
-            Stmt::Declare { .. } | Stmt::Assign { .. } | Stmt::Compound { .. } => match self.ends(last, next) {
+            Stmt::Declare { .. } | Stmt::Assign { .. } | Stmt::Compound { .. } => match self.last(last, next) {
                 0 => below(),
                 line => line,
             },
-            _ => self.ends(last, next),
+            _ => self.last(last, next),
         };
         if end == 0 || end == header { end } else { end + 1 }
     }
 
-    /// Whether a blank line stands between a statement, which starts on `first`,
-    /// and a later one that starts on `start`, with `others` lines between them,
-    /// where that tells.
-    pub fn blank_between(&self, previous: usize, first: u32, start: u32, others: u32) -> Option<bool> {
+    /// Whether a blank line stands between a statement and a later one that
+    /// starts on `start`, with `others` lines between them, where that tells.
+    pub fn blank_between(&self, previous: usize, start: u32, others: u32) -> Option<bool> {
         let start = start.checked_sub(others).filter(|&start| start != 0)?;
-        let end = self.last(previous, first, start);
+        let end = self.last(previous, start);
         (end != 0 && start >= end).then(|| start > end + 1)
     }
 
@@ -200,7 +149,7 @@ impl<'a> Source<'a> {
                 Stmt::Return(_) | Stmt::Call(_) | Stmt::Declare { .. } | Stmt::Assign { .. } | Stmt::Compound { .. }
             )
             && self.first(at) == header
-            && self.last(at, header, 0) == header
+            && self.last(at, 0) == header
     }
 
     /// Whether the source has `if ... then statement end` on one line.
@@ -269,7 +218,7 @@ impl<'a> Source<'a> {
         if function.ends {
             return last;
         }
-        let body = match function.body.last().map_or(0, |statement| self.ends(statement, next)) {
+        let body = match function.body.last().map_or(0, |statement| self.last(statement, next)) {
             0 => last,
             line => line,
         };

@@ -22,7 +22,7 @@ pub(in crate::engine::build) fn text(mut program: Parsed) -> String {
 
 pub(in crate::engine::build) fn without_lines(program: &mut Parsed) {
     program.tree.expr_lines.clear();
-    program.tree.stmt_lines.fill(Lines::default());
+    program.tree.stmt_lines.fill(Row::default());
     program.tree.arms.iter_mut().for_each(|arm| arm.line = 0);
 }
 

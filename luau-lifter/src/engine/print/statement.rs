@@ -40,8 +40,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let range = body.range();
         let outer = self.at.next;
         let mut at = range.start;
-        // The lines the statement at `at` and the one above it start on.
-        let (mut line, mut first) = (if range.len() > 1 { self.source.first(at) } else { 0 }, 0);
+        // The line the statement at `at` starts on.
+        let mut line = 0;
         // Whether the statement above became an `if`, and where its text ends.
         let (mut above, mut ended) = (false, 0);
         while at < range.end {
@@ -49,7 +49,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             let mut tight = false;
             if at != range.start {
                 self.newline();
-                let told = self.blank_before(at, range.end, first, line, bare.is_some());
+                let told = self.blank_before(at, range.end, line, bare.is_some());
                 if told.unwrap_or_else(|| self.stands_apart(at, above)) {
                     self.newline();
                 } else {
@@ -64,10 +64,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     Some(Join::Function) => 2,
                     Some(Join::Names(count) | Join::Shift(count)) => count,
                 };
-            if self.source.known() {
-                first = if next == at + 1 { line } else { self.source.first(next - 1) };
-                line = if next < range.end { self.source.first(next) } else { 0 };
-            }
+            line = if next < range.end { self.source.first(next) } else { 0 };
             self.at.next = if next < range.end { Next::told(line) } else { outer.inside(1) };
             // A statement in a function stands in the middle of another one.
             let site = std::mem::take(&mut self.at.site);
@@ -136,20 +133,20 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- blank lines and joins
 
-    /// What the source has above the statement that starts on `line`, below one
-    /// that does on `first`. `bare`: it is a declaration without a value.
-    fn blank_before(&self, at: usize, end: usize, first: u32, line: u32, bare: bool) -> Option<bool> {
+    /// What the source has above the statement that starts on `line`. `bare`: it
+    /// is a declaration without a value.
+    fn blank_before(&self, at: usize, end: usize, line: u32, bare: bool) -> Option<bool> {
         // Such a one with no line of its own stands above what the block goes
         // on with.
         if bare
             && at + 1 < end
             && self.source.known()
             && !self.tree.lines_at(at).known()
-            && let Some(blank) = self.source.blank_between(at - 1, first, self.source.first(at + 1), 1)
+            && let Some(blank) = self.source.blank_between(at - 1, self.source.first(at + 1), 1)
         {
             return Some(blank);
         }
-        self.source.blank_between(at - 1, first, line, 0)
+        self.source.blank_between(at - 1, line, 0)
     }
 
     /// The same where the source does not tell. `above`: the statement before

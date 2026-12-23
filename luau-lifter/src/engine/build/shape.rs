@@ -562,8 +562,7 @@ impl Shaper<'_> {
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
-            self.tree.stmts.push(stmt);
-            self.tree.stmt_lines.push(lines);
+            self.tree.say(stmt, lines);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
@@ -1108,8 +1107,7 @@ impl Shaper<'_> {
             self.todo.push(rest);
         }
         let way = List { start: self.tree.stmts.len() as u32, len: 1 };
-        self.tree.stmts.push(Stmt::Continue);
-        self.tree.stmt_lines.push(Lines::default());
+        self.tree.say(Stmt::Continue, Lines::default());
         self.closed.push(Closed { span: Lines::default(), size: 1, leaves: true });
         for range in guards.into_iter().rev() {
             let test = part(self.tree, range);
