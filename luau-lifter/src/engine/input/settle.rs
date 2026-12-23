@@ -17,6 +17,7 @@ mod proof;
 mod said;
 
 use super::{
+    Before, exchange,
     act::{Act, Operand, REGISTERS, Value, target},
     layout::{Block, Blocks, Exit, NONE},
 };
@@ -24,7 +25,7 @@ use crate::{
     deserializer::{
         chunk::Chunk,
         constant::Constant,
-        function::{DebugLocal, Function, Lines, TypedLocal},
+        function::{DebugLocal, Function},
     },
     instruction::Word,
     op_code::OpCode::{self, *},
@@ -36,37 +37,8 @@ use rustc_hash::FxHashMap;
 
 /// So many registers at so many places are looked at in one function.
 const MOST: usize = 1 << 20;
-/// So many states a machine may have.
-const MANY: usize = 512;
 /// What one round takes out may settle something else.
 const ROUNDS: usize = 32;
-
-/// What a function was before.
-#[derive(Default)]
-pub(in crate::engine) struct Before<'a> {
-    id: usize,
-    instructions: Vec<Word>,
-    lines: Option<Lines<'a>>,
-    debug_locals: Vec<DebugLocal>,
-    local_types: Vec<TypedLocal>,
-    moved: bool,
-    left_out: String,
-}
-
-/// Change places: what the functions were with what they are.
-pub(in crate::engine) fn exchange<'a>(chunk: &mut Chunk<'a>, before: &mut [Before<'a>]) {
-    for before in before {
-        let function = &mut chunk.functions[before.id];
-        std::mem::swap(&mut before.instructions, &mut function.instructions);
-        std::mem::swap(&mut before.lines, &mut function.lines);
-        std::mem::swap(&mut before.debug_locals, &mut function.debug_locals);
-        std::mem::swap(&mut before.moved, &mut function.moved);
-        std::mem::swap(&mut before.left_out, &mut function.left_out);
-        if let Some(types) = &mut function.type_info {
-            std::mem::swap(&mut before.local_types, &mut types.local_types);
-        }
-    }
-}
 
 /// By function and upvalue: the constant that every closure of it takes. None
 /// for a function nothing makes.
@@ -110,7 +82,7 @@ pub(in crate::engine) fn settle<'a>(chunk: &mut Chunk<'a>, kept: &[Kept]) -> Vec
         let function = &chunk.functions[id];
         let own = given[id].clone().unwrap_or_default();
         let code = &function.instructions;
-        !children(function).any(|child| leans[child]) || Body::new(chunk, function, &own, &stores).agrees(code, code, Some(&given))
+        !children(function).any(|child| leans[child]) || Body::new(chunk, function, &own, &stores).agrees(code, code, &[], Some(&given))
     });
     if !holds {
         exchange(chunk, &mut done);
@@ -199,8 +171,9 @@ impl<'a> Body<'_, 'a> {
         let mut done: Option<Made> = None;
         for _ in 0..ROUNDS {
             let code = done.as_ref().map_or(&self.function.instructions, |(code, _)| code);
-            let Some((new, mut from)) = self.once(code, done.as_ref().map(|(_, from)| &from[..]), kept) else { break };
-            if !self.agrees(code, &new, None) {
+            let origin = done.as_ref().map(|(_, from)| &from[..]);
+            let Some(((new, mut from), states)) = self.once(code, origin, kept) else { break };
+            if !self.agrees(code, &new, &states, None) {
                 break;
             }
             if let Some((_, before)) = &done {
@@ -211,8 +184,9 @@ impl<'a> Body<'_, 'a> {
         done
     }
 
-    /// `origin`: which words of the function these were.
-    fn once(&self, code: &[Word], origin: Option<&[u32]>, kept: &[Kept]) -> Option<Made> {
+    /// `origin`: which words of the function these were. With the registers that
+    /// told the states, if there was a machine.
+    fn once(&self, code: &[Word], origin: Option<&[u32]>, kept: &[Kept]) -> Option<(Made, Vec<u8>)> {
         let blocks = Blocks::split(code)?;
         let uses = self.uses(code, &[])?;
         let live = Body::live(&uses);
@@ -232,11 +206,12 @@ impl<'a> Body<'_, 'a> {
             let fixed = self.fixed(&blocks, &flow)?;
             let declared = self.declared()?;
             let declares = |pc: usize, word: Word| declared.contains(&(was(pc as u32) as usize, word.a));
-            return Cut::of(&blocks, &flow)?.done(self, &live, &|pc, word| self.is_pure(&fixed, pc, word) && !declares(pc, word));
+            let made = Cut::of(&blocks, &flow)?.done(self, &live, &|pc, word| self.is_pure(&fixed, pc, word) && !declares(pc, word));
+            return Some((made?, Vec::new()));
         }
         let begins: Vec<Regs> = blocks.all.iter().map(|block| uses[block.start as usize].before(live[block.start as usize])).collect();
         let states = self.states(&blocks, &flow, &uses)?;
-        states.into_iter().find_map(|(states, tests)| self.unfold(&blocks, &open, &live, &begins, &states, &tests))
+        states.into_iter().find_map(|(states, tests)| Some((self.unfold(&blocks, &open, &live, &begins, &states, &tests)?, states)))
     }
 
     /// By word: an operation on constants that gives another one.
@@ -375,7 +350,7 @@ impl<'a> Body<'_, 'a> {
         let mut waiting = vec![(0, None)];
         while let Some((at, value)) = waiting.pop() {
             let held = &mut held[at as usize];
-            let value = value.filter(|_| held.len() < MANY);
+            let value = value.filter(|_| held.len() < blocks.all.len());
             if held.contains(&None) || held.contains(&value) {
                 continue;
             }
@@ -432,7 +407,7 @@ impl<'a> Body<'_, 'a> {
             let block = blocks.all[node.block as usize];
             let [first, second] = node.ways.map(to);
             let exit = match block.exit {
-                _ if node.is_settled(blocks) => Exit::Goto(if first == NONE { second } else { first }),
+                _ if node.is_answered(blocks) => Exit::Goto(if first == NONE { second } else { first }),
                 Exit::Goto(_) => Exit::Goto(first),
                 Exit::Test { word, .. } => Exit::Test { word, taken: first, next: second },
                 Exit::Enter { word, body, .. } if body == NONE => Exit::Enter { word, body: NONE, step: first, out: NONE },
@@ -495,8 +470,8 @@ mod tests {
             for function in &chunk.functions {
                 let body = Body::new(&chunk, function, &[], &|_, _| true);
                 let old = &function.instructions;
-                let Some((new, _)) = body.settled(&[]) else { continue };
-                assert!(body.agrees(old, &new, None));
+                let Some(((new, _), states)) = body.once(old, None, &[]) else { continue };
+                assert!(body.agrees(old, &new, &states, None));
                 for pc in 0..new.len() {
                     let word = new[pc];
                     let others = match word.code {
@@ -514,7 +489,7 @@ mod tests {
                         new[pc] = other;
                         // It may do the same in a register nothing reads.
                         let same = word.code == LOP_CALL && other.a != word.a;
-                        assert!(same || !body.agrees(old, &new, None), "{word:?} for {other:?} at {pc}");
+                        assert!(same || !body.agrees(old, &new, &states, None), "{word:?} for {other:?} at {pc}");
                         wrong += 1;
                     }
                 }
@@ -531,8 +506,8 @@ mod tests {
         let done = Word::bc(LOP_RETURN, 0, 1, 0);
         for turn in [vec![Word::ad(LOP_JUMPBACK, 0, -1)], vec![Word::ad(LOP_JUMPIFNOT, 0, 1), Word::ad(LOP_JUMPBACK, 0, -2)]] {
             let old = [&turn[..], &[done]].concat();
-            assert!(!body.agrees(&old, &[done], None));
-            assert!(turn.len() == 1 || body.agrees(&old, &old, None));
+            assert!(!body.agrees(&old, &[done], &[], None));
+            assert!(turn.len() == 1 || body.agrees(&old, &old, &[], None));
         }
     }
 
@@ -544,7 +519,7 @@ mod tests {
         let kept: Vec<Kept> = (0..chunk.functions.len()).map(all).collect();
         assert!(settle(&mut chunk, &kept).is_empty());
         let mut before = settle(&mut chunk, &[]);
-        assert_eq!(before.len(), 3);
+        assert_eq!(before.len(), 5);
         let settled = chunk.functions[0].instructions.clone();
         exchange(&mut chunk, &mut before);
         assert!(chunk.functions[0].instructions.len() > settled.len());

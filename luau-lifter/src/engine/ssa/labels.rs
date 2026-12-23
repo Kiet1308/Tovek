@@ -178,7 +178,8 @@ impl Builder<'_, '_> {
             if self.region(pc).is_some() {
                 return (pc, LOP_CALL);
             }
-            let word = code[pc as usize];
+            // The last loop may never end.
+            let Some(&word) = code.get(pc as usize) else { return (pc, LOP_NOP) };
             let words = match word.code {
                 code if is_nothing(code) => 1 + u32::from(code.has_aux()),
                 LOP_JUMP if is_trampoline(code, pc as usize + 1) => 2,

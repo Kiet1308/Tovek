@@ -7,34 +7,27 @@
 //!
 //! Asked for only once a chunk was refused.
 
+use super::{Before, exchange};
 use crate::{
     deserializer::chunk::Chunk,
     instruction::Word,
     op_code::OpCode::{self, *},
 };
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 pub(super) const NONE: u32 = u32::MAX;
 
-/// Put the blocks of a chunk in order. False if they are.
-pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
-    let mut some = false;
-    for function in &mut chunk.functions {
-        let Some((code, _)) = Blocks::split(&function.instructions).and_then(Blocks::laid) else { continue };
-        if code == function.instructions {
-            continue;
-        }
-        some = true;
-        function.instructions = code;
-        // They are by word.
-        function.lines = None;
-        function.debug_locals.clear();
-        function.moved = true;
-        if let Some(types) = &mut function.type_info {
-            types.local_types.clear();
-        }
+/// Put the blocks of a chunk in order. The functions that changed, as they were.
+pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>) -> Vec<Before<'a>> {
+    let mut before = Vec::new();
+    for (id, function) in chunk.functions.iter().enumerate() {
+        let laid = Blocks::split(&function.instructions).and_then(Blocks::laid);
+        let Some((instructions, _)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
+        // What is known by word is gone.
+        before.push(Before { id, instructions, moved: true, left_out: function.left_out.clone(), ..Before::default() });
     }
-    some
+    exchange(chunk, &mut before);
+    before
 }
 
 /// Where control goes behind an operation.
@@ -551,10 +544,10 @@ impl Flow {
         exits
     }
 
-    /// Where the program goes on behind a loop: at the block that most of the
-    /// ways out of it lead to. Of those rather in the loop around this one, right
-    /// from this one and not from one inside, at something else than a `return`,
-    /// and from the condition of the loop; and the first.
+    /// Where the program goes on behind a loop: in the loop around it, if any way
+    /// out leads there, and at the block that most of them lead to. Of those
+    /// rather right from this loop and not from one inside, at something else than
+    /// a `return`, and from the condition of the loop; and the first.
     fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32]) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
@@ -570,7 +563,7 @@ impl Flow {
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
         let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
         let around = self.inside[head as usize];
-        let mut best = ((0, false, false, false, false), NONE);
+        let mut best = ((false, 0, false, false, false), NONE);
         for &at in &self.order[first as usize..] {
             let Some(&ways) = reach.get(&at) else { continue };
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
@@ -581,8 +574,8 @@ impl Flow {
             }
             let from = &self.into[at as usize];
             let this = (
-                ways.count_ones(),
                 around == NONE || self.is_in(around, at),
+                ways.count_ones(),
                 from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
                 !returns(at),
                 from.iter().any(|&from| is_test(from)),
@@ -621,9 +614,20 @@ impl Flow {
         for (head, exits) in self.exits(blocks) {
             let next = self.follow(blocks, head, &exits);
             follow[head as usize] = next;
-            let beyond = exits.into_iter().filter(|&exit| exit != next && !self.is_above(head, exit));
-            for behind in beyond.chain((next != NONE).then_some(next)) {
-                wait(behind, self.back[head as usize]);
+            // An arm that leaves it stands in the loop as far as nothing else
+            // leads there.
+            let mut seen = FxHashSet::default();
+            let mut open = exits;
+            open.extend((next != NONE).then_some(next));
+            while let Some(at) = open.pop() {
+                if !seen.insert(at) {
+                    continue;
+                }
+                if at == next || !self.is_above(head, at) {
+                    wait(at, self.back[head as usize]);
+                } else {
+                    open.extend(blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)));
+                }
             }
         }
         let mut order = Vec::with_capacity(expected);

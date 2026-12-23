@@ -247,27 +247,50 @@ pub(in crate::engine) fn in_order<T>(
 ) -> Result<T, Stop> {
     // What the VM rewrote is told by word.
     chunk.settled = !facts.guarded.is_empty();
-    let done = settled(chunk, write(chunk, facts), &mut write);
-    if !matches!(done, Err(Stop::Refused(..))) || !input::mend(chunk) {
-        return done;
-    }
-    chunk.settled = false;
-    let again = again(chunk, &mut write);
-    settled(chunk, again, &mut write).or(done)
-}
-
-/// What `write` has `done` with a chunk, or if it asks what the code itself
-/// answers, does without these questions, as far as it gets on then.
-fn settled<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
-    let Err(Stop::Asks(kept)) = &done else { return done };
+    let done = write(chunk, facts);
+    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, &mut write) };
+    // It asks what the code itself answers, so once more without these questions,
+    // or with them if that leads nowhere.
     let mut before = input::settle(chunk, kept);
     chunk.settled = true;
-    let done = again(chunk, write);
+    let done = again(chunk, &mut write);
+    let done = mended(chunk, done, &mut write);
     if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
     input::exchange(chunk, &mut before);
-    again(chunk, write)
+    let done = again(chunk, &mut write);
+    mended(chunk, done, &mut write)
+}
+
+/// What `write` has `done` with a chunk, or if that was nothing, does with its
+/// blocks in order.
+fn mended<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+    if !matches!(done, Err(Stop::Refused(..))) {
+        return done;
+    }
+    let mut before = input::mend(chunk);
+    if before.is_empty() {
+        return done;
+    }
+    let mended = match again(chunk, write) {
+        Err(Stop::Asks(kept)) => {
+            let mut before = input::settle(chunk, &kept);
+            chunk.settled = true;
+            let done = again(chunk, write);
+            if done.is_err() {
+                input::exchange(chunk, &mut before);
+                again(chunk, write)
+            } else {
+                done
+            }
+        }
+        mended => mended,
+    };
+    if mended.is_err() {
+        input::exchange(chunk, &mut before);
+    }
+    mended.or(done)
 }
 
 fn again<T>(chunk: &Chunk, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {

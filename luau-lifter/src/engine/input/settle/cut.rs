@@ -34,14 +34,18 @@ impl Cut {
                 ends[step as usize] = true;
             }
         }
-        // What nothing led to before stands with what is in front of it.
+        // What nothing led to before stands with what is in front of it, but for
+        // the end of a loop that has no test any more.
         let reached = reached(blocks);
         let mut kept: Vec<bool> = (0..count).map(|at| nodes[at].is_some() || !reached[at]).collect();
         let mut more = true;
         while more {
             more = false;
             for at in 0..count {
-                let goes = |to: u32| to == NONE || kept[to as usize] || ends[to as usize];
+                let goes = |to: u32| {
+                    let settled = |to: u32| nodes[to as usize].is_some_and(|node| node.is_settled(blocks));
+                    to == NONE || (kept[to as usize] || ends[to as usize]) && !(to <= at as u32 && settled(to))
+                };
                 let stays = nodes[at].is_some() || kept[at] && kept[at - 1] && leads(blocks.all[at].exit).into_iter().all(goes);
                 more |= std::mem::replace(&mut kept[at], stays) != stays;
             }
