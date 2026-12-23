@@ -127,6 +127,9 @@ impl Builder<'_, '_> {
             let names = self.names(&[local]);
             // A nil that nothing reads only says that the variable is there.
             let silent = self.tree.expr(expr) == Expr::Nil && self.ir.value(value).reads == 0;
+            if self.tree.expr(expr) == Expr::Nil && self.tree.first_classes && self.tree.locals[local.index()].class != 0 {
+                return;
+            }
             let values = if silent { List::EMPTY } else { self.list(&[expr]) };
             if self.work.bare.is_some() {
                 self.note_table(local, expr, values);

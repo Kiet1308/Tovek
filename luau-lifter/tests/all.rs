@@ -22,6 +22,8 @@ mod cell_swap_beside_copy;
 mod checked_regions;
 #[path = "choice_keeping_its_variable.rs"]
 mod choice_keeping_its_variable;
+#[path = "classes.rs"]
+mod classes;
 #[path = "closure_captured_local.rs"]
 mod closure_captured_local;
 #[path = "closure_over_the_value_before.rs"]

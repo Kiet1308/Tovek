@@ -3,7 +3,8 @@
 use std::collections::VecDeque;
 
 use crate::{
-    deserializer::{chunk::Chunk, constant::Constant},
+    classes::HIDDEN,
+    deserializer::{bytecode::CLASSES, chunk::Chunk, constant::Constant},
     instruction::Instruction,
     op_code::OpCode,
 };
@@ -49,7 +50,7 @@ impl CaptureEffects {
 
 fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
     // Every version decoded captures and assigns upvalues alike.
-    if !(4..=14).contains(&chunk.version) {
+    if !matches!(chunk.version, 4..=14 | CLASSES) {
         return Err("unsupported bytecode version");
     }
     if chunk.functions.len() > 50_000 || chunk.main >= chunk.functions.len() {
@@ -130,7 +131,7 @@ fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
                         };
                         let target = offsets[child_id] + ordinal;
                         incoming[target] += 1;
-                        match a {
+                        match a & !HIDDEN {
                             0 | 1 => {
                                 if b >= parent.max_stack_size {
                                     return Err("capture register");

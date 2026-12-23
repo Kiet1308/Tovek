@@ -76,6 +76,9 @@ impl<'a> Scopes<'a> {
                 }
             }
             scopes.declare(function.parameters);
+            if id.0 == 0 {
+                scopes.tree.hoisted().for_each(|local| scopes.declare_one(local));
+            }
             scopes.statements(function.body);
         });
     }
@@ -88,7 +91,7 @@ impl<'a> Scopes<'a> {
         if let Some(base) = of.base() {
             self.value(base);
         }
-        if let Some(names) = declared {
+        if let Some(names) = declared.filter(|_| !tree.first_classes) {
             self.declare(names);
         }
         let name = tree.text(self.strings, of.name);

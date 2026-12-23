@@ -9,6 +9,7 @@ use std::borrow::Cow;
 use std::collections::HashSet;
 
 use crate::{
+    classes::HIDDEN,
     deserializer::{chunk::Chunk, constant::Constant, function::Function},
     instruction::Instruction,
     op_code::OpCode,
@@ -819,6 +820,22 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
                 &mut accesses,
                 &mut diagnostics,
             ),
+            // A private member is looked for with the class in an upvalue.
+            Instruction::BC {
+                op_code: OpCode::LOP_GETTABLEKS | OpCode::LOP_SETTABLEKS | OpCode::LOP_NAMECALL,
+                c,
+                aux,
+                ..
+            } if is_private(chunk, function, aux) => record_access(
+                function,
+                proto_id,
+                pc,
+                c as usize,
+                UpvalueAccessKind::Read,
+                &source_lines,
+                &mut accesses,
+                &mut diagnostics,
+            ),
             Instruction::AD {
                 op_code: OpCode::LOP_NEWCLOSURE,
                 d,
@@ -886,6 +903,12 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
         },
         diagnostics,
     }
+}
+
+/// Whether a key is that of a private member, whose names stand behind the strings.
+fn is_private(chunk: &Chunk, function: &Function, key: u32) -> bool {
+    !chunk.classes.is_empty()
+        && matches!(function.constants.get(key as usize), Some(&Constant::String(name)) if name > chunk.string_table.len())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -984,7 +1007,7 @@ fn analyze_closure_site(
         };
         claimed_captures[capture_pc] = true;
 
-        let kind = match a {
+        let kind = match a & !HIDDEN {
             0 => CaptureKind::Value,
             1 => CaptureKind::Reference,
             2 => CaptureKind::ParentUpvalue,

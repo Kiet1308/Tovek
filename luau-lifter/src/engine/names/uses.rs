@@ -65,6 +65,8 @@ pub(super) enum Kind {
     /// What is done with a field of it: `slot` one of [`SCREEN`],
     /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`].
     Inner,
+    /// `class ... extends x`.
+    Extended,
     Other,
 }
 
@@ -385,6 +387,9 @@ impl<'t> Census<'t> {
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
         }
+        if id.0 == 0 {
+            self.tree.hoisted().for_each(|local| self.declare(local, Home::Local { top: true }, visible));
+        }
         self.functions[id.index()].falls = self.statements(function.body);
         self.close(outer.3);
         (self.function, self.loops, self.top) = (outer.0, outer.1, outer.2);
@@ -424,11 +429,11 @@ impl<'t> Census<'t> {
                     && let Expr::Class(class) = tree.expr(value)
                 {
                     // So can the methods of a class make its objects.
-                    if let Some(base) = tree.classes[class as usize].base() {
-                        self.value(base);
+                    self.extended(class);
+                    if !tree.first_classes {
+                        let visible = self.tick();
+                        self.declare(name, Home::Local { top: self.top }, visible);
                     }
-                    let visible = self.tick();
-                    self.declare(name, Home::Local { top: self.top }, visible);
                     self.set(name, value, node, 0, DECLARED);
                     self.methods(value, class, name);
                     return true;
@@ -460,9 +465,7 @@ impl<'t> Census<'t> {
                 if let (&[target], &[value]) = (targets, values)
                     && let Expr::Class(class) = tree.expr(value)
                 {
-                    if let Some(base) = tree.classes[class as usize].base() {
-                        self.value(base);
-                    }
+                    self.extended(class);
                     match tree.expr(target) {
                         Expr::Local(local) => {
                             self.methods(value, class, local);
@@ -823,6 +826,13 @@ impl<'t> Census<'t> {
                 self.operand(other, Kind::Other, NONE, NONE, 0, 0);
             }
             _ => {}
+        }
+    }
+
+    fn extended(&mut self, class: u32) {
+        if let Some(base) = self.tree.classes[class as usize].base() {
+            self.operand(base, Kind::Extended, NONE, NONE, 0, 0);
+            self.drain();
         }
     }
 

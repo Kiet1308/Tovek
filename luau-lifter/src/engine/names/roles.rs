@@ -295,6 +295,7 @@ impl<'t> Namer<'t> {
                 // `now - lastTime < x`.
                 Kind::Operand if self.bounds_a_time(used) => best.offer("duration", 42),
                 Kind::Callee => shape.called = true,
+                Kind::Extended => best.offer("base", 50),
                 Kind::Length => shape.measured = true,
                 // `in next, x` goes over the second.
                 Kind::Iterated => shape.iterated |= used.slot < 2,

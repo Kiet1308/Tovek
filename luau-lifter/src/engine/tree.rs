@@ -486,6 +486,12 @@ impl Tree {
         }
     }
 
+    /// The variables of classes that all of the script sees, wherever they stand.
+    pub fn hoisted(&self) -> impl Iterator<Item = Local> {
+        let all = if self.first_classes { self.locals.len() } else { 0 };
+        (0..all as u32).map(Local).filter(|local| self.locals[local.index()].class != 0)
+    }
+
     /// The methods of a class, each an [`Expr::Function`].
     pub fn methods(&self, class: u32) -> impl Iterator<Item = Id> {
         let members = &self.members[self.classes[class as usize].members.range()];

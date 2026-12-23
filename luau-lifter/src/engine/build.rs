@@ -24,7 +24,7 @@ mod value;
 
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
-use crate::op_code::OpCode::*;
+use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 
 /// A statement of a block that is still open.
 #[derive(Clone, Copy, Debug)]
@@ -335,6 +335,16 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
+        if program.chunk.first_classes && program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
+            for op in ir.ops.iter().filter(|op| op.code == LOP_NEWCLASS && !op.writes.is_empty()) {
+                if let (Some(var), Some(Constant::ClassShape(shape))) =
+                    (work.locals.get(plan.variable[op.writes.start as usize].index()), ir.constants.get(Word::from(ir.code[op.pc.index()]).aux as usize))
+                    && let Some(&Constant::String(name)) = ir.constants.get(shape.name)
+                {
+                    self.tree.locals[var.index()].class = name as u32;
+                }
+            }
+        }
         for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]);
             if !made.closure.known()
@@ -450,6 +460,10 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn declare_alone(&mut self, local: Local) {
+        if self.tree.locals[local.index()].class != 0 && self.tree.first_classes {
+            // The class declares it, for the code above as well.
+            return;
+        }
         let names = self.names(&[local]);
         // It is on no line of its own that anything tells.
         self.work.drafts.push(Draft {

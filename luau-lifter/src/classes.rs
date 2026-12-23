@@ -139,6 +139,7 @@ const METAMETHODS: [&[u8]; 17] = [
 /// The classes of a chunk while [`lower`] looks at it.
 struct Finder<'c> {
     functions: &'c [Function],
+    main: usize,
     declared: Vec<Declared>,
     classes: Vec<Class>,
     /// By function: the class it is a method of.
@@ -150,7 +151,7 @@ struct Finder<'c> {
     /// By upvalue: something reads it as a variable.
     read: Vec<bool>,
     /// By upvalue: a class whose methods took it, wherever its function is made.
-    class_in: Vec<Option<usize>>,
+    class_in: Vec<Option<Owner>>,
     /// By upvalue: some place was looked at.
     given: Vec<bool>,
 }
@@ -167,10 +168,10 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
     for (id, function) in chunk.functions.iter_mut().enumerate() {
         load_first(function).map_err(|what| format!("prototype {id}: {what}"))?;
     }
-    let mut finder = Finder::new(&chunk.functions)?;
+    let mut finder = Finder::new(&chunk.functions, chunk.main)?;
     finder.find()?;
     finder.follow();
-    let Finder { declared, classes, slots, read, class_in, .. } = finder;
+    let Finder { declared, mut classes, slots, read, class_in, .. } = finder;
     let hidden: Vec<bool> = read.iter().zip(&class_in).map(|(read, class)| !read && class.is_some()).collect();
     for Declared { home, pc, class } in declared {
         let function = &mut chunk.functions[home];
@@ -179,6 +180,7 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
             shape.class = class;
         }
     }
+    let mut gone = Gone::default();
     for id in 0..chunk.functions.len() {
         let children: Vec<_> = closures(&chunk.functions[id]).collect();
         let function = &mut chunk.functions[id];
@@ -191,8 +193,11 @@ pub(crate) fn lower(chunk: &mut Chunk) -> Result<(), String> {
             }
         }
         let class = |slot: u8| Some(slots[id] + usize::from(slot)).filter(|&slot| hidden[slot]).and_then(|slot| class_in[slot]);
-        name_members(function, chunk.string_table.len(), |slot| Some(classes[class(slot)?]))
-            .map_err(|pc| format!("prototype {id}, pc {pc}: a private member outside of its class"))?;
+        name_members(function, chunk.string_table.len(), |slot, method, number| match class(slot)? {
+            Owner::Class(class) => classes[class].member(method, number),
+            Owner::Gone(slot) => Some(gone.member(&mut classes, slot, method, number)),
+        })
+        .map_err(|pc| format!("prototype {id}, pc {pc}: a private member outside of its class"))?;
     }
     chunk.classes = classes;
     Ok(())
@@ -216,20 +221,55 @@ fn closure(function: &Function, pc: usize) -> Option<usize> {
     }
 }
 
-/// Reads, stores and calls of private members, as those of any field.
-fn name_members(function: &mut Function, strings: usize, class: impl Fn(u8) -> Option<Class>) -> Result<(), usize> {
+/// Whose the private members are that code reaches through an upvalue.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Owner {
+    Class(usize),
+    /// Those of a class in code that is gone. Its methods are still there, and
+    /// nothing makes the one that has this upvalue.
+    Gone(usize),
+}
+
+impl Class {
+    /// The place of a private member among all of the chunk.
+    fn member(&self, method: bool, number: usize) -> Option<usize> {
+        let (first, count) = if method { (self.private_fields, self.private_methods) } else { (0, self.private_fields) };
+        (number < usize::from(count)).then_some(self.private + usize::from(first) + number)
+    }
+}
+
+/// Members of classes that are gone, known by their use alone: by the upvalue,
+/// whether it is a method, and its number. Each stands as a class of its own.
+#[derive(Default)]
+struct Gone(FxHashMap<(usize, bool, usize), usize>, FxHashMap<usize, usize>);
+
+impl Gone {
+    fn member(&mut self, classes: &mut Vec<Class>, slot: usize, method: bool, number: usize) -> usize {
+        *self.0.entry((slot, method, number)).or_insert_with(|| {
+            let private = classes.last().map_or(0, |last| last.private + usize::from(last.private_fields) + usize::from(last.private_methods));
+            // No two of one class are called the same.
+            let around = self.1.get(&slot).copied();
+            self.1.entry(slot).or_insert(classes.len());
+            classes.push(Class { around, private, private_fields: u8::from(!method), private_methods: u8::from(method) });
+            private
+        })
+    }
+}
+
+/// Reads, stores and calls of private members, as those of any field. `member`:
+/// the place of one among all of the chunk.
+fn name_members(
+    function: &mut Function,
+    strings: usize,
+    mut member: impl FnMut(u8, bool, usize) -> Option<usize>,
+) -> Result<(), usize> {
     let mut known = FxHashMap::default();
     for pc in 0..function.instructions.len() {
         let Instruction::BC { op_code: code @ (LOP_GETPRIVATEFIELD | LOP_SETPRIVATEFIELD), a, b, c, aux } = function.instructions[pc] else {
             continue;
         };
         let (number, flags) = (aux as usize & 0xff, aux as usize);
-        let class = class(c).ok_or(pc)?;
-        let (first, count) = if flags & METHOD == 0 { (0, class.private_fields) } else { (class.private_fields, class.private_methods) };
-        if number >= usize::from(count) {
-            return Err(pc);
-        }
-        let text = strings + class.private + usize::from(first) + number;
+        let text = strings + member(c, flags & METHOD != 0, number).ok_or(pc)?;
         let constants = &mut function.constants;
         let aux = *known.entry(text).or_insert_with(|| {
             // Counted from one.
@@ -300,7 +340,7 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
 }
 
 impl<'c> Finder<'c> {
-    fn new(functions: &'c [Function]) -> Result<Self, String> {
+    fn new(functions: &'c [Function], main: usize) -> Result<Self, String> {
         let mut home = vec![None; functions.len()];
         let mut slots = vec![0];
         for (id, function) in functions.iter().enumerate() {
@@ -316,6 +356,7 @@ impl<'c> Finder<'c> {
         let count = slots[functions.len()];
         Ok(Self {
             functions,
+            main,
             declared: Vec::new(),
             classes: Vec::new(),
             method_of: vec![None; functions.len()],
@@ -385,13 +426,16 @@ impl<'c> Finder<'c> {
             }
         }
         for (id, function) in functions.iter().enumerate().rev() {
+            if self.home[id].is_none() && id != self.main {
+                (self.slots[id]..self.slots[id + 1]).for_each(|slot| self.class_in[slot] = Some(Owner::Gone(slot)));
+            }
             let first = self.declared.partition_point(|declared| declared.home < id);
             let mut classes = self.declared[first..].iter().take_while(|declared| declared.home == id).peekable();
             let mut around = None;
             for (pc, child) in closures(function) {
                 while let Some(declared) = classes.next_if(|declared| declared.pc < pc) {
                     let end = methods(&function.instructions, declared.pc).last().map_or(0, |last| last.member);
-                    around = Some((Word::from(function.instructions[declared.pc]).a, end, declared.class));
+                    around = Some((Word::from(function.instructions[declared.pc]).a, end, Owner::Class(declared.class)));
                 }
                 let own = around.filter(|&(_, end, _)| pc < end);
                 for (slot, word) in (self.slots[child]..self.slots[child + 1]).zip(&function.instructions[pc + 1..]) {

@@ -422,7 +422,7 @@ impl Script {
             // What no object is good for, or only one of another class.
             let other = |used: &Use| match used.kind {
                 Kind::Field | Kind::FieldSet | Kind::Receiver => of.base == NONE,
-                Kind::Other | Kind::Argument | Kind::Stored | Kind::Item | Kind::Copied | Kind::Returned | Kind::Inner => false,
+                Kind::Other | Kind::Extended | Kind::Argument | Kind::Stored | Kind::Item | Kind::Copied | Kind::Returned | Kind::Inner => false,
                 _ => true,
             };
             Some(match name {
