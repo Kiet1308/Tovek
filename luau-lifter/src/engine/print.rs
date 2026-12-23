@@ -18,6 +18,7 @@ mod value;
 
 pub(in crate::engine) use spelling::{Constructor, Spelling};
 pub(in crate::engine) use value::is_backtick;
+use value::Sign;
 
 use super::{names::Names, tree::*};
 use lines::{Source, Start};
@@ -120,7 +121,7 @@ impl Next {
 /// whether it needs parentheses.
 #[derive(Clone, Copy)]
 struct Operand {
-    operator: &'static str,
+    operator: Sign,
     value: Id,
     grouped: bool,
     place: Place,
