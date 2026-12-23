@@ -55,7 +55,7 @@ jobs:
       - name: Build and package the release, with its smoke test
         run: |
           cargo +nightly-2026-06-15 build --release --locked -p luau-lifter -p web-server
-          python3 scripts/package_release.py --tag v3-beta --platform linux-x86_64 --bin-dir target/release --out "$RUNNER_TEMP/dist"
+          python3 scripts/package_release.py --tag v3.0 --platform linux-x86_64 --bin-dir target/release --out "$RUNNER_TEMP/dist"
 
   worker:
     name: Worker panic recovery in workerd

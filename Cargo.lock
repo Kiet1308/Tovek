@@ -608,7 +608,7 @@ checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
 
 [[package]]
 name = "luau-lifter"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -626,7 +626,7 @@ dependencies = [
 
 [[package]]
 name = "luau-worker"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1295,7 +1295,7 @@ dependencies = [
 
 [[package]]
 name = "web-server"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "axum",
  "base64",

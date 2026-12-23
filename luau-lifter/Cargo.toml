@@ -1,6 +1,6 @@
 [package]
 name = "luau-lifter"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 edition = "2024"
 # `tests/all.rs` holds every file of `tests/`.
 autotests = false

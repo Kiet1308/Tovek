@@ -1,47 +1,30 @@
-[![Tovek V3 Beta](https://raw.githubusercontent.com/Kiet1308/Tovek/v3-beta/docs/changelog/v3-beta/og.jpg)](https://kiet1308.github.io/Tovek/changelog/v3-beta/)
+Tovek V3 has one engine for every function. The Beta gave about a tenth of the functions, and every script compiled with full debug info, to the engine of V2. That one is gone.
 
-Tovek V3 Beta has a new core. It reads the whole function first, decides how the source should look, checks that plan against the bytecode, and only then writes the code down. The result is faster, more exact and easier to read.
+[Try it in your browser](https://kiet1308.github.io/Tovek/) · [All releases](https://kiet1308.github.io/Tovek/changelog.html) · [Discord](https://discord.gg/phY6VUDSF7)
 
-**[Watch the film and see what is new](https://kiet1308.github.io/Tovek/changelog/v3-beta/)** · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [Discord](https://discord.gg/phY6VUDSF7)
+## What changed since V3 Beta
 
-| | Tovek V2.7 | Tovek V3 Beta | |
-|---|--:|--:|---|
-| 1,500 random game scripts, one thread | 4.66 s | **2.84 s** | 1.6 times faster |
-| The 330 largest scripts, one thread each | 34.2 s | **12.3 s** | 2.8 times faster |
-| The slowest script we found (351 KB) | 3,690 ms | **73 ms** | 50 times faster |
-| Scripts it cannot decompile, of 46,504 from 13 games | 75 | **0** | |
-| Calls brought back in those scripts | 56,263 | **74,843** | 33% more |
-| Test programs that still do the same thing, of 1,555 | 1,527 | **1,555** | |
-| [DIX](https://kiet1308.github.io/Tovek/dix/), out of 100 | 77.4 | **89.4** | |
+- None of 46,491 real scripts is refused, as before. In 9,000 of them 12,719 calls are back where the compiler had copied a function; the Beta brought back 12,525. Each still has its comment, because a hook on the function does not catch that place.
+- Functions that no code creates any more, because the compiler dropped the branch around them, are printed too.
+- More parameters are called `self`, or after the field they are stored in. Counters, sums, last values and lists have names of their own.
+- The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no parentheses around them any more.
+- In bytecode that is not Roblox's, a folded vector stands where it is used, not in a `createVector` at the top of the script.
+- Compiled again at the levels of its input, the output makes a new function or one object where the script did, and tables of the same size. So `==` between functions and the order of `pairs` agree.
+- Calls that the VM had rewritten while the script ran (`CMPPROTO`) come out as the calls they were.
 
-Measured on a Core Ultra 9 285K with Windows 11. On 24 threads all 46,504 scripts (270 MB) take 14.9 s with the files already in memory, and about 24 s on the very first run.
+## For programs that use Tovek
 
-## What is new
-
-- **Calls come back.** The Luau compiler copies small functions into the code that calls them. V3 Beta turns more of those copies back into calls, and rolls unrolled loops back up. Each call it brings back has a comment beside it, because the game does not really call the function there and a hook will not see that place.
-- **Code keeps its shape.** Line numbers in the bytecode decide where tables, conditions and long calls break, so the code looks the way its author laid it out.
-- **Better names.** Values are named after how they are made and used, and a module after its file. Swaps fit on one line, and early returns stay early.
-- **It would rather say no.** 2,370 tests run on every change. Where Tovek cannot be sure, it says so and prints no code instead of code that might be wrong.
-- **New options.** `-o` and `--threads` work for a single file, and `--no-deinline` leaves the copies in place.
-
-## Why it is a beta
-
-The new core builds about 90% of the functions. The older engine still does the rest, and scripts that were compiled with full debug info. The official V3 will use the new core for everything.
+- `--engine`, `--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and do nothing.
+- `--emit-binding-provenance` writes schema 2: every variable with its names, registers and stores, and every call that was put back. The records of the old engine's steps are gone.
+- The options, the HTTP routes, their answers and the upvalue sidecar are what they were.
 
 ## Download
 
 | System | File |
 |---|---|
-| Windows (x86_64) | [Tovek-V3-Beta-windows-x86_64.zip](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-windows-x86_64.zip) |
-| Linux (x86_64) | [Tovek-V3-Beta-linux-x86_64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-x86_64.tar.gz) |
-| Linux (aarch64) | [Tovek-V3-Beta-linux-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-aarch64.tar.gz) |
-| macOS (Apple silicon) | [Tovek-V3-Beta-macos-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-macos-aarch64.tar.gz) |
+| Windows (x86_64) | [Tovek-V3-windows-x86_64.zip](https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-windows-x86_64.zip) |
+| Linux (x86_64) | [Tovek-V3-linux-x86_64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-linux-x86_64.tar.gz) |
+| Linux (aarch64) | [Tovek-V3-linux-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-linux-aarch64.tar.gz) |
+| macOS (Apple silicon) | [Tovek-V3-macos-aarch64.tar.gz](https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-macos-aarch64.tar.gz) |
 
 Each package holds `luau-lifter` (the command line tool), `web-server` (a local HTTP server) and the MIT licence. `SHA256SUMS.txt` lists the checksums.
-
-```sh
-luau-lifter script.luac -e -o script.luau     # one script, raw bytecode from the Roblox client
-luau-lifter decompile-folder ./dump ./out     # a whole folder of saved scripts
-```
-
-[How to use it](https://github.com/Kiet1308/Tovek#usage)
