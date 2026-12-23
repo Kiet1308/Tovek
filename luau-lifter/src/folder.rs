@@ -86,7 +86,7 @@ pub fn run_with_cache(
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
     let cache = match cache_dir {
-        Some(_) if cache::diagnostic_environment() => {
+        Some(_) if luau_lifter::requires_fresh_decompilation() => {
             eprintln!("cache bypassed: diagnostic environment requires fresh execution");
             None
         }
