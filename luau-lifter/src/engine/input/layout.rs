@@ -16,14 +16,15 @@ use rustc_hash::FxHashMap;
 
 const NONE: u32 = u32::MAX;
 
-/// Put the blocks of a chunk in order. False if nobody moved them. Whoever did
-/// it in one function did it in the others.
+/// Put the blocks of a chunk in order. False if they are.
 pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
-    if !chunk.functions.iter().any(|function| is_moved(&function.instructions)) {
-        return false;
-    }
+    let mut some = false;
     for function in &mut chunk.functions {
         let Some(code) = Blocks::read(&function.instructions).and_then(Blocks::lay) else { continue };
+        if code == function.instructions {
+            continue;
+        }
+        some = true;
         function.instructions = code;
         // They are by word.
         function.lines = None;
@@ -33,22 +34,7 @@ pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
             types.local_types.clear();
         }
     }
-    true
-}
-
-/// Whether something jumps back that ends no loop, or a loop ends that did not
-/// begin above.
-fn is_moved(code: &[Word]) -> bool {
-    let mut headers = Vec::new();
-    (0..code.len()).any(|pc| match Way::of(code[pc]) {
-        Way::On | Way::Leave => false,
-        Way::Enter => {
-            headers.push(code[pc].a);
-            false
-        }
-        Way::Step => headers.pop() != Some(code[pc].a),
-        Way::Goto | Way::Test => code[pc].code != LOP_JUMPBACK && target(code, pc).is_some_and(|to| to <= pc),
-    }) || !headers.is_empty()
+    some
 }
 
 /// Where control goes behind an operation.
@@ -558,11 +544,16 @@ impl Flow {
         let returns = |at: u32| matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
         // The condition of a `while` or `until`.
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
+        // The body of a `for` that always leaves on its first turn.
+        let is_body = |at: u32| self.into[at as usize].iter().any(|&from| matches!(blocks.all[from as usize].exit, Exit::Enter { body, .. } if body == at));
         let mut best = ((0, false, false), NONE);
         for &at in &self.order[first as usize..] {
             let Some(&ways) = reach.get(&at) else { continue };
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
                 *reach.entry(to).or_default() |= ways;
+            }
+            if is_body(at) {
+                continue;
             }
             let this = (ways.count_ones(), !returns(at), self.into[at as usize].iter().any(|&from| is_test(from)));
             if this > best.0 {
@@ -637,7 +628,6 @@ mod tests {
     use super::*;
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
-        assert!(is_moved(code));
         Blocks::read(code).and_then(Blocks::lay)
     }
 
