@@ -88,3 +88,12 @@ fn what_a_closure_stores_in_is_no_constant_and_no_known_function() {
     let source = function("stored_by_the_handler");
     assert!(source.contains("\tcallback((fn(") && source.ends_with(" ^ 2)))"), "{source}");
 }
+
+/// What the next turn tests goes round with the jump back, and is read once more
+/// where the function ends. Built with `luau-compile --binary -O1 -g0`.
+#[test]
+fn a_chosen_value_that_goes_round_may_be_read_at_the_end() {
+    let bytecode = include_bytes!("fixtures/drawn_without_lines.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\t\tp = if p then Object else {}\n\tuntil count >= 3\n"), "{source}");
+}
