@@ -24,6 +24,8 @@ pub(super) const COUNTS: u8 = 4;
 pub(super) const EASY: u8 = 8;
 /// One of several results of an operation.
 pub(super) const SEVERAL: u8 = 16;
+/// A MOVE makes it.
+pub(super) const MOVED: u8 = 32;
 
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
@@ -57,6 +59,7 @@ impl Operands {
         plan.acts.clear();
         plan.acts.resize(ir.ops.len(), Act::Nothing);
         self.moves.clear();
+        self.closings.clear();
         // Every reader stands below, or behind a join.
         for block in ir.blocks.iter().rev().filter(|block| block.live) {
             for at in block.ops.range().rev() {
@@ -73,6 +76,7 @@ impl Operands {
             }
         }
         self.moves.reverse();
+        self.closings.reverse();
         for join in ir.joins as usize..ir.values.len() {
             self.of[join].forced = self.is_forced(ir, join);
         }
@@ -97,11 +101,15 @@ impl Operands {
             return Act::Statement;
         }
         let plain = of.uses == 1 && value.joined == 0 && !of.captured && !of.shared && !value.range.known();
+        let moves = op.code == LOP_MOVE;
+        if moves {
+            self.of[at].told |= MOVED;
+        }
         if !plain && self.is_forced(ir, at) {
             self.of[at].forced = true;
             return Act::Store;
         }
-        if op.code == LOP_MOVE {
+        if moves {
             return if of.uses == 1 && value.joined == 0 { Act::Forward } else { Act::Place };
         }
         self.tell(ir, op, at);
@@ -121,8 +129,11 @@ impl Operands {
         }
         self.read(ir, id, op);
         if let Form::For { .. } = op.form {
-            self.of[writes].iter_mut().for_each(|of| of.told = COUNTS);
+            self.of[writes].iter_mut().for_each(|of| of.told = COUNTS | SEVERAL);
             return Act::Nothing;
+        }
+        if let Effect::Close(_) = op.effect {
+            self.closings.push(id);
         }
         if op.effect == Effect::Control {
             return Act::Nothing;

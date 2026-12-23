@@ -288,6 +288,8 @@ pub(in crate::engine) struct Operands {
     /// Copies, stores and calls, in order: all that an assignment with several
     /// targets or the read of an old value is made of.
     pub moves: Vec<OpId>,
+    /// Where Luau closes what closures share, in order.
+    pub closings: Vec<OpId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
     /// Stores into tables that are no entries, nor is what follows them.

@@ -6,7 +6,11 @@
 //! simply used again is another variable: two short ones read better than one
 //! that means two things.
 
-use super::{operands::COUNTS, webs::Webs, *};
+use super::{
+    operands::{COUNTS, MOVED, SEVERAL},
+    webs::Webs,
+    *,
+};
 use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
 
 #[derive(Default)]
@@ -39,6 +43,9 @@ pub(super) struct Variables {
     direct: Vec<OpId>,
     /// Some store is one with the read of the old value.
     pub compounds: bool,
+    /// Those that are a variable even if they are alone, in order; all of them if
+    /// that was not found out.
+    named: Vec<ValueId>,
     /// By first value: the last store into the variable.
     last: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
@@ -71,7 +78,10 @@ impl Variables {
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
-        } else if !program.exact {
+            self.named.clear();
+        } else if program.exact {
+            self.named.clear();
+        } else {
             self.evidence(program, ir, style, operands, webs, plan, ranges);
         }
         if style != Style::Plain && !program.exact {
@@ -310,6 +320,10 @@ impl Variables {
         }
         self.passing.clear();
         self.passing.resize(width, (ValueId::NONE, 0));
+        self.named.clear();
+        self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
+        let mut backwards = false;
+        let mut closings = operands.closings.iter().copied().peekable();
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
@@ -317,55 +331,77 @@ impl Variables {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
                 }
             }
-            for id in block.ops.range() {
-                let op = &ir.ops[id];
-                // What closures shared ends here, and its register is free, unless
-                // the next word is a way out from below it.
-                if let Effect::Close(Reg(low)) = op.effect
-                    && !(id + 2 == block.ops.end as usize && matches!(plan.ends[at], End::Leave { .. } | End::Return))
-                    && usize::from(low) < self.top
-                {
-                    self.held[usize::from(low)..self.top].fill((ValueId::NONE, 0));
+            let (first, last) = (block.ops.start as usize, block.ops.end as usize - 1);
+            for value in ir.ops[first].writes.start as usize..ir.ops[last].writes.end as usize {
+                while let Some(close) = closings.next_if(|close| ir.op(*close).writes.start as usize <= value) {
+                    self.close(ir, close, plan.ends[at]);
                 }
-                let header = matches!(op.form, Form::For { .. });
-                if op.writes.is_empty() || plan.acts[id] == Act::Nothing && !header {
+                let Reading { uses, reader, told, .. } = operands.of[value];
+                let header = told & COUNTS != 0;
+                if !operands.used(ir, ValueId(value as u32)) && !header {
+                    // What it takes to make it can be noticed.
+                    if operands.of[value].forced {
+                        self.named.push(ValueId(value as u32));
+                    }
                     continue;
                 }
-                for value in op.writes.range() {
-                    let reg = usize::from(ir.values[value].reg.0);
-                    if !operands.used(ir, ValueId(value as u32)) && !header {
-                        continue;
-                    }
-                    // The register of a parameter is written by `p = ...` alone.
-                    if reg < usize::from(ir.parameters) {
-                        operands.of[value].forced |= operands.of[value].reader.known() && !self.is_inner(value) && !part;
-                    }
-                    if (keeps || op.code == LOP_MOVE || webs.any() && self.held(reg).0.known())
-                        && self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps)
-                    {
-                        operands.of[value].forced = true;
-                        // So the one before was a variable.
-                        let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
-                        if !self.held(reg).0.known() {
-                            operands.of[passing.0.index()].forced = true;
-                            self.put(reg, passing);
-                        }
-                    }
-                    // One that is read once may stand where it is read, and the
-                    // registers above such a one are free.
-                    let once = !operands.of[value].forced && ir.values[value].joined == 0 && operands.of[value].uses <= 1;
-                    if once || self.is_inner(value) {
-                        self.top = self.top.min(reg);
-                        let statement = !self.is_inner(value) && !part && op.writes.len() == 1;
-                        self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
-                        continue;
-                    }
-                    let computed = (op.writes.len() == 1).then_some((op, plan));
-                    // The variables of a `for` are gone behind its body.
-                    let range = if header { ranges.of[at + 1] } else { range };
-                    self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
+                let reg = usize::from(ir.values[value].reg.0);
+                // The register of a parameter is written by `p = ...` alone.
+                if reg < usize::from(ir.parameters) {
+                    operands.of[value].forced |= reader.known() && !self.is_inner(value) && !part;
                 }
+                let maker = ir.maker(ValueId(value as u32)).expect("what an operation makes");
+                if (keeps || told & MOVED != 0 || webs.any() && self.held(reg).0.known())
+                    && self.replaces(program, ir, operands, webs, plan, ranges, maker, range, keeps)
+                {
+                    operands.of[value].forced = true;
+                    // So the one before was a variable.
+                    let passing = std::mem::replace(&mut self.passing[reg], (ValueId::NONE, 0));
+                    if !self.held(reg).0.known() {
+                        operands.of[passing.0.index()].forced = true;
+                        self.named.push(passing.0);
+                        backwards = true;
+                        self.put(reg, passing);
+                    }
+                }
+                let forced = operands.of[value].forced;
+                if forced || header {
+                    self.named.push(ValueId(value as u32));
+                }
+                // One that is read once may stand where it is read, and the
+                // registers above such a one are free.
+                if !forced && uses <= 1 && ir.values[value].joined == 0 || self.is_inner(value) {
+                    self.top = self.top.min(reg);
+                    let statement = !self.is_inner(value) && !part && told & SEVERAL == 0;
+                    self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
+                    continue;
+                }
+                let computed = (told & SEVERAL == 0).then_some((ir.op(maker), plan));
+                // The variables of a `for` are gone behind its body.
+                let range = if header { ranges.of[at + 1] } else { range };
+                self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
             }
+            while let Some(close) = closings.next_if(|close| close.index() <= last) {
+                self.close(ir, close, plan.ends[at]);
+            }
+        }
+        if backwards {
+            self.named.sort_unstable();
+            self.named.dedup();
+        }
+        self.named.extend((ir.joins..ir.values.len() as u32).map(ValueId));
+    }
+
+    /// What closures shared ends here, and its register is free, unless the next
+    /// word is a way out from below it.
+    fn close(&mut self, ir: &Ir<'_>, close: OpId, end: End) {
+        let op = ir.op(close);
+        let leaves = close.0 + 2 == ir.block(op.block).ops.end && matches!(end, End::Leave { .. } | End::Return);
+        if let Effect::Close(Reg(low)) = op.effect
+            && !leaves
+            && usize::from(low) < self.top
+        {
+            self.held[usize::from(low)..self.top].fill((ValueId::NONE, 0));
         }
     }
 
@@ -496,8 +532,11 @@ impl Variables {
             matches!(value.definition, Definition::Result(op)
                 if plan.acts[op.index()] == Act::Nothing && !matches!(ir.op(op).form, Form::For { .. }))
         };
-        let results = usize::from(ir.parameters)..ir.joins as usize;
         let joined = webs.any();
+        if joined || self.named.is_empty() {
+            self.named.clear();
+            self.named.extend((0..ir.values.len() as u32).map(ValueId));
+        }
         if joined {
             self.counts.clear();
             self.counts.resize(ir.values.len(), 0);
@@ -509,16 +548,11 @@ impl Variables {
                 }
             }
         }
-        for at in 0..ir.values.len() {
-            // Alone it is one if something forces it to be.
-            if !joined && results.contains(&at) && !operands.of[at].forced && operands.of[at].told & COUNTS == 0 {
-                continue;
-            }
-            let value = &ir.values[at];
+        for &id in &self.named {
+            let (at, value) = (id.index(), ir.value(id));
             if silent(plan, value) {
                 continue;
             }
-            let id = ValueId(at as u32);
             let (own, home) = match value.definition {
                 Definition::Parameter => (true, Home::Parameter),
                 Definition::Result(op) => match ir.op(op).form {
