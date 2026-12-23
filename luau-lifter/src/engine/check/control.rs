@@ -362,7 +362,15 @@ impl Checker<'_, '_> {
             let id = OpId(op as u32);
             self.at = id;
             self.begin(id)?;
-            if !matches!(self.plan.acts[op], Act::Nothing | Act::Place | Act::Forward) {
+            let says = match self.plan.acts[op] {
+                Act::Nothing | Act::Place | Act::Forward => false,
+                // One without a variable stands where it is read.
+                Act::Literal(literal) | Act::Entry(literal) => self.plan.literals.get(literal.index()).is_none_or(|literal| {
+                    self.plan.variable[self.ir.op(literal.table).writes.start as usize].known()
+                }),
+                _ => true,
+            };
+            if says {
                 self.may_stand(id)?;
                 self.statement(id)?;
             }

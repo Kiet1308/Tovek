@@ -16,7 +16,7 @@ use crate::{
         ssa::{Form, Ir, OpId, ProtoId, ValueId},
         tree::Binary,
     },
-    instruction::Instruction,
+    instruction::Word as Instruction,
     op_code::OpCode::*,
 };
 
@@ -86,7 +86,7 @@ impl Registers<'_, '_> {
     }
 
     fn import(&mut self, op: OpId, last: u8) -> Is<Part> {
-        let (Instruction::AD { aux, .. } | Instruction::BC { aux, .. }) = self.ir.word(op) else { return Is::Other };
+        let aux = self.ir.word(op).aux;
         let name = match self.ir.constants.get((aux >> (20 - 10 * u32::from(last)) & 1023) as usize) {
             Some(&Constant::String(name)) => self.pool.short(self.program.string(name).unwrap_or_default()),
             _ => return Is::Other,
@@ -115,7 +115,7 @@ impl Registers<'_, '_> {
                 return match (self.ir.op(id).code, self.ir.word(id)) {
                     (LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ, _) => Is::Binary(op, read(0), read(1)),
                     (LOP_JUMPXEQKS | LOP_JUMPXEQKN, _) => Is::Binary(op, read(0), Part::Constant(id)),
-                    (LOP_JUMPXEQKB, Instruction::AD { aux, .. }) => {
+                    (LOP_JUMPXEQKB, Instruction { aux, .. }) => {
                         Is::Binary(op, read(0), Part::Boolean(aux & 1 != 0))
                     }
                     _ => Is::Other,
@@ -128,16 +128,16 @@ impl Registers<'_, '_> {
         let binary = |op, left, right| Is::Binary(op, left, right);
         match (op.code, word) {
             (LOP_LOADNIL, _) => Is::Nil,
-            (LOP_LOADB, Instruction::BC { b, .. }) => Is::Boolean(b != 0),
-            (LOP_LOADN, Instruction::AD { d, .. }) => Is::Number(d.into()),
+            (LOP_LOADB, Instruction { b, .. }) => Is::Boolean(b != 0),
+            (LOP_LOADN, Instruction { d, .. }) => Is::Number(d.into()),
             (LOP_LOADK, _) => self.constant(id),
             (LOP_MOVE, _) => self.is(read(0)),
             (LOP_GETGLOBAL, _) => Is::Global(self.key(id)),
-            (LOP_GETIMPORT, Instruction::AD { aux, .. }) => self.import(id, (aux >> 30).saturating_sub(1) as u8),
+            (LOP_GETIMPORT, Instruction { aux, .. }) => self.import(id, (aux >> 30).saturating_sub(1) as u8),
             (LOP_GETUPVAL, _) => Is::Variable,
             (LOP_GETTABLEKS, _) => Is::Field { base: read(0), key: self.key(id) },
             (LOP_GETTABLE, _) => Is::Index { base: read(0), key: read(1) },
-            (LOP_GETTABLEN, Instruction::BC { c, .. }) => {
+            (LOP_GETTABLEN, Instruction { c, .. }) => {
                 Is::Index { base: read(0), key: Part::Number(f64::from(c) + 1.0) }
             }
             (LOP_CALL, _) => Is::Call { callee: read(0), count },
@@ -216,5 +216,9 @@ impl Values for Registers<'_, '_> {
 
     fn behind(&self, _: Part) -> Option<Part> {
         None
+    }
+
+    fn same(&self, one: Part, other: Part) -> bool {
+        one == other
     }
 }

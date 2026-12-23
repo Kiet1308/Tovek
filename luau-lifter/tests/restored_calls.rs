@@ -316,3 +316,25 @@ fn functions_of_one_constructor_do_not_call_each_other() {
     assert_eq!(source.matches("clean(true) -- inferred").count(), 2, "{source}");
     assert!(!source.contains("finish()"), "{source}");
 }
+
+/// `x + t.SomeField` does what `sum(x)` does, but reads `x` behind the lookup,
+/// and a metamethod may have stored in it by then.
+#[test]
+fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
+    let bytecode = include_bytes!("fixtures/read_behind_a_metamethod.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("print(fn(1), fn(2)) -- inferred equivalent call\n"), "{source}");
+    assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
+}
+
+/// No statement stands between the items of a list, so what is stored there is
+/// a call, however little of the function is left. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_store_between_the_items_of_a_list_is_a_call() {
+    let bytecode = include_bytes!("fixtures/stores_between_items.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let list = "\treturn {\n\t\t[key] = 9,\n\t\tlater = fn2(), -- inferred equivalent call\n\t\tif fn3() then 1 else 2, -- inferred \
+        equivalent call\n\t\tfn(), -- inferred equivalent call\n\t\tcallback(),\n\t}\n";
+    assert!(source.contains(list), "{source}");
+}

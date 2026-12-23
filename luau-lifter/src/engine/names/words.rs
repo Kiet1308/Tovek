@@ -654,7 +654,9 @@ fn key_case(key: &str, name: &mut String) -> Option<bool> {
         return None;
     }
     let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_').len();
-    if stem >= 2 && stem < name.len() && !taken(&name[..stem]) {
+    // `Slot2` is one of several slots, a `BackgroundColor3` is no third one.
+    let of_type = ["olor3", "ector3", "ector2", "Dim2", "dim2"].iter().any(|end| name.ends_with(end));
+    if stem >= 2 && (of_type || name[stem..].starts_with('_')) && !taken(&name[..stem]) {
         name.truncate(stem);
     }
     if VAGUE_KEYS.contains(&name.as_str()) {
@@ -688,11 +690,16 @@ pub(super) fn of_lookup(path: &str) -> Option<String> {
         return None;
     }
     if constant(key) {
-        return stored_as(key);
+        return no_constant(key).and_then(|key| stored_as(&key));
     }
     let mut parts = key.split('_').filter(|part| !part.is_empty());
     let first = parts.next()?.to_owned();
     stored_as(&parts.fold(first, |name, part| name + &capitalized(part)))
+}
+
+/// `MAX_SPEED` as the name of something that is not always the same.
+pub(super) fn no_constant(name: &str) -> Option<String> {
+    camel(&name.to_ascii_lowercase().split('_').map(capitalized).collect::<String>())
 }
 
 fn stored_as(key: &str) -> Option<String> {
@@ -779,8 +786,8 @@ fn noun(rest: &str) -> Option<&str> {
 
 fn connective(word: &str) -> bool {
     let all = ["and", "or", "from", "to", "with", "by", "of", "in", "for", "on", "into", "out", "off", "via", "at", "as",
-        "the", "a"];
-    word.len() <= 4 && all.iter().any(|connective| word.eq_ignore_ascii_case(connective))
+        "the", "a", "where", "when"];
+    word.len() <= 5 && all.iter().any(|connective| word.eq_ignore_ascii_case(connective))
 }
 
 /// `PlayerFromCharacter`, `TrackForAnimator` without what they are looked up by. A
@@ -870,7 +877,7 @@ pub(super) fn singular(name: &str) -> Option<String> {
             return None;
         }
         format!("{stem}y")
-    } else if ["ses", "xes", "zes", "ches", "shes"].iter().any(|end| lower.ends_with(end)) {
+    } else if adds_es(&lower) {
         cut(2)
     } else if !name.ends_with('s') || ["oes", "ss", "is", "us"].iter().any(|end| lower.ends_with(end)) {
         return None;
@@ -878,6 +885,15 @@ pub(super) fn singular(name: &str) -> Option<String> {
         cut(1)
     };
     if one.len() < 2 { None } else { camel(&one) }
+}
+
+/// Whether the plural of a word has an `e` more: `boxes`, `statuses`, but not
+/// `cases`, `houses` and `sizes`.
+fn adds_es(many: &str) -> bool {
+    let ends = |all: &[&str]| all.iter().any(|end| many.ends_with(end));
+    ends(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
+        && !ends(&["caches", "aches", "axes"])
+        || many.len() > 4 && many.ends_with("uses") && !ends(&["auses", "ouses", "fuses", "cuses"])
 }
 
 /// One element of a collection: `part` of `parts`, `module` of `modulesByName`,

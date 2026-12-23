@@ -431,7 +431,7 @@ fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Re
         at += 1;
     }
     let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false }, &mut names::Workspace::default());
-    print::print(&tree, &names, &program.chunk.string_table, &print::Spelling::default(), usize::MAX)
+    print::print(&tree, &names, &program.chunk.string_table, &print::Spelling::default(), usize::MAX, &mut Default::default())
         .ok_or("too long".into())
 }
 

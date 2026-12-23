@@ -8,7 +8,7 @@
 //! bytecode makes it anew, any literal that can have been the variable is.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 #[derive(Default)]
 pub(super) struct Folded {
@@ -19,7 +19,7 @@ pub(super) struct Folded {
     /// No literal of this function has a name yet, and one has to.
     anew: bool,
     /// The variables of the script are the first ones.
-    top: usize,
+    pub top: usize,
     /// Its outermost loops, by word.
     loops: Vec<(usize, usize)>,
 }
@@ -31,18 +31,7 @@ impl Folded {
         if !program.exact {
             return;
         }
-        for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
-            let back = match *word {
-                Instruction::AD { op_code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP, d, .. } => i32::from(d),
-                Instruction::E { op_code: LOP_JUMPX, e } => e,
-                _ => continue,
-            };
-            let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
-            while self.loops.last().is_some_and(|inner| inner.0 >= head) {
-                self.loops.pop();
-            }
-            self.loops.push((head, pc));
-        }
+        self.loops = loops(program);
     }
 
     /// The script itself is built.
@@ -69,9 +58,9 @@ impl Folded {
         let mut outside = true;
         for (slot, local) in tree.bindings[captures.range()].iter().enumerate() {
             let value = self.constants.get(local.index()).copied().unwrap_or(Expr::VarArg);
-            let touches = |word: &Instruction| {
+            let touches = |word: &Word| {
                 matches!(*word,
-                    Instruction::BC { op_code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } | Instruction::BC { op_code: LOP_CAPTURE, a: 2, b, .. }
+                    Word { code: LOP_GETUPVAL | LOP_SETUPVAL, b, .. } | Word { code: LOP_CAPTURE, a: 2, b, .. }
                         if usize::from(b) == slot)
             };
             if ir.code.iter().any(touches) {
@@ -85,8 +74,13 @@ impl Folded {
             let around = self.loops.partition_point(|around| around.1 < pc);
             let again = parent != FnId(0) || self.loops.get(around).is_some_and(|around| around.0 <= pc);
             let made = program.function(ProtoId(tree.functions[parent.index()].proto)).instructions[pc];
-            self.anew = again && matches!(made, Instruction::AD { op_code: LOP_NEWCLOSURE, .. });
+            self.anew = again && matches!(made, Word { code: LOP_NEWCLOSURE, .. });
         }
+    }
+
+    /// No literal of this function was a variable.
+    pub fn is_done(&self) -> bool {
+        self.unread.is_empty()
     }
 
     /// The one variable a literal can have been.
@@ -94,6 +88,23 @@ impl Folded {
         let mut same = self.unread.iter().filter(|unread| unread.0 == value);
         same.next().filter(|_| same.next().is_none()).map(|unread| unread.1)
     }
+}
+
+/// The outermost loops of the script, by word.
+pub(super) fn loops(program: &Program) -> Vec<(usize, usize)> {
+    let mut loops: Vec<(usize, usize)> = Vec::new();
+    for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
+        let back = match *word {
+            Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, d, .. } => d,
+            _ => continue,
+        };
+        let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
+        while loops.last().is_some_and(|inner| inner.0 >= head) {
+            loops.pop();
+        }
+        loops.push((head, pc));
+    }
+    loops
 }
 
 /// Whether a constant is one of its own, unlike a small number.
@@ -109,7 +120,7 @@ impl Builder<'_, '_> {
     /// The variable a constant was in the source, where it stands as a value.
     pub(super) fn unfolded(&mut self, op: OpId, value: Expr) -> Expr {
         let anew = self.work.folded.anew;
-        if self.work.folded.unread.is_empty() || !anew && !tells(value) {
+        if !anew && !tells(value) {
             return value;
         }
         let of = self.ir.op(op);

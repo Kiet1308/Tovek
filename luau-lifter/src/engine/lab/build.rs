@@ -2,7 +2,10 @@
 //! nobody says what the script is called; `new+unique`: no name twice.
 
 use super::Job;
-use crate::engine::run::{self, Settings, Stop, Workspace};
+use crate::engine::{
+    input::VerifiedChunk,
+    run::{self, Settings, Stop, Workspace},
+};
 use std::{
     cell::RefCell,
     sync::atomic::{AtomicU64, Ordering::Relaxed},
@@ -34,11 +37,11 @@ pub(super) fn refusal(stop: Stop) -> String {
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let settings = settings(mode, "new", job)?;
-    Some(job.chunk(|chunk, _| {
+    Some(job.input(|VerifiedChunk { chunk, facts }| {
         let start = Instant::now();
         // What a panic leaves behind is no good for the next file.
         let mut work = WORK.take();
-        let done = run::source(chunk, &settings, &mut work);
+        let done = run::source(&chunk, facts, &settings, &mut work);
         WORK.set(work);
         TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
         done.map_err(refusal)

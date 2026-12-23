@@ -69,7 +69,7 @@ pub(super) fn likeness(function: &Function, marks: &[u64]) -> u64 {
     };
     let mut all = mix(function.instructions.len() as u64, u64::from(function.num_parameters));
     for &word in &function.instructions {
-        let Word { code, a, b, c, d, aux } = Word::from(word);
+        let Word { code, a, b, c, d, aux } = word;
         let fields = u64::from_le_bytes([code as u8, a, b, c, 0, 0, 0, 0]);
         all = mix(mix(all, fields | (d as u32 as u64) << 32), u64::from(aux));
     }
@@ -107,7 +107,7 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
     let key = key(side, id);
     match op.code {
         LOP_GETUPVAL | LOP_SETUPVAL => {
-            let slot = usize::from(Word::from(side.ir.word(id)).b);
+            let slot = usize::from(side.ir.word(id).b);
             return [mix(of_key(key), marks[slot]), LACKS, LACKS];
         }
         // What is written into a text may come from it as well.
@@ -222,13 +222,16 @@ pub(super) struct Start {
     pub needs: Needs,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
+    /// Somebody may have written the same code twice: only between the items
+    /// of a list, where no statement can stand, it is a copy.
+    pub item: bool,
     class: u8,
 }
 
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, class: LOP_NOP as u8 }
+        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, item: false, class: LOP_NOP as u8 }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -312,7 +315,7 @@ impl Shape {
                 _ if matches!(op.form, Form::Restored(_)) => false,
                 _ if unwanted(side, id) => true,
                 LOP_GETUPVAL | LOP_SETUPVAL => {
-                    let slot = usize::from(Word::from(ir.word(id)).b);
+                    let slot = usize::from(ir.word(id).b);
                     this.gone[id.index()] = match this.own.get(slot) {
                         _ if callee(side, id, functions).is_some() => Gone::Called,
                         Some(Some(_)) => Gone::AtHome,
@@ -384,7 +387,7 @@ impl Shape {
                     either(side, op).map(|either| (of_plain(either.code), either.code, Needs { home: true, ..needs }))
                 };
                 if first {
-                    let start = Start { line, print, helper, op, loops, needs, inner, class: class(ir.op(op)) };
+                    let start = Start { line, print, helper, op, loops, needs, inner, item: false, class: class(ir.op(op)) };
                     starts.push(start);
                     starts.extend(other.map(|(print, code, needs)| Start { print, class: code as u8, needs, ..start }));
                 } else {
@@ -584,7 +587,7 @@ impl Ahead<'_, '_> {
                         }
                         None => match self.shape.gone[maker.index()] {
                             Gone::AtHome => {
-                                let own = self.shape.own[usize::from(Word::from(side.ir.word(maker)).b)];
+                                let own = self.shape.own[usize::from(side.ir.word(maker).b)];
                                 own.is_none_or(|own| own == Operand::Any || own == of)
                             }
                             // The compiler did it, or it gives another operand.

@@ -1,4 +1,4 @@
-//! `read`, `analysis` (the stage this replaces), `program`, `ssa` for time;
+//! `read`, `program`, `ssa` for time;
 //! `ssa-check` (the oracle), `regions` (calls put back over any code), `native`
 //! (ranges with and without names) for truth; `ir`, `holds`, `graph` to look at.
 
@@ -6,7 +6,6 @@ use super::Job;
 use crate::{
     deserializer::chunk::Chunk,
     engine::{
-        analysis,
         input::Input,
         program::Program,
         ssa::{self, ProtoId, Workspace, dump::dump, oracle},
@@ -16,7 +15,6 @@ use crate::{
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let show: fn(&Chunk, u8) -> Result<String, String> = match mode {
         "read" => |_, _| Ok(String::new()),
-        "analysis" => |chunk, _| Ok(old_analysis(chunk)),
         "program" => |chunk, key| {
             let program = Program::new(chunk, key, false);
             let shared = program.protos.iter().filter(|proto| proto.shares_lines).count();
@@ -47,15 +45,6 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         _ => return None,
     };
     Some(job.chunk(show))
-}
-
-/// The stage `ssa` replaces, alone.
-fn old_analysis(chunk: &Chunk) -> String {
-    let mut workspace = analysis::Workspace::default();
-    let refused = chunk.functions.iter().enumerate().filter(|(id, function)| {
-        workspace.with_output(crate::engine::ir::ProtoId(*id as u32), function, |_| Ok(())).is_err()
-    });
-    refused.map(|(id, _)| format!("{id}\n")).collect()
 }
 
 /// Every function through `ssa::build` and then `show`.
@@ -109,7 +98,7 @@ fn graph(ir: &ssa::Ir) -> String {
 fn native(bytecode: &[u8], key: u8) -> Result<String, String> {
     let read = |named: bool| match Input::read(bytecode, key, Default::default()) {
         Ok(Input::Program(program)) => {
-            let mut chunk = program.into_chunk();
+            let mut chunk = program.chunk;
             if !named {
                 chunk.functions.iter_mut().for_each(|function| function.debug_locals.clear());
             }

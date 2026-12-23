@@ -199,7 +199,14 @@ struct Said {
 impl Said {
     fn stored_under(&mut self, pool: &mut Pool, key: Word) {
         match pool.of_key(key) {
-            Ok(name) => self.stored.note(name),
+            Ok(name) => {
+                // Stored as `Part0` and as `Part1` it is a part.
+                let stem = pool.uncounted(name);
+                match self.stored {
+                    Agreed::On(seen) if seen != name && pool.uncounted(seen) == stem => self.stored = Agreed::On(stem),
+                    _ => self.stored.note(name),
+                }
+            }
             Err(Some(name)) => self.vague.note(name),
             Err(None) => {}
         }
@@ -236,7 +243,6 @@ const TELLING: uses::Kinds = !(LATER
     | any(&[
         Kind::Set,
         Kind::Update,
-        Kind::Item,
         Kind::Copied,
         Kind::Returned,
         Kind::Tested,
@@ -247,7 +253,47 @@ const TELLING: uses::Kinds = !(LATER
 const RECKONING: uses::Kinds =
     any(&[Kind::Operand, Kind::Update, Kind::Added, Kind::Limit, Kind::Argument]);
 
+/// What calls a function with each thing in a collection.
+fn goes_over(function: Word) -> bool {
+    matches!(
+        function,
+        w::filter | w::map | w::forEach | w::each | w::some | w::every | w::any | w::all | w::find | w::findWhere
+            | w::findIndex | w::findLast | w::flatMap | w::filterMap | w::partition | w::Filter | w::Map | w::ForEach
+            | w::Each | w::Some | w::Every | w::Any | w::All | w::Find | w::FindIndex | w::Partition
+    )
+}
+
 impl Namer<'_> {
+    /// `x == "Sword"`.
+    pub(super) fn meets_a_text(&self, used: Use) -> bool {
+        used.kind == Kind::Operand
+            && matches!(self.tree.expr(used.node), Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right }
+                if matches!(self.bare(if used.slot == 0 { right } else { left }), Expr::String(_)))
+    }
+
+    /// What is compared with `input.KeyCode` or `Enum.KeyCode.E` is a key code.
+    fn met(&mut self, other: Id) -> Option<Word> {
+        let key = match self.is(other) {
+            Is::Field { base, key } => match self.is(base) {
+                Is::Field { base, key } if self.is(base) == Is::Global(w::Enum) => key,
+                _ if self.is_handle(base) => return None,
+                _ => key,
+            },
+            Is::Method { name: w::GetAttribute, .. } => self.string(self.argument(other, 0)?)?,
+            _ => return None,
+        };
+        self.pool.of_key(key).ok()
+    }
+
+    /// What one of the things in a collection is called.
+    fn one_of(&mut self, collection: Id) -> Option<Word> {
+        let many = own::collection(self, collection).filter(|&many| !self.pool.bare_collection(many))?;
+        let one = self.pool.element(many)?;
+        // `cleanupTable` holds no cleanup.
+        let all = words::plural(self.pool.str(one))?.to_ascii_lowercase();
+        (!super::weak(one) && self.pool.str(many).to_ascii_lowercase().contains(&all)).then_some(one)
+    }
+
     pub(super) fn string(&mut self, value: Id) -> Option<Word> {
         match self.bare(value) {
             Expr::String(text) => Some(self.text(text)),
@@ -282,6 +328,7 @@ impl Namer<'_> {
         let mut classes = Vec::new();
         let (mut optional, mut read, mut texts) = (0, 0, 0);
         let mut owners = Agreed::Unseen;
+        let (mut parent, mut like, mut one_of) = (false, Agreed::Unseen, Agreed::Unseen);
         for &used in self.census.uses(local) {
             match used.kind {
                 Kind::Inner => {
@@ -330,6 +377,9 @@ impl Namer<'_> {
                         // `x == "Sword"`.
                         Binary::Equal | Binary::NotEqual => {
                             texts += u32::from(matches!(self.bare(other), Expr::String(_)));
+                            if let Some(name) = self.met(other) {
+                                like.note(name);
+                            }
                         }
                         Binary::Add | Binary::Sub if self.is_vector(other) => {
                             shape.more = true;
@@ -382,7 +432,12 @@ impl Namer<'_> {
                         }
                     }
                 }
+                // `items[key] = x`.
+                Kind::Item if let Expr::Index { base, .. } = self.tree.expr(used.node) => one_of.note(self.one_of(base)),
                 Kind::Argument => {
+                    if used.slot != 0 && self.callee(used.node) == Some((w::table, w::insert)) {
+                        one_of.note(self.one_of(self.arguments(used.node)[0]));
+                    }
                     shape.more = shape.more || parameter && !self.reckons(used);
                     let word = self.passed(local, used, &mut shape, &mut said, best);
                     if word != w::NOTHING {
@@ -394,10 +449,8 @@ impl Namer<'_> {
                     if !used.has(THROUGH) && callback_key(self.pool, key) {
                         said.callback.note(key);
                     }
-                    // What a thing is the parent of says little of a variable
-                    // that holds it.
-                    if key == w::Parent && !parameter {
-                        best.offer(w::parent, 21);
+                    if key == w::Parent {
+                        parent = true;
                     } else if key != w::__index {
                         said.stored_under(self.pool, key);
                     }
@@ -448,6 +501,11 @@ impl Namer<'_> {
             best.offer(name, 62);
         }
         self.classes(local, &classes, best);
+        if parent && said.stored == Agreed::Unseen && said.vague == Agreed::Unseen {
+            // What a thing is the parent of says little of a variable that
+            // holds it.
+            best.offer(w::parent, if parameter { 48 } else { 21 });
+        }
         if said.stored == Agreed::Unseen
             && let Some(name) = said.vague.on()
         {
@@ -455,6 +513,12 @@ impl Namer<'_> {
         }
         if let Some(name) = said.stored.on() {
             best.offer(name, 48);
+        }
+        if let Some(name) = one_of.on().flatten() {
+            best.offer(name, 35);
+        }
+        if let Some(name) = like.on() {
+            best.offer(name, 33);
         }
         // A name of something is no Instance, whatever else is said of it.
         if let Some(word) = argument.on()
@@ -495,7 +559,9 @@ impl Namer<'_> {
             }
         }
         if texts > 1 {
-            best.offer(w::kind, 19);
+            // What a call answers is no kind of thing.
+            let answer = matches!(self.bare(binding.only), Expr::Call { .. } | Expr::Method { .. });
+            best.offer(if answer { w::result } else { w::kind }, 19);
         }
     }
 
@@ -524,7 +590,7 @@ impl Namer<'_> {
                     }
                     &[]
                 }
-                w::Create if count == 3 && own::tweens(self, object) => &[w::instance, w::tweenInfo, w::goal],
+                w::Create if count == 3 && own::tweens(self, used.node, object) => &[w::instance, w::tweenInfo, w::goal],
                 name => {
                     // `label:SetColor(x)`.
                     if count == 1
@@ -748,7 +814,8 @@ impl Namer<'_> {
         } else if parameters.last() == Some(&local) && (shape.added || self.scales(local)) && self.pool.steps(name) {
             best.offer(w::dt, 36);
         } else if (alone || self.is_share(local)) && self.pool.eases(name) {
-            best.offer(w::t, 36);
+            // Everybody calls it that, whatever is passed.
+            best.offer(w::t, if alone { 36 } else { 45 });
         } else if shape.added {
             best.offer(w::amount, 30);
         } else if alone {
@@ -815,7 +882,7 @@ impl Namer<'_> {
             let maker = match self.tree.expr(call) {
                 Expr::Method { name, .. } => self.text(name),
                 Expr::Call { callee, .. } => match self.is(callee) {
-                    Is::Field { base, key: w::sort } if self.is(base) == Is::Global(w::table) => {
+                    Is::Field { key: w::sort, .. } => {
                         if let Some(&word) = [w::a, w::b].get(index) {
                             best.offer(word, 45);
                         }
@@ -826,6 +893,19 @@ impl Namer<'_> {
                 },
                 _ => w::NOTHING,
             };
+            // `List.filter(players, function(player)`.
+            if index == 0
+                && slot != 0
+                && goes_over(maker)
+                && matches!(self.tree.expr(call), Expr::Call { .. })
+                && let Some(one) = own::collection(self, self.arguments(call)[0])
+            {
+                if self.pool.bare_collection(one) {
+                    best.offer(w::item, 26);
+                } else if let Some(one) = self.pool.element(one) {
+                    best.offer(one, 46);
+                }
+            }
             let words: &[Word] = match maker {
                 w::Computed => &[w::r#use, w::scope],
                 w::ForPairs => &[w::r#use, w::scope, w::key, w::value],

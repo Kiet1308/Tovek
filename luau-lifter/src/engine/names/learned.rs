@@ -23,7 +23,7 @@ struct Line {
     name: u32,
     length: u8,
     percent: u8,
-    /// Of [`NEUTRAL`], [`NUMERIC`] and [`TEXTUAL`].
+    /// Of [`NEUTRAL`], [`NUMERIC`], [`TEXTUAL`] and [`THING`].
     kinds: u8,
 }
 
@@ -42,6 +42,13 @@ const NUMERICS: &[&str] = &[
     "timeout", "to", "transitionTime", "value", "velocity", "weight", "width", "x", "y",
 ];
 /// Those of texts.
+/// Names of what is compared with no text.
+const THING: u8 = 8;
+const THINGS: &[&str] = &[
+    "button", "callback", "character", "child", "config", "data", "fn", "frame", "humanoid", "instance", "items", "list",
+    "model", "object", "options", "parent", "part", "player", "props", "self", "sound", "tool", "track",
+];
+
 const TEXTUAL: u8 = 4;
 const TEXTUALS: &[&str] = &[
     "alias", "className", "code", "contents", "content", "key", "kind", "message", "name", "path", "pattern",
@@ -77,7 +84,8 @@ const fn index() -> ([Line; LINES], [u32; SLOTS]) {
         let Usage(usage) = Usage::of(usage);
         let kinds = among(name, NEUTRALS) as u8 * NEUTRAL
             | among(name, NUMERICS) as u8 * NUMERIC
-            | among(name, TEXTUALS) as u8 * TEXTUAL;
+            | among(name, TEXTUALS) as u8 * TEXTUAL
+            | among(name, THINGS) as u8 * THING;
         let (mut parts, mut at) = (0, 0);
         while at < percent.len() && percent[at] != b'\r' {
             parts = parts * 10 + (percent[at] - b'0');
@@ -222,6 +230,8 @@ const AGREED: u16 = 40;
 enum Known {
     Nothing,
     Number,
+    /// Compared with one.
+    Text,
     /// It has fields, or is an Instance. `named`: with a word for what kind of
     /// thing already.
     Thing {
@@ -255,6 +265,7 @@ impl Poll {
         let fits = match self.kind {
             Known::Nothing => true,
             Known::Number => numeric,
+            Known::Text => (!numeric || line.kinds & NEUTRAL != 0) && line.kinds & THING == 0,
             Known::Thing { named } => (!numeric || name == "value" && !named) && line.kinds & TEXTUAL == 0,
         };
         if !fits {
@@ -307,6 +318,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
                 Known::Thing { named: !free }
             } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
                 Known::Number
+            } else if namer.census.uses(local).iter().any(|&used| namer.meets_a_text(used)) {
+                Known::Text
             } else {
                 Known::Nothing
             },

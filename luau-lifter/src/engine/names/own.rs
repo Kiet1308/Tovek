@@ -79,6 +79,9 @@ pub(super) trait Values {
 
     /// The one value a variable ever holds.
     fn behind(&self, variable: Self::Value) -> Option<Self::Value>;
+
+    /// Whether two values are one variable.
+    fn same(&self, one: Self::Value, other: Self::Value) -> bool;
 }
 
 /// From here on a name says enough to give a value a variable for it alone.
@@ -253,6 +256,14 @@ pub(super) fn collection<S: Values>(of: &mut S, value: S::Value) -> Option<Word>
             Some(name).filter(|&name| !of.pool().is(name, GENERATED))
         }
         Is::Field { key, .. } | Is::Global(key) => Some(key),
+        Is::Method { name: w::GetTagged, .. } => match string(of, of.argument(value, 0)) {
+            Some(tag) => {
+                let pool = of.pool();
+                let one = words::of_title(pool.str(tag)).map(|name| pool.word(&name))?;
+                pool.many(one)
+            }
+            None => Some(w::instances),
+        },
         Is::Method { name, .. } => of.pool().of_getter(name),
         // `gatherEmitters(model)` gives emitters.
         Is::Call { callee, .. } => {
@@ -492,6 +503,8 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::NOTHING, w::next)) => return own(w::key, 40),
         Some((w::NOTHING, w::r#typeof | w::r#type)) if count == 1 => return own(w::typeName, 60),
         Some((w::NOTHING, w::getmetatable)) => return own(w::metatable, 60),
+        // One letter of a text.
+        Some((w::string, w::sub)) if count == 3 && is_one_place(of, value, 1) => return own(w::char, 40),
         Some((w::NOTHING, w::pcall | w::xpcall)) => return own(w::success, 85),
         Some((w::NOTHING, w::setmetatable)) => return own(w::object, 58),
         Some((w::coroutine, w::running | w::create | w::wrap)) | Some((w::task, w::spawn | w::defer | w::delay)) => {
@@ -534,6 +547,13 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
                 return own(name, 60);
             }
             return constructed(of, base);
+        }
+        // `Symbol.named("Portal")`.
+        if key == w::named && count == 1 {
+            return own(string(of, first).filter(|&name| of.pool().type_like(name))?, 60);
+        }
+        if is_called(of, base, w::Promise) {
+            return own(w::promise, 45);
         }
         if matches!(key, w::create | w::Create) {
             let class = match of.is(base) {
@@ -728,7 +748,7 @@ fn method<S: Values>(
         w::Clone => return own(w::clone, 60),
         w::Raycast => return own(w::raycastResult, 60),
         // `Create` is a common constructor: only that of TweenService makes one.
-        w::Create if tweens(of, object) => return own(w::tween, 60),
+        w::Create if tweens(of, value, object) => return own(w::tween, 60),
         // `players:FindFirstChild(name)`.
         w::FindFirstChild | w::WaitForChild if count != 0 => {
             let one = collection(of, object).and_then(|many| of.pool().singular(many));
@@ -758,7 +778,10 @@ fn method<S: Values>(
         w::GetServerTimeNow => return own(w::now, 60),
         w::Dot if count == 1 => return own(w::dot, 47),
         w::Cross if count == 1 => return own(w::cross, 47),
+        w::sub if count == 2 && is_one_place(of, value, 0) => return own(w::char, 40),
         w::sub | w::gsub | w::rep | w::reverse => return own(w::text, 26),
+        w::andThen => return own(w::promise, 45),
+        w::GetTagged => return own(collection(of, value)?, 60),
         w::split | w::Split => return own(w::parts, 60),
         w::lower | w::upper if count == 0 => return at(of, object, depth + 1).or(own(w::text, 26)),
         w::Get | w::get if let Some(kept) = kept_in(of, value, object, count) => return own(kept, 40),
@@ -840,17 +863,47 @@ fn connection<S: Values>(of: &mut S, signal: S::Value) -> Word {
     name.map_or(w::connection, |name| of.pool().word(&name))
 }
 
-pub(super) fn tweens<S: Values>(of: &mut S, object: S::Value) -> bool {
-    match of.is(object) {
-        Is::Variable => of.called(object).is_some_and(|(name, _)| name == w::TweenService),
+/// Whether `object:Create(...)` makes a tween: by its service, or by the
+/// information it is given.
+pub(super) fn tweens<S: Values>(of: &mut S, call: S::Value, object: S::Value) -> bool {
+    let service = match of.is(object) {
         Is::Method { name: w::GetService, .. } => string(of, of.argument(object, 0)) == Some(w::TweenService),
+        _ => is_called(of, object, w::TweenService),
+    };
+    if service {
+        return true;
+    }
+    let (Some(info), Some(_)) = (of.argument(call, 1), of.argument(call, 2)) else { return false };
+    match of.is(info) {
+        Is::Call { callee, .. } => member(of, callee) == Some((w::TweenInfo, w::new)),
+        _ => is_called(of, info, w::tweenInfo),
+    }
+}
+
+fn is_called<S: Values>(of: &mut S, value: S::Value, wanted: Word) -> bool {
+    match of.is(value) {
+        Is::Variable => of.called(value).is_some_and(|(name, _)| name == wanted),
+        Is::Global(name) | Is::Field { key: name, .. } => name == wanted,
         _ => false,
+    }
+}
+
+/// `text:sub(i, i)`: whether two arguments from `at` on are one place.
+fn is_one_place<S: Values>(of: &mut S, call: S::Value, at: usize) -> bool {
+    let (Some(from), Some(to)) = (of.argument(call, at), of.argument(call, at + 1)) else { return false };
+    match (of.is(from), of.is(to)) {
+        (Is::Number(from), Is::Number(to)) => from == to,
+        _ => of.same(from, to),
     }
 }
 
 fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, depth: usize) -> Option<Own> {
     match op {
         Binary::Sub => difference(of, left, right, depth),
+        // `now + 3`.
+        Binary::Add if is_now(of, left) => own(w::endTime, 44),
+        Binary::Add if is_place(of, left, depth) => own(w::position, 42),
+        Binary::Add => own(axis_of(of, left, right)?, 25),
         // A CFrame times a vector is a point, times anything else a CFrame.
         Binary::Mul if is_cframe(of, left) => {
             let point = match of.is(right) {
@@ -873,6 +926,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         Binary::Div if of.is(right) == Is::Number(2.0) => halved(of, left),
         Binary::Mul if of.is(right) == Is::Number(0.5) => halved(of, left),
         Binary::Mul if of.is(left) == Is::Number(0.5) => halved(of, right),
+        Binary::Div if is_elapsed(of, left) => own(w::progress, 42),
         // `health / maxHealth`.
         Binary::Div => {
             let (part, whole) = (at(of, left, depth + 1)?.name, at(of, right, depth + 1)?.name);
@@ -922,15 +976,7 @@ fn difference<S: Values>(of: &mut S, left: S::Value, right: S::Value, depth: usi
             _ => {}
         }
     }
-    let (from, to) = (at(of, left, depth + 1), at(of, right, depth + 1));
-    let pool = of.pool();
-    let place = |own: Option<Own>| {
-        own.is_some_and(|own| {
-            let name = pool.str(own.name).to_ascii_lowercase();
-            name == "pos" || name.ends_with("position")
-        })
-    };
-    if place(from) && place(to) {
+    if is_place(of, left, depth) && is_place(of, right, depth) {
         return own(w::offset, 60);
     }
     match (is_now(of, left), is_now(of, right)) {
@@ -938,7 +984,10 @@ fn difference<S: Values>(of: &mut S, left: S::Value, right: S::Value, depth: usi
         (false, true) => return own(w::timeLeft, 44),
         _ => {}
     }
-    let (from, to) = (from?, to?);
+    if let Some(axis) = axis_of(of, left, right) {
+        return own(axis, 25);
+    }
+    let (from, to) = (at(of, left, depth + 1)?, at(of, right, depth + 1)?);
     if !from.noun || !to.noun {
         return None;
     }
@@ -949,6 +998,59 @@ fn difference<S: Values>(of: &mut S, left: S::Value, right: S::Value, depth: usi
     }
     let name = pool.str(end).to_owned() + "Difference";
     own(pool.word(&name), 36)
+}
+
+/// Whether a value is called a position.
+fn is_place<S: Values>(of: &mut S, value: S::Value, depth: usize) -> bool {
+    let name = at(of, value, depth + 1).map(|own| own.name).or_else(|| of.called(value).map(|(name, _)| name));
+    name.is_some_and(|name| {
+        let name = words::uncounted(of.pool().str(name));
+        let end = |end: &str| name.len().checked_sub(end.len()).is_some_and(|at| name.as_bytes()[at..].eq_ignore_ascii_case(end.as_bytes()));
+        name.eq_ignore_ascii_case("pos") || end("position")
+    })
+}
+
+/// The one axis a sum is measured on: `x` of `position.X + size.X * 0.5`. A
+/// number is added to numbers only, so one term is enough to tell; what is
+/// multiplied with something unknown may be a vector.
+fn axis_of<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Word> {
+    let (mut said, mut known) = (None, false);
+    let mut terms = [(left, true); 8];
+    terms[1].0 = right;
+    let mut open = 2;
+    while open != 0 {
+        open -= 1;
+        let (value, sure) = terms[open];
+        let axis = match of.is(value) {
+            Is::Binary(op, left, right) if op > Binary::Concat => {
+                if open + 2 > terms.len() {
+                    return None;
+                }
+                let sure = sure && (matches!(op, Binary::Add | Binary::Sub) || constant(of, left) || constant(of, right));
+                (terms[open], terms[open + 1]) = ((left, sure), (right, sure));
+                open += 2;
+                continue;
+            }
+            Is::Field { key: w::X | w::x, .. } => w::x,
+            Is::Field { key: w::Y | w::y, .. } => w::y,
+            Is::Field { key: w::Z | w::z, .. } => w::z,
+            _ => continue,
+        };
+        if said.is_some_and(|said| said != axis) {
+            return None;
+        }
+        said = Some(axis);
+        known |= sure;
+    }
+    said.filter(|_| known)
+}
+
+/// `elapsed`, or `os.clock() - startTime`.
+fn is_elapsed<S: Values>(of: &mut S, value: S::Value) -> bool {
+    match of.is(value) {
+        Is::Binary(Binary::Sub, now, start) => is_now(of, now) && !constant(of, start),
+        _ => is_called(of, value, w::elapsed) || is_called(of, value, w::Elapsed),
+    }
 }
 
 /// Whether a value is the time it is.
@@ -1065,7 +1167,7 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
         Is::And(last) if !matches!(of.is(last), Is::And(_)) => return source(of, last),
         Is::Or(first, _) if !matches!(of.is(first), Is::Or(..)) => return source(of, first),
         Is::Field { base, .. } => base,
-        Is::Method { name: w::Create, object, .. } if tweens(of, object) => of.argument(value, 0)?,
+        Is::Method { name: w::Create, object, .. } if tweens(of, value, object) => of.argument(value, 0)?,
         Is::Method { object, .. } => object,
         // `DirectoryEggs` and `TypesEggs`, two modules called `Eggs`.
         Is::Call { .. } if loads(of, value) => match of.is(of.argument(value, 0)?) {
@@ -1146,7 +1248,8 @@ pub(super) fn result<S: Values>(of: &mut S, value: S::Value, slot: usize) -> Opt
                 };
                 return made(name, 80).or(own(w::result, 80));
             }
-            (_, w::useState) => &[w::state, w::setState],
+            (_, w::useState | w::useBinding) => &[w::state, w::setState],
+            (w::string, w::byte) => return own(w::byte, 40),
             (library, name) => api::library_results(library, name),
         },
         _ => &[],

@@ -188,7 +188,7 @@ pub(super) fn library_arguments(library: Word, member: Word, count: usize) -> &'
         (w::Color3, w::new, 3) => &[w::r, w::g, w::b],
         (w::Color3, w::fromHSV, 3) => &[w::hue, w::saturation, w::value],
         (w::CFrame, w::Angles | w::fromEulerAnglesXYZ | w::fromOrientation, 3) => &[w::rx, w::ry, w::rz],
-        (w::CFrame, w::lookAt, _) => &[w::at, w::lookAt],
+        (w::CFrame, w::lookAt, _) => &[w::position, w::target],
         // `table.clear` and `table.freeze` take a dictionary just as well.
         (w::table, w::insert | w::remove | w::sort | w::concat | w::unpack | w::find | w::maxn, _) => &[w::list],
         (w::TweenInfo, w::new, _) => {

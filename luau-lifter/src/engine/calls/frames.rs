@@ -160,7 +160,7 @@ pub(super) fn seen<'x, 'a: 'x>(
 fn protects(side: &Side<'_>, call: OpId) -> bool {
     let of = side.read(side.ir.operands(call)[0], side.before(call)).value;
     matches!(side.ir.op(call).builtin, Some(PCALL | XPCALL)) || side.ir.maker(of).is_some_and(|of| {
-        let word = Word::from(side.ir.word(of));
+        let word = side.ir.word(of);
         let name = match side.ir.op(of).code {
             LOP_GETIMPORT if word.aux >> 30 == 1 => word.aux >> 20 & 1023,
             LOP_GETGLOBAL => word.aux,
@@ -175,7 +175,7 @@ fn protects(side: &Side<'_>, call: OpId) -> bool {
 /// none if it takes the library for something else.
 #[allow(clippy::option_option)]
 fn member<'a>(side: &Side<'a>, op: OpId) -> Option<Option<&'a [u8]>> {
-    let word = Word::from(side.ir.word(op));
+    let word = side.ir.word(op);
     let name = |index: u32| match side.ir.constants.get(index as usize) {
         Some(&Constant::String(name)) => side.text(name),
         _ => None,
@@ -192,7 +192,7 @@ fn member<'a>(side: &Side<'a>, op: OpId) -> Option<Option<&'a [u8]>> {
         LOP_GETTABLEKS => {
             let held = side.read(side.ir.operands(op)[0], side.before(op));
             let of = side.ir.maker(held.value).filter(|&of| {
-                let word = Word::from(side.ir.word(of));
+                let word = side.ir.word(of);
                 match side.ir.op(of).code {
                     LOP_GETIMPORT => word.aux >> 30 == 1 && name(word.aux >> 20 & 1023) == Some(b"debug"),
                     LOP_GETGLOBAL => name(word.aux) == Some(b"debug"),
@@ -297,7 +297,7 @@ fn scans(side: &Side<'_>, call: OpId) -> bool {
             }
             let blames = || {
                 index == 2 && ir.maker(side.read(ir.operands(op)[0], side.before(op)).value).is_some_and(|maker| {
-                    let word = Word::from(ir.word(maker));
+                    let word = ir.word(maker);
                     let name = match ir.op(maker).code {
                         LOP_GETIMPORT if word.aux >> 30 == 1 => word.aux >> 20 & 1023,
                         LOP_GETGLOBAL => word.aux,

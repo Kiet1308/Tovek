@@ -2,7 +2,7 @@
 //! registers: what an argument was may be long overwritten where the call
 //! stands.
 
-use super::{decode::Word, operands::clobbered, values::*, *};
+use super::{operands::clobbered, values::*, *};
 
 /// A register whose value is asked for where a block begins.
 #[derive(Clone, Copy)]
@@ -33,15 +33,17 @@ impl Builder<'_, '_> {
         let work = &mut *self.work;
         while let Some(place) = work.entered.get_mut(work.next_entered).filter(|place| place.pc <= pc) {
             if place.pc == pc {
-                place.held = self.held[self.start + usize::from(place.reg.0)];
+                place.held = self.regs.get(place.reg.0);
             }
             work.next_entered += 1;
         }
     }
 
-    /// The operands and results of a restored call.
-    pub(super) fn restore(&mut self, at: usize) -> Result<Demand, Fault> {
+    /// The call that stands for the copy at the word at hand. The word behind it.
+    pub(super) fn called(&mut self, at: usize) -> Result<u32, Fault> {
         let here = self.pc;
+        self.op = OpId(self.ir.ops.len() as u32);
+        let reads = self.ir.reads.len();
         let call = &self.ir.restored[at];
         let bad = || here.fault("a value no call can be given");
         let made = |ir: &Ir, pc: Pc| ir.by_pc.get(pc.index()).map(|&op| *ir.op(op)).filter(|op| op.pc == pc && pc < here);
@@ -66,21 +68,30 @@ impl Builder<'_, '_> {
         }
         // Whatever else the copy leaves in registers is its own.
         for &word in &self.ir.code[here.index()..call.end.index()] {
-            let (first, count) = clobbered(Word::from(word));
+            let (first, count) = clobbered(word);
             for reg in (first..first.saturating_add(count)).filter(|&reg| !call.keeps.contains(&Reg(reg))) {
-                self.held[self.start + usize::from(reg)] = UNSET;
+                self.regs.clear(reg);
             }
         }
+        let writes = self.ir.values.len();
         for &reg in &call.results {
             let value = self.make(reg, Kind::Unknown);
             if reg.0 != u8::MAX {
-                self.held[self.start + usize::from(reg.0)] = value.0;
+                self.regs.set(reg.0, value.0);
             }
         }
-        Ok(match call.results.len() {
+        let demand = match call.results.len() {
             0 => Demand::Discard,
             1 => Demand::One,
             count => Demand::Fixed(count as u8),
-        })
+        };
+        if let Some(fault) = self.unset {
+            return Err(fault);
+        }
+        let produces = self.pack(self.op, demand);
+        let op = self.call_of(at as u32);
+        let (reads, writes) = (Span::between(reads, self.ir.reads.len()), Span::between(writes, self.ir.values.len()));
+        self.push(Op { reads, writes, produces, ..op });
+        Ok(op.end.0)
     }
 }

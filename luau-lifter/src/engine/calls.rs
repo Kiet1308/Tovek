@@ -19,9 +19,12 @@ mod frames;
 mod operation;
 mod side;
 mod start;
+#[cfg(test)]
+mod tests;
 
 use super::{
     CallFrames,
+    decide::framed,
     lab::stages::{Stage, timed},
     program::{Creation, Program},
     ssa::{self, *},
@@ -31,14 +34,13 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Needs, Operand, Shape, Starts, Walk, calls_out, mark, places, prints};
+use start::{Needs, Operand, Shape, Start, Starts, Walk, calls_out, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
 #[derive(Default)]
 pub(in crate::engine) struct Recovered<'a> {
     calls: Vec<Vec<Restored>>,
-    counts: Vec<u32>,
     /// Strings only an argument has, numbered on behind those of the chunk.
     pub texts: Vec<Box<str>>,
     raw: Vec<Option<Ir<'a>>>,
@@ -50,11 +52,6 @@ impl<'a> Recovered<'a> {
         self.calls.get(id.index()).map_or(&[], Vec::as_slice)
     }
 
-    /// How many places call a function that Luau had copied it to.
-    pub fn count(&self, id: ProtoId) -> u32 {
-        self.counts.get(id.index()).copied().unwrap_or(0)
-    }
-
     /// The function without any call put back, if it was built on the way.
     pub fn raw(&mut self, id: ProtoId) -> Option<Ir<'a>> {
         self.raw.get_mut(id.index())?.take()
@@ -64,7 +61,6 @@ impl<'a> Recovered<'a> {
 /// Larger functions are never copied.
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
-const MOST_UPVALUES: usize = 200;
 /// How many functions to compare with a place before looking for ones that do
 /// the same, and how many of those to remember.
 const SOME: usize = 8;
@@ -84,7 +80,7 @@ pub(in crate::engine) fn recover<'a>(
             !program.protos.iter().any(|proto| proto.shares_lines)
         } else {
             // Code of a level that copies nothing.
-            !program.chunk.functions.iter().flat_map(|function| &function.instructions).any(crate::emitted_from_o1)
+            !program.optimized
         }
     {
         return Recovered::default();
@@ -104,12 +100,8 @@ pub(in crate::engine) fn recover<'a>(
         calls.iter_mut().for_each(|call| hand_on(program, ProtoId(id as u32), call));
     }
     say(&mut calls, unsaid, |helper| raw[helper.index()].get().and_then(Option::as_ref).is_some_and(is_flag));
-    let mut counts = vec![0; count];
-    for call in calls.iter().flatten() {
-        counts[call.helper.index()] += 1;
-    }
     let raw = raw.into_iter().map(|side| Some(side.into_inner()??.ir)).collect();
-    Recovered { calls, counts, texts, raw }
+    Recovered { calls, texts, raw }
 }
 
 type Calls = Vec<Vec<Restored>>;
@@ -182,8 +174,8 @@ fn moves_before(side: &Side<'_>, (start, after): (OpId, OpId), ours: &Side<'_>, 
 fn hand_on(program: &Program<'_>, caller: ProtoId, call: &mut Restored) {
     let code = &program.function(caller).instructions;
     let quiet = |word: &Word| matches!(word.code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL);
-    let Some(load) = (0..call.start.index()).rev().find(|&pc| !quiet(&Word::from(code[pc]))) else { return };
-    let word = Word::from(code[load]);
+    let Some(load) = (0..call.start.index()).rev().find(|&pc| !quiet(&code[pc])) else { return };
+    let word = code[load];
     let parameters = usize::from(program.function(call.helper).num_parameters);
     if word.code != LOP_GETVARARGS || word.b < 2 || usize::from(word.b - 1) > parameters {
         return;
@@ -350,7 +342,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let helpers: Vec<bool> = helpers.iter().zip(seen).map(|(&helper, seen)| helper && !seen).collect();
         let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
             let mut starts = this.shape(id, side, again).starts(side, id);
-            starts.retain(|start| if this.lines { copied(start.line, id) } else { !start.is_bare() });
+            if this.lines {
+                starts.retain(|start| copied(start.line, id));
+            } else {
+                let common = !this.stands_out(id);
+                starts.iter_mut().for_each(|start| start.item = common);
+                starts.extend(this.stores(id).then(|| Start::bare(0, id)));
+            }
             starts
         };
         let mut starts = Starts::new(self.lines);
@@ -473,7 +471,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         };
         made(side, id, value).or_else(|| {
             let load = side.ir.maker(value).filter(|&load| side.ir.op(load).code == LOP_GETUPVAL)?;
-            let slot = usize::from(Word::from(side.ir.word(load)).b);
+            let slot = usize::from(side.ir.word(load).b);
             let Some(Identity::Value(home, held)) = self.variables(id)[slot] else { return None };
             made(self.raw(home)?, home, held.value)
         })
@@ -504,7 +502,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut count = 0;
         let mut upvalues = [false; 256];
         for op in (0..ir.ops.len() as u32).map(OpId) {
-            let word = Word::from(ir.word(op));
+            let word = ir.word(op);
             count += match ir.op(op).code {
                 _ if ir.op(op).form == Form::Dead => 0,
                 LOP_GETIMPORT => word.aux >> 30,
@@ -514,6 +512,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
         }
         count >= 2
+    }
+
+    /// Whether a function stores in a variable from outside.
+    fn stores(&self, id: ProtoId) -> bool {
+        self.raw(id).is_some_and(|side| side.ir.ops.iter().any(|op| matches!(op.effect, Effect::WriteUpvalue(_))))
     }
 
     /// Whether there is a name to call a function by. One that is handed to a
@@ -573,7 +576,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             // A call clears its frame, and variables stand below.
             if matches!(op.code, LOP_CALL | LOP_NAMECALL)
                 && op.form != Form::Dead
-                && Word::from(ir.code[op.pc.index()]).a <= reg
+                && ir.code[op.pc.index()].a <= reg
             {
                 return false;
             }
@@ -598,7 +601,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.num_parameters <= MOST_PARAMETERS
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
-            && (self.lines || self.stands_out(id))
+            && (self.lines || self.stands_out(id) || self.stores(id))
             && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
@@ -633,15 +636,22 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if !some {
                 continue;
             }
+            let mut lone = false;
             if side.alone(here) {
                 bare |= moves;
+                // Without lines nothing else tells of such a copy.
+                if self.lines || !side.stores_in_list(here) {
+                    continue;
+                }
+                lone = true;
+            } else if !starts.have(ir.op(here)) {
                 continue;
             }
-            if !starts.have(ir.op(here)) || !ir.block(ir.op(here).block).live {
+            if !ir.block(ir.op(here).block).live {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, scratch)
+            if let Some(copy) = self.longest((id, side, vectors), (here, after), lone, again, starts, scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
@@ -764,7 +774,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
-            if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
+            if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
             // Of many functions that do the same the first from each scope is
@@ -884,7 +894,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     ) -> OpId {
         let stores = ours.ir.ops[..from.index()].iter().filter(|op| op.code == LOP_SETUPVAL);
         let mut regs: Vec<Reg> = stores.filter_map(|op| {
-            match places[usize::from(Word::from(ours.ir.code[op.pc.index()]).b)] {
+            match places[usize::from(ours.ir.code[op.pc.index()].b)] {
                 Variable::Cell(reg) => Some(reg),
                 _ => None,
             }
@@ -1062,6 +1072,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 arguments: self.handed(side, copies, copy)?,
                 results: copy.found.results.iter().map(|result| result.0).collect(),
                 keeps: copy.found.keeps.clone(),
+                held: self.held(side, copy),
                 exact: copy.found.exact,
             });
             self.unsaid.extend(unsaid);
@@ -1081,6 +1092,29 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         }
         all.sort_unstable_by_key(|call| call.start);
         Some(all)
+    }
+
+    /// See [`Restored::held`]. What a frame takes is moved there in any case.
+    fn held(&self, side: &Side<'_>, copy: &Copy<'_>) -> Vec<u8> {
+        let ir = &side.ir;
+        let mut held = Vec::new();
+        let mut places = None;
+        let (start, end) = (copy.found.start, copy.found.end);
+        // Without lines a copy starts with its first other operation.
+        let block = ir.block(ir.op(start).block).ops.start;
+        let first = (block..start.0).rev().take_while(|&op| side.alone(OpId(op))).last().unwrap_or(start.0);
+        for op in (first..end.0).map(OpId).filter(|&op| ir.op(op).code == LOP_MOVE) {
+            let value = ValueId(ir.op(op).writes.start);
+            let reader = ir.value(value).reader;
+            if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
+                continue;
+            }
+            let from = Word::from(ir.word(op)).b;
+            let places = places.get_or_insert_with(|| self.places(ir.proto(), side, copy.helper).unwrap_or_default());
+            let slots = places.iter().enumerate().filter(|(_, place)| matches!(place, Variable::Cell(reg) if reg.0 == from));
+            held.extend(slots.map(|(slot, _)| slot as u8));
+        }
+        held
     }
 
     /// The arguments by where their values are made. `copies`: all others.

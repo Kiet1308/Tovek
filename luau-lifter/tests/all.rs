@@ -60,6 +60,8 @@ mod deinline_local_tuple;
 mod deinline_outer_anchor;
 #[path = "deinline_specialized_shorter.rs"]
 mod deinline_specialized_shorter;
+#[path = "drawn_programs.rs"]
+mod drawn_programs;
 #[path = "duptable_template_refusal.rs"]
 mod duptable_template_refusal;
 #[path = "eager_operands.rs"]
@@ -130,6 +132,8 @@ mod numeric_loop_return;
 mod observer_capture;
 #[path = "options.rs"]
 mod options;
+#[path = "reads_easily.rs"]
+mod reads_easily;
 #[path = "reads_well.rs"]
 mod reads_well;
 #[path = "record_layout.rs"]

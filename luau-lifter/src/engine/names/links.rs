@@ -280,8 +280,7 @@ impl Namer<'_> {
 
     /// `MAX_SPEED` as the name of something that is not always the same.
     fn no_constant(&mut self, name: Word) -> Option<Word> {
-        let words = self.pool.str(name).to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>();
-        words::camel(&words).map(|name| self.pool.word(&name))
+        words::no_constant(self.pool.str(name)).map(|name| self.pool.word(&name))
     }
 
     /// The name a variable gets from what a function returns: as the one it
@@ -428,6 +427,10 @@ impl Values for Filled<'_, '_> {
 
     fn behind(&self, variable: Id) -> Option<Id> {
         self.namer.behind(variable)
+    }
+
+    fn same(&self, one: Id, other: Id) -> bool {
+        self.namer.same(one, other)
     }
 }
 

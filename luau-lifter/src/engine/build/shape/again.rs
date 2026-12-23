@@ -1,10 +1,9 @@
-//! The rules on a tree that is there already, for the tests and to see what
-//! they do to the programs of the old engine.
+//! The rules on a tree that is there already, for the tests.
 
 use super::*;
 
 /// Writes every function once more, from its innermost blocks out.
-pub(in crate::engine) fn again(tree: &mut Tree, no_nan: bool) {
+pub(super) fn again(tree: &mut Tree, no_nan: bool) {
     let mut work = Workspace::default();
     work.closed = vec![Closed::default(); tree.stmts.len()];
     for at in 0..tree.functions.len() {

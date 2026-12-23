@@ -135,12 +135,16 @@ impl<'a> Compare<'_, 'a, '_> {
             let seen = self.content(reg, caller.before(op), way)?;
             self.unify(entry, seen)?;
         }
+        // An item of a list is a value, if only nil.
+        let item = lines.is_none() && caller.in_list(self.start);
         for fill in [false, true] {
             self.fill = fill;
-            let fit = self.furthest(trails, first, lines, closing);
-            if fit.is_some() {
+            let mark = self.mark();
+            let fit = self.furthest(trails, first, (lines, item), closing);
+            if fit.as_ref().is_some_and(|fit| !item || !fit.results.is_empty()) {
                 return fit;
             }
+            self.undo(mark);
         }
         None
     }
@@ -149,7 +153,7 @@ impl<'a> Compare<'_, 'a, '_> {
         &mut self,
         trails: &[Trail],
         first: usize,
-        lines: Option<(u32, u32)>,
+        (lines, item): (Option<(u32, u32)>, bool),
         mut closing: bool,
     ) -> Option<Fit> {
         let caller = self.caller;
@@ -160,7 +164,7 @@ impl<'a> Compare<'_, 'a, '_> {
             let moves = match caller.ir.op(op).code {
                 LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => match lines {
                     Some((low, high)) => (low..=high).contains(&caller.ir.recorded(op)),
-                    None => caller.ir.op(op).code != LOP_LOADNIL,
+                    None => item || caller.ir.op(op).code != LOP_LOADNIL,
                 },
                 LOP_CLOSEUPVALS => closing,
                 _ => caller.ir.op(op).form == Form::Dead,
@@ -176,7 +180,7 @@ impl<'a> Compare<'_, 'a, '_> {
                 // A result is made in the function's own registers, and goes down to
                 // where the caller wants it.
                 let lands = at > first && {
-                    let word = Word::from(caller.ir.word(ops[at - 1].0));
+                    let word = caller.ir.word(ops[at - 1].0);
                     word.code == LOP_MOVE && word.a < word.b
                 };
                 if let Some(fit) = fit
@@ -312,7 +316,7 @@ impl<'a> Compare<'_, 'a, '_> {
         let ir = &caller.ir;
         let ends: Vec<(OpId, u32)> = trails.iter().map(|trail| trail.ops[trail.ops.len() - 1]).collect();
         let given = |op: OpId| {
-            let word = Word::from(ir.word(op));
+            let word = ir.word(op);
             (ir.op(op).code == LOP_RETURN && word.b != 0).then_some((word.b, if word.b == 1 { 0 } else { word.a }))
         };
         let first = given(ends[0].0)?;

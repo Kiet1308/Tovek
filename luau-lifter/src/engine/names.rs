@@ -33,6 +33,7 @@ mod words;
 
 pub(in crate::engine) use check::misread;
 pub(in crate::engine) use registers::has_name;
+pub(in crate::engine) use types::type_hint;
 pub use words::script_module_hint;
 
 use self::{
@@ -661,5 +662,9 @@ impl Values for Namer<'_> {
 
     fn behind(&self, variable: Id) -> Option<Id> {
         Some(self.binding(self.local(variable)?).only).filter(|only| *only != NONE)
+    }
+
+    fn same(&self, one: Id, other: Id) -> bool {
+        self.local(one).is_some_and(|local| self.local(other) == Some(local))
     }
 }

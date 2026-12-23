@@ -1,5 +1,4 @@
-//! Loops that leave through another loop's code. Both were refused ("residual
-//! goto/label would be invalid Luau"); the EMI fuzzer found them.
+//! Loops that leave through the code of another loop.
 
 fn decompile(bytecode: &[u8]) -> String {
     luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default())

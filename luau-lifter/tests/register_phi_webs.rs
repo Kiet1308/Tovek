@@ -1,10 +1,8 @@
-//! Out-of-SSA coalescing keeps each bytecode register's phi web together.
+//! Two variables of which one is stored into the other (`lastRescan = now`) stay two
+//! where both are stored into again, and each keeps its register.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O1 -g0 --fflags=false register_phi_webs.luau`.
-//! Merging a copy between two registers first (`lastRescan = now`) used to pull
-//! the whole `lastRescan` web into `now`, leaving compensating copies in the
-//! `else` arm and inside the `for` body; `clamp` reassigned the wrong parameter.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/register_phi_webs.luaubc");
 

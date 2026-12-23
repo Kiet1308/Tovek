@@ -186,7 +186,6 @@ pub(super) struct Round {
 /// What to take for granted when an operation is looked at again.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(super) enum Assume<'a> {
-    Nothing,
     /// The caller's next operation is this one.
     Same,
     /// It is not: the compiler did it.
@@ -485,7 +484,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         if spot.missing != 0 && self.sees_unfinished(op, spot.missing) {
             return None;
         }
-        let word = Word::from(self.helper.ir.word(op));
+        let word = self.helper.ir.word(op);
         if let Some(slot) = callee(self.helper, op, self.functions.ours)
             && matches!(self.places[usize::from(slot)], Variable::Slot(_) | Variable::Unknown)
         {
@@ -506,7 +505,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     Variable::Value(_) | Variable::Cell(_) => self.in_register(word.b, spot)?,
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
+                        if ir.op(spot.next).code != LOP_GETUPVAL || self.slot(ir.word(spot.next).b) != slot {
                             return None;
                         }
                         let entry = self.made(spot.next, 0);
@@ -530,7 +529,7 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
                     }
                     Variable::Slot(slot) => {
                         let ir = &self.caller.ir;
-                        if ir.op(spot.next).code != LOP_SETUPVAL || self.slot(Word::from(ir.word(spot.next)).b) != slot {
+                        if ir.op(spot.next).code != LOP_SETUPVAL || self.slot(ir.word(spot.next).b) != slot {
                             return None;
                         }
                         let seen = self.seen(spot.next, 0);
@@ -624,9 +623,9 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
         let ir = &self.helper.ir;
         let &Op { code, writes, .. } = ir.op(op);
         let plain = match code {
-            LOP_GETUPVAL => matches!(self.places[usize::from(Word::from(ir.word(op)).b)], Variable::Slot(_)),
+            LOP_GETUPVAL => matches!(self.places[usize::from(ir.word(op).b)], Variable::Slot(_)),
             LOP_GETGLOBAL | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,
-            LOP_GETIMPORT => Word::from(ir.word(op)).aux >> 30 == 1,
+            LOP_GETIMPORT => ir.word(op).aux >> 30 == 1,
             _ => false,
         };
         plain && writes.len() == 1 && {
@@ -1226,7 +1225,7 @@ pub(super) fn callee(side: &Side<'_>, op: OpId, functions: &[Option<(ProtoId, Pc
     if functions.is_empty() || ir.op(op).code != LOP_GETUPVAL {
         return None;
     }
-    let slot = Word::from(ir.word(op)).b;
+    let slot = ir.word(op).b;
     let value = ValueId(ir.op(op).writes.start);
     let Value { reads: 1, joined: 0, reader, .. } = *ir.value(value) else { return None };
     let call = ir.op(reader);
@@ -1267,13 +1266,13 @@ pub(super) fn either(side: &Side<'_>, id: OpId) -> Option<Either> {
         && joins.next().is_none()
         && ir.input(join, EdgeId(out.start)) == ir.operands(id)[0]
         && ir.input(join, EdgeId(block.out.start)) == ValueId(load.writes.start);
-    leads.then(|| Either { code, upvalue: Word::from(ir.word(OpId(block.ops.start))).b, join })
+    leads.then(|| Either { code, upvalue: ir.word(OpId(block.ops.start)).b, join })
 }
 
 pub(super) fn key(side: &Side<'_>, id: OpId) -> Key {
     let ir = &side.ir;
     let op = ir.op(id);
-    let word = Word::from(ir.word(id));
+    let word = ir.word(id);
     let name = |at: u32| match ir.constants.get(at as usize) {
         Some(&Constant::String(name)) => name as u32,
         _ => u32::MAX,
@@ -1370,7 +1369,7 @@ pub(super) fn operand<'a>(side: &Side<'a>, id: OpId, index: usize) -> Result<Val
     let reads = side.ir.operands(id);
     match fixed(op.code) {
         Some(at) if at == index => {
-            let word = Word::from(side.ir.word(id));
+            let word = side.ir.word(id);
             Err(match op.code {
                 LOP_GETTABLEN | LOP_SETTABLEN => Const::number(f64::from(word.c) + 1.0),
                 LOP_JUMPXEQKNIL => Const::Nil,
@@ -1386,7 +1385,7 @@ pub(super) fn operand<'a>(side: &Side<'a>, id: OpId, index: usize) -> Result<Val
 /// The constant a value is loaded from.
 pub(super) fn load<'a>(side: &Side<'a>, value: ValueId) -> Option<Const<'a>> {
     let maker = side.ir.maker(value)?;
-    let word = Word::from(side.ir.word(maker));
+    let word = side.ir.word(maker);
     match side.ir.op(maker).code {
         LOP_LOADNIL => Some(Const::Nil),
         LOP_LOADB => Some(Const::Boolean(word.b != 0)),

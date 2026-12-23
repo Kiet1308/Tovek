@@ -17,7 +17,7 @@ pub(in crate::engine::build) fn text(mut program: Parsed) -> String {
     let counter = Text(program.strings.len() as u32);
     program.tree.texts.push("i");
     names.of.resize(program.tree.locals.len(), counter);
-    print::print(&program.tree, &names, &program.strings, &Default::default(), usize::MAX).expect("a text")
+    print::print(&program.tree, &names, &program.strings, &Default::default(), usize::MAX, &mut Default::default()).expect("a text")
 }
 
 pub(in crate::engine::build) fn without_lines(program: &mut Parsed) {

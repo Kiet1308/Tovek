@@ -1,173 +1,144 @@
 //! Which source lines the arguments of a call and the items of a list start
 //! on. An operand is evaluated once the one in the register before its own is,
 //! so it starts at the word behind the one that wrote that register last.
+//!
+//! Most calls stand on one line, which a look at the lines of their words
+//! tells. Only for the others the words are gone back to find who wrote what.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
-#[derive(Default)]
-pub(super) struct Written {
-    /// Whether the function stands on more than one line.
-    on: bool,
-    /// By register: the word behind the last one that wrote it, or stored into
-    /// the table it holds.
-    ends: Vec<u32>,
-    /// By register: the word behind the constructor it holds, or behind the
-    /// last SETLIST into that.
-    begins: Vec<u32>,
-    /// By register: the line of the constructor it holds.
-    constructed: Vec<u32>,
-    /// The register open results start in.
-    open: u8,
-    /// Each SETLIST so far whose items start lines, with its run of `items`.
-    lists: Vec<(OpId, Span)>,
-    items: Vec<u32>,
+/// The registers a word writes, or whose table it stores into.
+fn writes(word: Word) -> std::ops::Range<usize> {
+    let Word { code, a, b, c, .. } = word;
+    let (first, count) = match code {
+        LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
+        | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL | LOP_SETUPVAL | LOP_NEWCLASSMEMBER
+        | LOP_RETURN | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPX | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE
+        | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB
+        | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_NEXT
+        | LOP_FORGPREP_INEXT | LOP_FORGLOOP => (0, 0),
+        LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => (b, 1),
+        LOP_CALL | LOP_CALLFB => (a, usize::from(c).max(2) - 1),
+        LOP_GETVARARGS => (a, usize::from(b).max(2) - 1),
+        LOP_NAMECALL | LOP_NAMECALLUDATA => (a, 2),
+        _ => (a, 1),
+    };
+    usize::from(first)..usize::from(first) + count
 }
 
-impl Written {
-    pub fn start(&mut self, ir: &Ir) {
-        self.on = ir.lines.iter().any(|&line| line != ir.lines[0]);
-        if self.on {
-            self.ends.clear();
-            self.ends.resize(256, 0);
-            self.begins.clear();
-            self.begins.resize(256, 0);
-            self.constructed.clear();
-            self.constructed.resize(256, 0);
-            self.lists.clear();
-            self.items.clear();
-        }
-    }
-
-    /// The lines of the operands in the registers `first..end`, evaluated from
-    /// the word `begin` on, if one of them starts below `top`.
-    fn operands(&self, ir: &Ir, begin: u32, first: usize, end: usize, start: u32, top: u32, mut each: impl FnMut(u32, u32)) {
-        let line = |mut pc: usize| {
-            while matches!(ir.code.get(pc), Some(Instruction::BC { op_code: LOP_NOP, .. })) {
-                pc += 1;
-            }
-            ir.lines.get(pc).copied().unwrap_or(0)
-        };
-        let lines = (first..end.min(256)).enumerate().map(|(index, register)| {
-            (index as u32, line(if index == 0 { begin } else { self.ends[register - 1] } as usize))
-        });
-        if start != 0 && top != 0 && lines.clone().any(|(_, line)| line > top && line >= start) {
-            lines.filter(|&(_, line)| line != 0 && line >= start).for_each(|(index, line)| each(index, line));
-        }
-    }
-
-    /// Follows the words of an operation that is done.
-    pub fn after(&mut self, ir: &Ir, id: OpId) {
-        if !self.on {
-            return;
-        }
-        let op = ir.op(id);
-        if let Form::Restored(call) = op.form {
-            for reg in ir.restored[call as usize].results.iter().filter(|reg| reg.0 != u8::MAX) {
-                self.ends[usize::from(reg.0)] = op.end.0;
-            }
-            return;
-        }
-        for pc in op.pc.index()..op.end.index() {
-            let next = pc as u32 + 1;
-            match ir.code[pc] {
-                Instruction::BC { op_code, a, b, c, .. } => match op_code {
-                    LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
-                    | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_CAPTURE | LOP_SETGLOBAL
-                    | LOP_SETUPVAL | LOP_NEWCLASSMEMBER | LOP_RETURN => {}
-                    LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => self.ends[usize::from(b)] = next,
-                    LOP_CALL | LOP_CALLFB | LOP_GETVARARGS => {
-                        let count = if op_code == LOP_GETVARARGS { b } else { c };
-                        let end = (usize::from(a) + usize::from(count).max(2) - 1).min(256);
-                        self.ends[usize::from(a)..end].fill(next);
-                        if count == 0 {
-                            self.open = a;
-                        }
-                    }
-                    LOP_NAMECALL | LOP_NAMECALLUDATA => {
-                        self.ends[usize::from(a)] = next;
-                        self.ends[(usize::from(a) + 1) & 255] = next;
-                    }
-                    _ => {
-                        self.ends[usize::from(a)] = next;
-                        if op_code == LOP_NEWTABLE {
-                            self.constructed[usize::from(a)] = ir.lines[pc];
-                        }
-                        if matches!(op_code, LOP_NEWTABLE | LOP_SETLIST) {
-                            self.begins[usize::from(a)] = next;
-                        }
-                    }
-                },
-                Instruction::AD {
-                    op_code: op_code @ (LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE),
-                    a,
-                    ..
-                } => {
-                    self.ends[usize::from(a)] = next;
-                    if op_code == LOP_DUPTABLE {
-                        self.begins[usize::from(a)] = next;
-                    }
-                }
-                _ => {}
-            }
-        }
-    }
-
-    /// Notes the lines of the items a SETLIST takes, before it is done.
-    pub fn list(&mut self, ir: &Ir, id: OpId) {
-        let Instruction::BC { a: table, b: first, c: count, .. } = ir.word(id) else { return };
-        if !self.on {
-            return;
-        }
-        let end = if count == 0 { usize::from(self.open) + 1 } else { usize::from(first) + usize::from(count) - 1 };
-        // The constructor, or its SETLIST before this one.
-        let begin = self.begins[usize::from(table)];
-        let start = begin.checked_sub(1).map_or(0, |pc| ir.lines[pc as usize]);
-        let from = self.items.len();
-        let mut items = std::mem::take(&mut self.items);
-        self.operands(ir, begin, usize::from(first), end, start, self.constructed[usize::from(table)], |index, line| {
-            items.resize(from + index as usize, 0);
-            items.push(line);
-        });
-        self.items = items;
-        if self.items.len() != from {
-            self.lists.push((id, Span::between(from, self.items.len())));
-        }
-    }
-
-    /// The line an item of a SETLIST starts on, if not all of them are on that
-    /// of the constructor. Zero: nobody knows.
-    pub fn item(&self, list: OpId, index: usize) -> Option<u32> {
-        let at = self.lists.binary_search_by_key(&list, |&(id, _)| id).ok().filter(|_| self.on)?;
-        Some(self.items[self.lists[at].1.range()].get(index).copied().unwrap_or(0))
+/// The word behind what gives a value: zero for a parameter.
+fn behind(ir: &Ir, value: ValueId) -> u32 {
+    match ir.value(value).definition {
+        Definition::Parameter => 0,
+        Definition::Result(op) => ir.op(op).end.0,
+        Definition::Join { block, .. } => ir.op(OpId(ir.block(block).ops.start)).pc.0,
     }
 }
 
 impl Builder<'_, '_> {
-    /// Notes the arguments of a call that start lines of their own.
-    pub(super) fn argument_lines(&mut self, id: OpId, call: Id) {
-        let written = &self.work.written;
-        if !written.on {
+    /// The lines the `count` operands start on that `id` takes from the
+    /// register `first` on, evaluated from the word `begin` on, if one of them
+    /// starts below `top`. Zero for one above `start`. They go on
+    /// [`Workspace::starts`].
+    fn operands_on_lines(&mut self, id: OpId, begin: u32, first: usize, count: usize, start: u32, top: u32) -> bool {
+        let ir = self.ir;
+        let line = |mut pc: usize| {
+            while matches!(ir.code.get(pc), Some(Word { code: LOP_NOP, .. })) {
+                pc += 1;
+            }
+            ir.lines.get(pc).copied().filter(|&line| line >= start).unwrap_or(0)
+        };
+        let starts = &mut self.work.starts;
+        starts.clear();
+        starts.resize(count, 0);
+        starts[0] = if begin == 0 { 0 } else { line(begin as usize) };
+        let mut missing = count - 1;
+        let mut at = id;
+        while missing != 0 && at.0 != 0 {
+            at.0 -= 1;
+            let op = ir.op(at);
+            let mut wrote = |register: usize, end: u32| {
+                if let Some(start @ 0) = register.checked_sub(first).and_then(|index| starts[1..].get_mut(index)) {
+                    *start = end;
+                    missing -= 1;
+                }
+            };
+            if let Form::Restored(call) = op.form {
+                ir.restored[call as usize].results.iter().for_each(|reg| wrote(usize::from(reg.0), op.end.0));
+            } else {
+                for pc in (op.pc.0..op.end.0).rev() {
+                    writes(ir.code[pc as usize]).for_each(|register| wrote(register, pc + 1));
+                }
+            }
+        }
+        for start in starts[1..].iter_mut().filter(|start| **start != 0) {
+            *start = line(*start as usize);
+        }
+        starts.iter().any(|&line| line > top)
+    }
+
+    /// Whether anything from the word `begin` up to `end` stands below a line.
+    fn goes_below(&self, begin: u32, end: usize, line: u32) -> bool {
+        self.ir.lines[begin as usize..end].iter().fold(0, |last, &line| last.max(line)) > line
+    }
+
+    /// The register behind the last one that open results start in.
+    fn end_of_open(&self, id: OpId) -> usize {
+        let producer = self.ir.packs[self.ir.op(id).consumes.index()].producer;
+        usize::from(Word::from(self.ir.word(producer)).a) + 1
+    }
+
+    /// Notes the arguments of the call built last that start lines of their own.
+    pub(super) fn argument_lines(&mut self, id: OpId) {
+        let ir = self.ir;
+        if ir.lines.is_empty() {
             return;
         }
-        let ir = self.ir;
         let op = ir.op(id);
         let method = op.code == LOP_NAMECALL;
         let pc = op.pc.index() + 2 * usize::from(method);
-        let Instruction::BC { a, b, .. } = ir.code[pc] else { unreachable!("a call") };
-        let end = if b == 0 { usize::from(written.open) + 1 } else { usize::from(a) + usize::from(b) };
+        let Word { a, b, .. } = ir.code[pc];
+        let base = usize::from(a);
+        // What is called stands in its register; an object may be a variable.
+        let called = ir.operands(id)[0];
+        let begin = if ir.value(called).reg == Reg(a) { behind(ir, called) } else { self.since };
+        let end = if b == 0 { self.end_of_open(id) } else { base + usize::from(b) };
+        let first = base + 1 + usize::from(method);
         let line = ir.lines[pc];
-        let begin = written.ends[usize::from(a)];
-        let parts = &mut self.tree.parts;
-        let first = usize::from(a) + 1 + usize::from(method);
-        written.operands(ir, begin, first, end, line, line, |index, line| parts.push((call, index, line)));
-        // The object of a chain is called in its own register.
-        if method
-            && let Instruction::BC { a, b, .. } = ir.code[op.pc.index()]
-            && a == b
-            && begin.checked_sub(1).is_some_and(|pc| ir.lines[pc as usize] < ir.lines[op.pc.index()])
+        // The function of a builtin is loaded behind the arguments.
+        let before = ir.value(called).reg == Reg(a) && op.builtin.is_none();
+        if end > first
+            && (!before || self.goes_below(begin, pc, line))
+            && self.operands_on_lines(id, begin, first, end - first, line, line)
         {
-            parts.push((call, RECEIVER, ir.lines[op.pc.index()]));
+            for index in 0..end - first {
+                match self.work.starts[index] {
+                    0 => {}
+                    line => self.tree.part(index as u32, line),
+                }
+            }
         }
+        // The object of a chain is called in its own register.
+        if method && before && begin != 0 && ir.lines[begin as usize - 1] < ir.lines[op.pc.index()] {
+            self.tree.part(RECEIVER, ir.lines[op.pc.index()]);
+        }
+    }
+
+    /// Whether the items a SETLIST takes start lines, not all of them that of
+    /// the constructor `table`: then they are on [`Workspace::starts`]. `begin`:
+    /// the word behind the constructor, or behind its SETLIST before this one.
+    pub(super) fn item_lines(&mut self, id: OpId, table: OpId, begin: u32) -> bool {
+        let ir = self.ir;
+        if ir.lines.is_empty() {
+            return false;
+        }
+        let Word { b: first, c: count, .. } = ir.word(id);
+        let first = usize::from(first);
+        let end = if count == 0 { self.end_of_open(id) } else { first + usize::from(count) - 1 };
+        let top = ir.recorded(table);
+        end > first
+            && self.goes_below(begin, ir.op(id).pc.index(), top)
+            && self.operands_on_lines(id, begin, first, end - first, ir.lines[begin as usize - 1], top)
     }
 }

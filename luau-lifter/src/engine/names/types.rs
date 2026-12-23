@@ -3,6 +3,8 @@
 //! and recorded hints prove nothing, and an unknown value leaves the function
 //! without a type: a wrong one misleads and fails strict checks.
 
+use std::borrow::Cow;
+
 use super::{
     Namer,
     pool::Word,
@@ -307,24 +309,28 @@ impl<'w> Namer<'w> {
         if let Some(hint) = self.tree.locals[local.index()].hint.checked_sub(1) {
             return Some(self.text(Text(hint)));
         }
-        Some(match self.tag(local)? & !LBC_TYPE_OPTIONAL_BIT {
-            LBC_TYPE_BOOLEAN => w::flag,
-            LBC_TYPE_VECTOR => w::vector3,
-            LBC_TYPE_BUFFER => w::buf,
-            LBC_TYPE_THREAD => w::thread,
-            LBC_TYPE_FUNCTION => w::callback,
-            tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
-                let names = &self.chunk.userdata_type_names;
-                let (_, name) = names.iter().find(|(at, _)| *at == tag - LBC_TYPE_TAGGED_USERDATA_BASE)?;
-                let name = self.pool.word(std::str::from_utf8(name).ok()?);
-                match name {
-                    w::Color3 => w::color,
-                    w::UDim2 | w::UDim => w::udim,
-                    w::NumberRange => w::range,
-                    name => self.pool.camel(name)?,
-                }
-            }
-            _ => return None,
-        })
+        let name = type_hint(self.tag(local)?, &self.chunk.userdata_type_names)?;
+        Some(self.pool.word(&name))
     }
+}
+
+/// What a recorded type calls a variable nothing else names.
+pub(in crate::engine) fn type_hint(tag: u8, names: &[(u8, &[u8])]) -> Option<Cow<'static, str>> {
+    Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
+        LBC_TYPE_BOOLEAN => "flag".into(),
+        LBC_TYPE_VECTOR => "vector3".into(),
+        LBC_TYPE_BUFFER => "buf".into(),
+        LBC_TYPE_THREAD => "thread".into(),
+        LBC_TYPE_FUNCTION => "callback".into(),
+        tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
+            let (_, name) = names.iter().find(|(at, _)| *at == tag - LBC_TYPE_TAGGED_USERDATA_BASE)?;
+            match std::str::from_utf8(name).ok()? {
+                "Color3" => "color".into(),
+                "UDim2" | "UDim" => "udim".into(),
+                "NumberRange" => "range".into(),
+                name => super::words::camel(name)?.into(),
+            }
+        }
+        _ => return None,
+    })
 }

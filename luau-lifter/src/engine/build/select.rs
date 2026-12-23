@@ -162,11 +162,7 @@ impl Builder<'_, '_> {
 
 /// An expression made of others, which have the lines.
 pub(super) fn add(tree: &mut Tree, expr: Expr) -> Id {
-    if !tree.expr_lines.is_empty() {
-        tree.expr_lines.push(Lines::default());
-    }
-    tree.exprs.push(expr);
-    Id(tree.exprs.len() as u32 - 1)
+    tree.push(expr, Lines::default())
 }
 
 fn list(tree: &mut Tree, ids: &[Id]) -> List {
@@ -306,20 +302,22 @@ pub(super) fn is_literal(tree: &Tree, id: Id) -> bool {
     matches!(tree.expr(id), Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_))
 }
 
-/// The lines an expression and all of it carries. Of one with more than
-/// [`WALKED`] parts those of the first. A call put back has the lines of the
-/// function called.
+/// The lines an expression and all of it carries, without those of a function
+/// or table in it. Of one that has such a part and more than [`WALKED`] others
+/// those of the first.
 pub(super) fn lines_in(tree: &Tree, id: Id) -> Lines {
-    let mut lines = Lines::default();
-    if !tree.expr_lines.is_empty() {
-        walk(tree, id, WALKED, |id| {
-            if !matches!(tree.expr(id), Expr::Call { marks, .. } if marks.restored) {
+    match tree.expr_lines.get(id.index()) {
+        None => Lines::default(),
+        Some(lines) if !lines.reach.asks => lines.reach.lines(),
+        _ => {
+            let mut lines = Lines::default();
+            walk(tree, id, WALKED, |id| {
                 lines.include(tree.lines_of(id));
-            }
-            true
-        });
+                true
+            });
+            lines
+        }
     }
-    lines
 }
 
 /// How many parts an expression has, counted up to `most`.
@@ -473,12 +471,7 @@ fn negate_within(tree: &mut Tree, id: Id, wanted: Use, no_nan: bool, deep: u32) 
         _ => {}
     }
     if let Some(opposite) = opposite(tree, id, no_nan) {
-        let lines = tree.lines_of(id);
-        let id = add(tree, opposite);
-        if let Some(own) = tree.expr_lines.last_mut() {
-            *own = lines;
-        }
-        return id;
+        return tree.push(opposite, tree.lines_of(id));
     }
     let value = single(tree, id);
     add(tree, Expr::Unary { op: Unary::Not, value })

@@ -6,7 +6,7 @@
 //! written and that Luau copied there. That code is printed already.
 
 use super::*;
-use crate::{deserializer::constant::Constant, engine::program::{self, is_name}, instruction::Instruction};
+use crate::{deserializer::constant::Constant, engine::program::is_name, instruction::Word};
 
 /// The locals of one block.
 const BLOCK: usize = 100;
@@ -87,17 +87,17 @@ fn names(program: &Program, id: ProtoId) -> Vec<usize> {
         Some(&Constant::String(name)) => Some(name),
         _ => None,
     };
-    let named = |word: &Instruction| match *word {
-        Instruction::BC { op_code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
-        Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
-        Instruction::AD { op_code: LOP_LOADK, d, .. } => string(d as usize),
+    let named = |word: &Word| match *word {
+        Word { code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
+        Word { code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
+        Word { code: LOP_LOADK, d, .. } => string(d as usize),
         _ => None,
     };
     let mut names = Vec::new();
     let mut words = function.instructions.iter();
     while let Some(word) = words.next() {
         names.extend(named(word));
-        if program::opcode(*word).has_aux() {
+        if (*word).code.has_aux() {
             words.next();
         }
     }
@@ -158,11 +158,8 @@ impl Workspace {
             tree.bindings.push(Local(tree.locals.len() as u32));
             tree.locals.push(Variable { debug, register: u8::MAX, ..Variable::default() });
             self.holds.push(id);
-            tree.exprs.push(Expr::Function(id));
-            if !tree.expr_lines.is_empty() {
-                tree.expr_lines.push(Lines::default());
-            }
-            tree.args.push(Id(tree.exprs.len() as u32 - 1));
+            let function = tree.push(Expr::Function(id), Lines::default());
+            tree.args.push(function);
             let last = |all: usize| List { start: all as u32 - 1, len: 1 };
             block.push(Stmt::Declare { names: last(tree.bindings.len()), values: last(tree.args.len()) });
         }

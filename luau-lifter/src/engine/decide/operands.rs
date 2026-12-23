@@ -4,7 +4,26 @@
 //! nothing, and so reads nothing either.
 
 use super::{Act, LiteralId, Operands, Plan};
-use crate::{deserializer::constant::Constant, engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
+use crate::{
+    deserializer::constant::Constant,
+    engine::{program::Ops, ssa::*},
+    instruction::Word,
+    op_code::OpCode::*,
+};
+
+/// Bits of [`Operands::told`]: the value has its place in the frame of its
+/// reader.
+pub(super) const FRAMED: u8 = 1;
+/// It is no copy, and its one reader stands in the same block and is neither a
+/// copy nor a `return`.
+pub(super) const CLOSE: u8 = 2;
+
+/// Copies are looked through, and what is returned has a place of its own.
+const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
+/// Operations that take their operands from a row of registers.
+const FRAMES: Ops = Ops::of(&[
+    LOP_CALL, LOP_NAMECALL, LOP_CONCAT, LOP_SETLIST, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
+]);
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
@@ -20,6 +39,7 @@ impl Operands {
             shared: ir.values.len(), false;
             captured: ir.values.len(), false;
             forced: ir.values.len(), false;
+            told: ir.values.len(), 0;
             entry: ir.ops.len(), LiteralId::NONE;
         }
         for capture in &ir.captures {
@@ -59,6 +79,9 @@ impl Operands {
                 self.uses[read.index()] += 1;
                 if !self.reader[read.index()].known() {
                     self.reader[read.index()] = id;
+                    if FRAMES.has(op.code) && framed(ir, id, read) {
+                        self.told[read.index()] = FRAMED;
+                    }
                 }
             }
             plan.acts[at] = match op.writes.len() {
@@ -132,7 +155,12 @@ impl Operands {
         match op.code {
             _ if self.forced[id] => Act::Store,
             LOP_MOVE if self.uses[id] == 1 && ir.values[id].joined == 0 => Act::Forward,
-            _ => Act::Place,
+            code => {
+                if code != LOP_MOVE {
+                    self.tell(ir, op, id);
+                }
+                Act::Place
+            }
         }
     }
 
@@ -141,6 +169,15 @@ impl Operands {
         let id = ir.op(table).writes.start as usize;
         self.uses[id] -= entries;
         self.force(ir, id);
+        self.tell(ir, ir.op(table), id);
+    }
+
+    /// See [`CLOSE`].
+    fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
+        if self.uses[value] == 1 {
+            let reader = ir.op(self.reader[value]);
+            self.told[value] |= if reader.block == maker.block && !APART.has(reader.code) { CLOSE } else { 0 };
+        }
     }
 
     fn force(&mut self, ir: &Ir<'_>, id: usize) {
@@ -201,10 +238,10 @@ fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
 pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
     match (ir.op(reader).code, ir.word(reader)) {
         _ if ir.op(reader).form != Form::Plain => None,
-        (LOP_CALL, Instruction::BC { a, .. }) => Some((a, 0)),
-        (LOP_NAMECALL, Instruction::BC { a, .. }) => Some((a.saturating_add(2), 1)),
-        (LOP_CONCAT, Instruction::BC { b, .. }) => Some((b, 0)),
-        (LOP_SETLIST, Instruction::BC { b, .. }) => Some((b, 1)),
+        (LOP_CALL, Word { a, .. }) => Some((a, 0)),
+        (LOP_NAMECALL, Word { a, .. }) => Some((a.saturating_add(2), 1)),
+        (LOP_CONCAT, Word { b, .. }) => Some((b, 0)),
+        (LOP_SETLIST, Word { b, .. }) => Some((b, 1)),
         _ => None,
     }
 }

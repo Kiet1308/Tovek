@@ -4,22 +4,19 @@
 //! Each `fixtures/<name>.luau` was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false <name>.luau`, with `-O1` for
 //! `branches_without_a_body`, `-O0` for `list_after_a_scoped_local` and
-//! without `--fflags=false` for `key_read_before_a_call`;
+//! without `--fflags=false` for `key_read_before_a_call`,
+//! `value_held_over_a_call` and `methods_in_backtick_strings`;
 //! `table_for_a_shared_variable` with `-O2 -g2`, `loop_returning_its_variable`
 //! with `-O1 -g1`, both without `--fflags=false`.
 
 use luau_lifter::{
     Request,
-    engine::{Engine, EngineReport},
+    engine::EngineReport,
 };
 
-/// What each engine makes of `bytecode` has to pass `check`.
+/// What `bytecode` becomes has to pass `check`.
 fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
-    for engine in [Engine::Adaptive, Engine::General] {
-        let mut job = Request::new(bytecode, 1);
-        job.settings.engine = engine;
-        check(&job.execute().unwrap_or_else(|failure| panic!("{engine:?}: {}", failure.message)).source);
-    }
+    check(&Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source);
 }
 
 /// `local v3 = { [Type] = value }` and `setmetatable(v3, meta)`, once even with
@@ -27,7 +24,7 @@ fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
 #[test]
 fn a_table_of_computed_keys_stands_in_its_call() {
     outputs(include_bytes!("fixtures/tables_in_calls.luaubc"), |source| {
-        assert!(source.contains("\treturn setmetatable({\n\t\t[Kinds] = Kinds.Binding,\n\t\t[named] = v2,\n\t}, v), v2.get\n"), "{source}");
+        assert!(source.contains("\treturn setmetatable({\n\t\t[Kinds] = Kinds.Binding,\n\t\t[Impl] = v2,\n\t}, v), v2.get\n"), "{source}");
         assert!(source.contains("\treturn render({\n\t\t[Kinds] = { name = \"a\", size = Kinds.measure(p) },\n"), "{source}");
     });
 }
@@ -75,6 +72,29 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
     });
 }
 
+/// The same for a table something is stored into and for the first operand of a
+/// comparison: both are read behind the call.
+#[test]
+fn a_value_held_over_a_call_stays_in_its_local_in_an_inlined_function() {
+    outputs(include_bytes!("fixtures/value_held_over_a_call.luaubc"), |source| {
+        assert!(source.contains("\t\tlocal v2 = v\n\t\tv2.field = callback(change)\n"), "{source}");
+        assert!(source.contains("\t\tlocal v2 = v\n\t\tif v2 < callback(change) then return \"below\" end\n"), "{source}");
+        assert_eq!(source.matches("\tinner() -- inferred equivalent call\n").count(), 1, "{source}");
+        assert_eq!(source.matches("\treturn inner() -- inferred equivalent call\n").count(), 1, "{source}");
+    });
+}
+
+/// `("-"):rep(n)` gives one value, so a backtick string can end with it.
+#[test]
+fn a_backtick_string_can_end_with_a_method_of_a_string() {
+    outputs(include_bytes!("fixtures/methods_in_backtick_strings.luaubc"), |source| {
+        assert!(source.contains(".title = `{list}\\n{(\"-\"):rep(#list)}`\n"), "{source}");
+        assert!(source.contains(".total = (\"%s %d\"):format(list, (\"7\"):rep(count))\n"), "{source}");
+        assert!(source.contains(":Reply(`{(\"=\"):rep(count)}`)\n"), "{source}");
+        assert!(source.contains("\treturn `{list}: {(\".\"):rep(count)}`\n"), "{source}");
+    });
+}
+
 /// A closure shares the variable a table is assigned to: Luau fills the table in
 /// that variable just as well.
 #[test]
@@ -86,22 +106,21 @@ fn a_shared_table_takes_the_entries_between_its_items() {
     });
 }
 
-/// `local _ = status == failure` for an `if` with nothing in it, which the
-/// region engine left to the older path, and `not (x ~= nil)` for `x == nil`.
+/// Not `local _ = status == failure`; and `x == nil`, not `not (x ~= nil)`.
 #[test]
 fn an_if_with_nothing_in_it_is_still_one() {
     outputs(include_bytes!("fixtures/branches_without_a_body.luaubc"), |source| {
         assert!(!source.contains("local _ = "), "{source}");
-        assert!(source.contains("\tif p == Enum.AssetFetchStatus.Failure then\n\tend\n"), "{source}");
+        assert!(source.contains("\tif assetFetchStatus == Enum.AssetFetchStatus.Failure then\n\tend\n"), "{source}");
         assert!(source.contains("\t\tif v < 3 then\n\t\tend\n"), "{source}");
         assert!(source.contains(" = value.open == nil or value.open\n"), "{source}");
         // `not not flag` is a boolean, `flag` need not be one.
-        assert!(source.contains("if p2 then true else false"), "{source}");
-        assert!(source.contains("if p2 then value.other else false"), "{source}");
+        assert!(source.contains("if p then true else false"), "{source}");
+        assert!(source.contains("if p then value.other else false"), "{source}");
     });
 }
 
-/// The region engine refused all seven: a body that stores in the variable of
+/// A body that stores in the variable of
 /// its loop, `return`s copied into the arms of a chain, a closure's variable
 /// returned, a table tested by the `and` it is in, an arm that ends in a
 /// `return` after jumping past its `else`, a condition on several lines.
@@ -145,8 +164,7 @@ fn a_constructor_on_the_only_line_stays_whole() {
 
 /// Locals of a `do` block are out of scope at its end, and Luau gives their
 /// registers to the items of the list below: those are no stores into the
-/// locals. The region engine took them for ones, and the open list at the end
-/// of the constructor could then not be proved: no output at all.
+/// locals.
 #[test]
 fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
     let source = Request::new(include_bytes!("fixtures/list_after_a_scoped_local.luaubc"), 1)

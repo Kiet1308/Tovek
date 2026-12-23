@@ -9,7 +9,8 @@
 //! again in their new place, one after the other. So nothing walks a finished
 //! function, and what is moved gets less nested each time.
 
-pub(in crate::engine) mod again;
+#[cfg(test)]
+mod again;
 mod alike;
 #[cfg(test)]
 pub(super) mod tests;
@@ -107,7 +108,7 @@ impl Builder<'_, '_> {
         let test = self.condition(test, true);
         let line = self.line(head);
         let lines = if matches!(stmt, Stmt::Return(_)) { self.lines(head) } else { Lines::default() };
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         let mut shaper = self.shaper();
         let start = shaper.drafts.len();
         shaper.drafts.push(Draft { stmt, lines, span: lines, size: 1, leaves: true });
@@ -118,7 +119,7 @@ impl Builder<'_, '_> {
     pub(super) fn close_idle(&mut self, test: NodeId, head: OpId) {
         let test = self.condition(test, true);
         let line = self.line(head);
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         self.shaper().idle(test, line, IDLE_DEPTH);
     }
 
@@ -129,7 +130,7 @@ impl Builder<'_, '_> {
             LoopKind::Forever => NONE,
             LoopKind::For => unreachable!("closed where its header is known"),
         };
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         let mut shaper = self.shaper();
         match kind {
             LoopKind::While { .. } => shaper.enclose(start, Around::Loop, test, |body| Stmt::While { test, body }),
@@ -1031,7 +1032,10 @@ impl Shaper<'_> {
         let Closed { span, .. } = self.closed[body.start as usize];
         let denied = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
             if matches!(self.tree.expr(value), Expr::And(_) | Expr::Or(_)));
-        if draft.size <= 2 && !denied && span.last - span.first <= SHORT {
+        // `not (a <= b)` is no way to say `a > b`; what goes on then is.
+        let unordered = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
+            if matches!(self.tree.expr(value), Expr::Binary { .. }));
+        if draft.size <= 2 && !denied && !unordered && span.last - span.first <= SHORT {
             return false;
         }
         let known = draft.span.known();
@@ -1046,7 +1050,7 @@ impl Shaper<'_> {
             };
             count = operands.len();
             let long = draft.size > GUARDED && negates_well(self.tree, test, self.no_nan);
-            if deep && (long || self.nests(arms)) {
+            if unordered || deep && (long || self.nests(arms)) {
                 guards.push(0..count);
                 from = count;
             } else if known {
