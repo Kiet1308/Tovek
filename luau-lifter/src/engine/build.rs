@@ -227,21 +227,18 @@ pub(super) struct Builder<'x, 'a> {
     first: Local,
     /// Whether closures share any.
     shares: bool,
-    /// The word the statement being read begins at, and lines it has beside
-    /// those of its words.
+    /// The word the statement being read begins at, and the lines of it so far.
     since: u32,
     more: Lines,
-    /// How far the walk is.
+    /// How far the walk is, and the lines of that operation.
     op: OpId,
+    here: Lines,
     next_before: usize,
     next_scope: usize,
     /// The next operation that one of these two or the end of the innermost
     /// scope waits for.
     next_start: u32,
     next_close: u32,
-    /// Whether every word has its own line: no function was copied here, and
-    /// control gets everywhere.
-    plain: bool,
     next_loop: usize,
     next_tail: usize,
     fault: Option<Fault>,
@@ -271,11 +268,11 @@ pub(in crate::engine) fn function<'a>(
         since: 0,
         more: Lines::default(),
         op: OpId(0),
+        here: Lines::default(),
         next_before: 0,
         next_scope: 0,
         next_start: 0,
         next_close: u32::MAX,
-        plain: ir.foreign.is_empty() && ir.blocks.iter().all(|block| block.live),
         next_loop: 0,
         next_tail: 0,
         fault: None,
@@ -374,7 +371,9 @@ impl Builder<'_, '_> {
             // A script has no list to name them in.
             let all = self.tree.leaf(Expr::VarArg);
             let values = self.list(&[all]);
-            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+            let stmt = Stmt::Declare { names: parameters, values };
+            let row = self.tree.row(stmt, Lines::default());
+            self.work.drafts.push(Draft { stmt, row, span: Lines::default(), size: 1, leaves: false });
         }
         self.hint();
     }
@@ -418,7 +417,8 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
-            self.op = op;
+            (self.op, self.here) = (op, self.lines_of(op));
+            self.more.include(self.here);
             if at >= self.next_start {
                 self.begin_statement(op);
             }
@@ -845,7 +845,7 @@ impl Builder<'_, '_> {
     /// that it is told apart where it is made.
     #[inline(always)]
     pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
-        let mut span = self.seen();
+        let mut span = self.more;
         self.begins(self.ir.op(self.op).end);
         span.include(lines);
         // A call put back stands somewhere below the statement before it.
@@ -904,25 +904,12 @@ impl Builder<'_, '_> {
         if self.ir.foreign.is_empty() { self.ir.recorded(op) } else { self.ir.about(op).0 }
     }
 
-    /// The lines of the operations of the statement so far.
-    fn seen(&self) -> Lines {
-        let end = self.ir.op(self.op).end.0;
-        let mut lines = self.more;
-        if self.since >= end || self.ir.lines.is_empty() {
-        } else if self.plain {
-            lines.include(Lines::of(self.ir.lines, self.since as usize..end as usize));
-        } else {
-            for op in (self.ir.by_pc[self.since as usize].0..=self.op.0).map(OpId) {
-                if self.ir.block(self.ir.op(op).block).live {
-                    lines.include(self.lines(op));
-                }
-            }
-        }
-        lines
+    /// The lines of the words of an operation. Most ask for the one at hand.
+    pub(super) fn lines(&self, op: OpId) -> Lines {
+        if op == self.op { self.here } else { self.lines_of(op) }
     }
 
-    /// The lines of the words of an operation.
-    pub(super) fn lines(&self, op: OpId) -> Lines {
+    fn lines_of(&self, op: OpId) -> Lines {
         if self.ir.lines.is_empty() {
             return Lines::default();
         }
@@ -933,7 +920,8 @@ impl Builder<'_, '_> {
         // The words of one instruction have one line, and what stands between
         // the first and the last of several lies between them.
         let op = self.ir.op(op);
-        let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
+        let words = &self.ir.lines[op.pc.index()..op.end.index()];
+        let (Some(&first), Some(&last)) = (words.first(), words.last()) else { return Lines::default() };
         let mut lines = Lines::at(first);
         lines.include(Lines::at(last));
         lines
