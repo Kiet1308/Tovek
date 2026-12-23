@@ -62,6 +62,8 @@ const DEFAULT: u32 = 10;
 /// Guards join up to so many tests, and up to that many nodes.
 const JOINED: usize = 4;
 const JOINED_NODES: u32 = 48;
+/// The arms of one `if`.
+const ARMS: u32 = 960;
 
 impl Builder<'_, '_> {
     fn shaper(&mut self) -> Shaper<'_> {
@@ -965,6 +967,10 @@ impl Shaper<'_> {
     /// Whether an `if` behind one all arms of which leave is its `elseif`.
     fn is_elseif(&self, draft: Draft, arms: List) -> bool {
         let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
+        // Luau reads no more than a thousand arms of one `if`.
+        if above.len + arms.len > ARMS {
+            return false;
+        }
         let known = span.known() && draft.span.known();
         // No room for an `end` between them.
         if known && draft.span.first <= span.last && span.first != span.last {
@@ -1035,9 +1041,17 @@ impl Shaper<'_> {
         let denied = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
             if matches!(self.tree.expr(value), Expr::And(_) | Expr::Or(_)));
         // `not (a <= b)` is no way to say `a > b`; what goes on then is.
-        let unordered = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
+        let compared = |id| matches!(self.tree.expr(id), Expr::Unary { op: Unary::Not, value }
             if matches!(self.tree.expr(value), Expr::Binary { .. }));
-        if draft.size <= 2 && !denied && !unordered && span.last - span.first <= SHORT {
+        let unordered = |tests: &[Id]| {
+            tests.iter().any(|&id| compared(id))
+                && tests.iter().all(|&id| compared(id) || negates_well(self.tree, id, self.no_nan))
+        };
+        let all = match self.tree.expr(test) {
+            Expr::And(list) => self.tree.list(list),
+            _ => &[test],
+        };
+        if draft.size <= 2 && !denied && !unordered(all) && span.last - span.first <= SHORT {
             return false;
         }
         let known = draft.span.known();
@@ -1052,7 +1066,7 @@ impl Shaper<'_> {
             };
             count = operands.len();
             let long = draft.size > GUARDED && negates_well(self.tree, test, self.no_nan);
-            if unordered || deep && (long || self.nests(arms)) {
+            if deep && (long || self.nests(arms)) {
                 guards.push(0..count);
                 from = count;
             } else if known {
@@ -1087,6 +1101,10 @@ impl Shaper<'_> {
             } else if long {
                 guards.push(0..1);
                 from = 1;
+            }
+            if from < count && unordered(if known { &operands[from..] } else { all }) {
+                guards.push(from..count);
+                from = count;
             }
         }
         if guards.is_empty() {

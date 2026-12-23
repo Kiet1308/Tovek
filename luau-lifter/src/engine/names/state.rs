@@ -404,6 +404,8 @@ impl Namer<'_> {
             }
             Expr::Unary { op: Unary::Minus, value } if is(value) => Some(Step::Same),
             Expr::Field { base, .. } | Expr::Index { base, .. } if is(base) => Some(Step::Same),
+            // `if type(x) == "function" then x = x() end`
+            Expr::Call { callee, .. } if is(callee) => Some(Step::Same),
             Expr::Call { .. } => {
                 let arguments = self.arguments(store.node);
                 let at = arguments.iter().position(|&argument| is(argument))?;
@@ -896,8 +898,10 @@ impl Namer<'_> {
         if values == Agreed::On(Fill::Connection) {
             best.offer(w::connections, 47);
         }
+        // Any key may be a text.
+        let key = word(keys).filter(|&key| key != w::text);
         if truths == fills {
-            match word(keys) {
+            match key {
                 Some(key) => {
                     let name = self.pool.str(key).to_owned() + "Set";
                     best.offer(self.pool.word(&name), 44)
@@ -910,7 +914,7 @@ impl Namer<'_> {
             let ends = |key: Word| {
                 self.pool.str(many).to_ascii_lowercase().ends_with(&self.pool.str(key).to_ascii_lowercase())
             };
-            match word(keys).filter(|&key| key != value && !ends(key)) {
+            match key.filter(|&key| key != value && !ends(key)) {
                 Some(key) => {
                     let name = format!("{}By{}", self.pool.str(many), words::capitalized(self.pool.str(key)));
                     best.offer(self.pool.word(&name), 47)

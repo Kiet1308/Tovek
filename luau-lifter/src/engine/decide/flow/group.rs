@@ -8,6 +8,10 @@
 
 use super::{*, NONE};
 
+/// Luau reads no more than a thousand operands in one condition. More of them
+/// were several conditions with one place to go to.
+const OPERANDS: u32 = 960;
+
 /// A way out of a part.
 #[derive(Clone, Copy)]
 pub(super) struct Goal {
@@ -416,6 +420,9 @@ impl Flow<'_, '_> {
                 break;
             }
             let below = self.work.parts[next as usize];
+            if below.last - block > OPERANDS && self.is_long(&below) {
+                break;
+            }
             let mut folded = self.fold(&part, &below, next);
             if folded.is_none() && below.hope != NONE {
                 let hope = self.work.others[below.hope as usize];
@@ -440,6 +447,23 @@ impl Flow<'_, '_> {
             _ => {}
         }
         part
+    }
+
+    /// Whether a condition has all the operands one can have.
+    fn is_long(&self, part: &Part) -> bool {
+        let Exit::Test { tree, .. } = part.exit else { return false };
+        let (mut open, mut count) = (vec![tree], 0);
+        while let Some(node) = open.pop()
+            && count < OPERANDS
+        {
+            match self.plan.nodes[node.index()] {
+                Node::Test(_) | Node::Value { .. } => count += 1,
+                Node::Not(a) => open.push(a),
+                Node::And(a, b) | Node::Or(a, b) => open.extend([a, b]),
+                Node::Select(a, b, c) => open.extend([a, b, c]),
+            }
+        }
+        count == OPERANDS
     }
 
     /// Every way into the join comes from this choice: its value stands in the

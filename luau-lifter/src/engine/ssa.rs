@@ -428,6 +428,9 @@ pub(in crate::engine) struct Ir<'a> {
     /// The functions made here that restored calls name, here or inside, by the
     /// word that makes them, or the table they are in. Each needs a variable, read here or not.
     pub called: &'a [Named],
+    /// By a function made here: the words of [`Self::called`] that calls put
+    /// back in it name.
+    pub asked: &'a [(ProtoId, Pc)],
     /// Asked for where a host may replace the libraries: whether a restored
     /// call names this function.
     pub copied: bool,
