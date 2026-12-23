@@ -243,6 +243,36 @@ class Points(unittest.TestCase):
         self.assertLess(rows["a"]["interval"]["generated"][0], rows["a"]["scores"]["generated"] - 10)
 
 
+class Score(unittest.TestCase):
+    def test_a_program_is_one_item_and_a_wrong_one_is_not_read(self):
+        """`a` has a wrong variant, `b` stops at an error of its own, `m` is a public module."""
+        case = lambda name, suite, **more: dict(id=name, suite=suite, **more)
+        cases = [case("run-a-O2g1", "run", program="a"), case("emi-a-0", "emi", program="a"), case("run-b-O2g1", "run", program="b"),
+                 case("run-c-O2g1", "run", program="c"), case("emi-c-0", "emi", program="c"),
+                 case("fuzz-1", "fuzz", size=1), case("fuzz-2", "fuzz", size=4), case("public-m-O2g1", "public", program="m")]
+        right = {one["id"]: "right" for one in cases}
+        tool = lambda label, kind: argparse.Namespace(label=label, kind=kind, receipts={})
+        files = {"a": dict(struct=1, names=1, inline=None), "b": dict(struct=1, names=None, inline=1), "m": dict(struct=1, names=1, inline=1)}
+        read_files = lambda args, plan, outputs, work, name: files | ({"m": None} if outputs.label == "Mine" else {})
+        facts = dict(left_out={"run-c-O2g1": "moved lines"}, stops=["b"], plan="", planted={})
+        with tempfile.TemporaryDirectory() as folder, mock.patch.multiple(
+                dix, ROUNDS=40, checked=lambda out, plan: facts, controls=mock.Mock(), read_files=read_files,
+                tools_of=lambda *_: [(tool("Source", "control"), right),
+                                     (tool("Mine", "cli"), right | {"emi-a-0": "wrong", "run-a-O2g1": "refused", "fuzz-2": "service"})]):
+            out = Path(folder)
+            dix.save(out / "plan.json", dict(cases=cases, seed=1))
+            dix.score(argparse.Namespace(out=out, index="2"))
+            result = dix.read(out / "scores.json")
+        self.assertEqual(result["programs"], dict(real=1, generated=2, module=2))  # `c` left with its source
+        mine = result["results"]["Mine"]
+        self.assertEqual(mine["counts"], dict(real=dict(wrong=1), generated=dict(right=1, service=1), module=dict(right=2)))
+        self.assertEqual(mine["failed"], dict(real=["a"], generated=["fuzz-2"], module=[]))
+        self.assertEqual(mine["failed_by_size"], {"1": [0, 1], "4": [1, 1]})
+        self.assertEqual(mine["outcomes"]["emi-a-0"], "wrong")
+        self.assertAlmostEqual(mine["scores"]["struct"], 100 / 3)  # `a` is wrong, `m` gives nothing to read
+        self.assertEqual(mine["scores"]["names"], 0)  # `b` has no names to find
+
+
 class Rounds(unittest.TestCase):
     def setUp(self):
         folder = tempfile.TemporaryDirectory()
