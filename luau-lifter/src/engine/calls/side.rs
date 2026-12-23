@@ -135,8 +135,7 @@ struct Cell {
 pub(super) enum Taken {
     Never,
     Copied,
-    /// With its variable, which something stores in: Luau copies no function
-    /// that is in one, and the name may mean another function by then.
+    /// With its variable, which something stores in.
     Shared,
 }
 
@@ -155,6 +154,8 @@ pub(super) struct Side<'a> {
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
     captured: OnceCell<Vec<Taken>>,
+    /// By recorded range: how many values it has.
+    ranged: OnceCell<Vec<u32>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
     /// By operation: whether it runs while the items of a list are made.
@@ -176,7 +177,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
+        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), ranged: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -397,7 +398,8 @@ impl<'a> Side<'a> {
             let ir = &self.ir;
             let mut ends = vec![0; ir.ops.len()];
             for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| ir.op(op).code == LOP_SETLIST) {
-                if let Some(table) = ir.maker(ir.operands(op)[0]) {
+                // Nothing leads to one without operands.
+                if let Some(table) = ir.operands(op).first().and_then(|&table| ir.maker(table)) {
                     ends[table.index()] = op.0;
                 }
             }
@@ -462,6 +464,23 @@ impl<'a> Side<'a> {
         let lasting = if head(block) { block.0 } else { around[block.index()] };
         let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
         lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+    }
+
+    /// Whether the variable of a value may hold another one: something stores in
+    /// it, here or in a closure. Luau copies no function that is in one, and
+    /// the name may mean another function by then.
+    pub fn changes(&self, value: ValueId) -> bool {
+        let &Value { joined, range, .. } = self.ir.value(value);
+        let count = || {
+            let mut counts = vec![0u32; self.ir.ranges.len()];
+            for value in self.ir.values.iter().filter(|value| value.range.known()) {
+                counts[value.range.index()] += 1;
+            }
+            counts
+        };
+        joined != 0
+            || self.captured(value) == Taken::Shared
+            || range.known() && self.ranged.get_or_init(count)[range.index()] > 1
     }
 
     /// How the closures of the function have a value.
