@@ -103,7 +103,7 @@ impl Builder<'_, '_> {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
         let only = self.work.stores[var.index()] == 1;
-        if only && self.program.exact {
+        if only && self.program.is_exact(self.ir.proto()) {
             self.work.folded.note(local, self.tree.expr(expr));
         }
         self.tree.locals[local.index()].constant = only
