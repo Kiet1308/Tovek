@@ -490,7 +490,8 @@ class World(unittest.TestCase):
     def test_what_generated_programs_are_asked_can_be_drawn(self):
         tools = dict.fromkeys(("compiler", "vm", "ast"), dict(path=""))
         self.assertEqual(dix.Bench(Path(), tools, []).asking, dix.FUZZ_DRIVER)
-        self.assertIn("in {-7, -0.0, 0, 3.25, 9, 1 / 0, 0 / 0} do", dix.Bench(Path(), tools, [], "-7, -0.0, 0, 3.25, 9").asking)
+        asking = dix.Bench(Path(), tools, [], "-7, -0.0, 0, 3.25, 9").asking
+        self.assertIn("for _, input in {-7, -0.0, 0, 3.25, 9, 1 / 0, 0 / 0} do\n    for _, flip in {false, true} do", asking)
 
     def test_generated_programs_ask_nothing_luau_does_not_promise(self):
         plain = [source_of(generate(seed)[0]) for seed in range(60)]
