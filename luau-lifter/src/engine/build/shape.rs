@@ -1031,7 +1031,10 @@ impl Shaper<'_> {
         let Closed { span, .. } = self.closed[body.start as usize];
         let denied = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
             if matches!(self.tree.expr(value), Expr::And(_) | Expr::Or(_)));
-        if draft.size <= 2 && !denied && span.last - span.first <= SHORT {
+        // `not (a <= b)` is no way to say `a > b`; what goes on then is.
+        let unordered = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
+            if matches!(self.tree.expr(value), Expr::Binary { .. }));
+        if draft.size <= 2 && !denied && !unordered && span.last - span.first <= SHORT {
             return false;
         }
         let known = draft.span.known();
@@ -1046,7 +1049,7 @@ impl Shaper<'_> {
             };
             count = operands.len();
             let long = draft.size > GUARDED && negates_well(self.tree, test, self.no_nan);
-            if deep && (long || self.nests(arms)) {
+            if unordered || deep && (long || self.nests(arms)) {
                 guards.push(0..count);
                 from = count;
             } else if known {

@@ -23,3 +23,10 @@ fn every_step_of_a_variable_is_a_statement() {
     has("\t\tsum += p.left(i)\n\t\tsum += p.right(i + 17)\n\t\tsum -= p2\n");
     has("\t\tv = bit32.bxor(v, buffer.readu8(buf, i))\n\t\tv = v * 16777619 % 4294967296\n");
 }
+
+/// Nobody writes `if not (price <= 0) then`, and `price > 0` is something else
+/// for what is no number.
+#[test]
+fn a_comparison_without_an_opposite_is_a_guard() {
+    has("\t\tif item.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+}
