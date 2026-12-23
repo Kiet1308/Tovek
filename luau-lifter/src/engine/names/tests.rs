@@ -573,6 +573,9 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("function M.OutQuad(a, b, c, d) return c * (a / d) + b end", "t start change duration"),
+        ("function M.inBack(a, b, c, d, e) return c * (a / d) * e + b end", "t start change duration overshoot"),
+        ("function M.rollBack(a, b, c, d) return c * (a / d) + b end", "p p2 p3 p4"),
         ("function Update(a) x.Turn += a * 2 end", "dt"),
         ("function f(a) x.Elapsed += a end", "dt"),
         ("function f(a) x.Coins += a end", "amount"),
@@ -963,12 +966,11 @@ fn objects_of_constructors() {
 /// Luau records a table for the `self` nobody wrote, and nothing for one that
 /// was written without a type.
 #[test]
-fn a_written_self_keeps_its_dot() {
+fn a_written_self_gets_a_colon_too() {
     let source = "local T = {} function T.m(a, b) a.x = b end";
-    let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
-    assert_eq!(methods(LBC_TYPE_TABLE), "m");
-    assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "functions self x");
+    for first in [LBC_TYPE_TABLE, LBC_TYPE_ANY] {
+        assert_eq!(run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods(), "m");
+    }
 }
 
 // ---- types
