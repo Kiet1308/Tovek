@@ -144,6 +144,21 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: Marks<'_>) -> [u64; 3] {
     prints
 }
 
+/// One of 64 for a print.
+fn bit(print: u64) -> u64 {
+    1 << (print >> 58)
+}
+
+/// The prints of the operation behind one, as [`Start::next`].
+pub(super) fn next(side: &Side<'_>, op: OpId, (marks, functions): Upvalues<'_>, all: &mut Prints) -> u64 {
+    if callee(side, op, functions).is_some() {
+        return u64::MAX;
+    }
+    behind(side, op, functions).map_or(u64::MAX, |next| {
+        all.of(side, next, marks).into_iter().filter(|&print| print != LACKS).fold(0, |bits, print| bits | bit(print))
+    })
+}
+
 /// Which of them a copy of the operation has among its own.
 fn print(side: &Side<'_>, id: OpId, marks: Marks<'_>) -> u64 {
     let prints = prints(side, id, marks);
@@ -220,7 +235,7 @@ fn class(op: &Op) -> u8 {
 }
 
 /// An operation a copy of a function can start with.
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 pub(super) struct Start {
     pub line: u32,
     pub print: u64,
@@ -229,6 +244,11 @@ pub(super) struct Start {
     /// Loops that start before it.
     pub loops: u32,
     pub needs: Needs,
+    /// What may come next, by [`bit`] of its print; all bits if anything may.
+    pub next: u64,
+    /// What every copy has behind it, once somebody asks. Here, so that nobody
+    /// looks at the function itself where something lacks.
+    pub sure: OnceCell<[Far; SURE]>,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
     /// Somebody may have written the same code twice: only between the items
@@ -240,7 +260,19 @@ pub(super) struct Start {
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, item: false, class: LOP_NOP as u8 }
+        Self {
+            line,
+            print: 0,
+            helper,
+            op: OpId(0),
+            loops: 0,
+            needs: Needs::default(),
+            next: u64::MAX,
+            sure: OnceCell::new(),
+            inner: false,
+            item: false,
+            class: LOP_NOP as u8,
+        }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -254,6 +286,8 @@ pub(super) struct Shape {
     pub written: u64,
     /// By operation, once somebody asks how it goes on.
     prints: OnceCell<Vec<u64>>,
+    /// What every copy has, once somebody asks.
+    sure: OnceCell<Sure>,
     gone: Vec<Gone>,
     /// By upvalue, if it is a variable of the function around this one: what it
     /// holds there.
@@ -275,6 +309,35 @@ enum Gone {
     Always,
 }
 
+/// The operations that are there wherever control gets to them, the telling ones
+/// first.
+#[derive(Default)]
+struct Sure {
+    ops: Vec<Stays>,
+    /// By block: a bit for each that control gets to from there, whatever the
+    /// compiler did. Empty if there are too many.
+    blocks: Vec<u64>,
+}
+
+struct Stays {
+    print: u64,
+    op: OpId,
+    block: u32,
+    /// How many operations of the caller may stand above it.
+    above: u32,
+}
+
+/// So many of them tell enough.
+const SURE: usize = 3;
+/// The print of such an operation, or 0, and how many others stand above it at
+/// most from where the copy starts.
+pub(super) type Far = (u64, u32);
+/// So many operations a function the compiler copied has at most, and a loop it
+/// wrote out. The caller has a few more loads than the function.
+const COPY: u32 = 256;
+const LOOP: u32 = 4096;
+const SURPLUS: u32 = 8;
+
 /// What the compiler may know of a value: that it is a constant, and that it is
 /// one because an argument is.
 const FIXED: u8 = 1;
@@ -285,7 +348,7 @@ impl Shape {
         let ir = &side.ir;
         let count = ir.ops.len();
         let mut this =
-            Self { written: written(ir), prints: OnceCell::new(), gone: vec![Gone::Always; count], own, unrolled: false };
+            Self { written: written(ir), prints: OnceCell::new(), sure: OnceCell::new(), gone: vec![Gone::Always; count], own, unrolled: false };
         let mut known = vec![0; ir.values.len()];
         for at in 0..ir.parameters {
             known[usize::from(at)] = if this.written >> at & 1 == 0 { FIXED | GIVEN } else { FIXED };
@@ -357,7 +420,8 @@ impl Shape {
 
     /// The operations a copy can start with, whatever its arguments are: those
     /// behind others that may leave nothing.
-    pub fn starts(&self, side: &Side<'_>, marks: Marks<'_>, helper: ProtoId) -> Vec<Start> {
+    /// `ahead`: whether to tell what comes next.
+    pub fn starts(&self, side: &Side<'_>, marks: Marks<'_>, helper: ProtoId, ahead: bool) -> Vec<Start> {
         let ir = &side.ir;
         let mut starts = Vec::new();
         // By operation: what all ways to it so far need, and the start it is.
@@ -394,9 +458,14 @@ impl Shape {
                     either(side, op).map(|either| (of_plain(either.code), either.code, Needs { home: true, ..needs }))
                 };
                 if first {
-                    let start = Start { line, print, helper, op, loops, needs, inner, item: false, class: class(ir.op(op)) };
-                    starts.push(start);
-                    starts.extend(other.map(|(print, code, needs)| Start { print, class: code as u8, needs, ..start }));
+                    let next = if ahead && gone != Gone::Called { self.next(side, marks, op) } else { u64::MAX };
+                    let class = class(ir.op(op));
+                    let start = Start { print, op, loops, needs, next, inner, class, ..Start::bare(line, helper) };
+                    starts.push(start.clone());
+                    starts.extend(other.map(|(print, code, needs)| {
+                        let next = if print == CALL { next } else { u64::MAX };
+                        Start { print, class: code as u8, needs, next, ..start }
+                    }));
                 } else {
                     starts[*start].needs = needs;
                     if let Some((.., needs)) = other {
@@ -436,6 +505,45 @@ impl Shape {
         starts
     }
 
+    /// What may come behind an operation, as [`Start::next`].
+    fn next(&self, side: &Side<'_>, marks: Marks<'_>, from: OpId) -> u64 {
+        let ir = &side.ir;
+        let mut bits = 0;
+        let mut todo = [from; 8];
+        let mut left = 1;
+        for _ in 0..32 {
+            if left == 0 {
+                return if bits == 0 { u64::MAX } else { bits };
+            }
+            left -= 1;
+            let op = todo[left];
+            let block = ir.block(ir.op(op).block);
+            let next = OpId(op.0 + 1);
+            let last = next.0 == block.ops.end;
+            let ways = if last { block.out.range() } else { 0..1 };
+            for way in ways {
+                let next = if last { side.enter(EdgeId(way as u32)) } else { next };
+                let gone = self.gone[next.index()];
+                if gone != Gone::Always {
+                    if ir.op(next).code == LOP_RETURN || matches!(ir.op(next).form, Form::Restored(_)) {
+                        return u64::MAX;
+                    }
+                    bits |= bit(print(side, next, marks));
+                    bits |= if calls_other(side, next) { bit(CALL) } else { 0 };
+                    bits |= either(side, next).map_or(0, |either| bit(of_plain(either.code)));
+                }
+                if gone != Gone::Never {
+                    if left == todo.len() {
+                        return u64::MAX;
+                    }
+                    todo[left] = next;
+                    left += 1;
+                }
+            }
+        }
+        u64::MAX
+    }
+
     /// Whether the function can go on from one of its operations as the caller
     /// does: `places` has the operations there, from the one that is as this.
     /// `has`: what the caller has of [`Needs`].
@@ -456,16 +564,162 @@ impl Shape {
             return true;
         }
         let called = self.gone[start.op.index()] == Gone::Called;
-        let prints = self.prints.get_or_init(|| {
+        let mut ahead = Ahead { shape: self, prints: self.prints(side, marks), side, has, places, walk };
+        places.is_empty() || if called { ahead.goes_on(start.op) } else { ahead.stays(start.op) }
+    }
+
+    fn prints(&self, side: &Side<'_>, marks: Marks<'_>) -> &[u64] {
+        self.prints.get_or_init(|| {
             let of = |id: OpId| {
                 let known = side.ir.block(side.ir.op(id).block).live && !side.alone(id);
                 if known { print(side, id, marks) } else { 0 }
             };
             (0..side.ir.ops.len() as u32).map(OpId).map(of).collect()
-        });
-        let mut ahead = Ahead { shape: self, prints, side, has, places, walk };
-        places.is_empty() || if called { ahead.goes_on(start.op) } else { ahead.stays(start.op) }
+        })
     }
+
+    /// See [`Start::sure`]. `side`: the function itself.
+    pub fn sure_of(&self, side: &Side<'_>, marks: Marks<'_>, start: &Start) -> [Far; SURE] {
+        let Sure { ops, blocks } = self.sure.get_or_init(|| self.sure(side, marks));
+        let mut some = [(0, 0); SURE];
+        let at = side.ir.op(start.op).block;
+        let Some(&stay) = blocks.get(at.index()) else { return some };
+        // A test that is there was not done by the compiler.
+        let stay = if side.ir.end(at) == start.op {
+            side.ir.successors(at).iter().fold(1 << at.0, |all, edge| all | behind_edge(blocks, at, edge))
+        } else {
+            stay
+        };
+        let first = ops.iter().find(|sure| sure.op == start.op).map_or(0, |sure| sure.above);
+        let sure = ops.iter().filter(|sure| stay >> sure.block & 1 != 0 && sure.op > start.op);
+        some.iter_mut().zip(sure).for_each(|(some, sure)| *some = (sure.print, sure.above - first + SURPLUS));
+        some
+    }
+
+    /// By operation: whether control gets from there to one that does what the
+    /// caller does first.
+    pub fn hopes(&self, (side, marks): (&Side<'_>, Marks<'_>), first: &Place) -> Vec<bool> {
+        let ir = &side.ir;
+        let prints = self.prints(side, marks);
+        let mut hopes: Vec<bool> = (0..ir.ops.len() as u32).map(OpId).map(|op| {
+            first.is_like(side, op, prints[op.index()]) || is_either(side, op, first)
+        }).collect();
+        // Once for all code, and once more for each loop around another one.
+        loop {
+            let mut more = false;
+            for at in (0..ir.blocks.len() as u32).rev().map(BlockId) {
+                let block = ir.block(at);
+                let mut on = ir.successors(at).iter().any(|edge| hopes[ir.block(edge.target).ops.start as usize]);
+                for hope in hopes[block.ops.range()].iter_mut().rev() {
+                    on |= *hope;
+                    more |= on && !*hope;
+                    *hope = on;
+                }
+            }
+            if !more {
+                return hopes;
+            }
+        }
+    }
+
+    fn sure(&self, side: &Side<'_>, marks: Marks<'_>) -> Sure {
+        let ir = &side.ir;
+        if ir.blocks.len() > 64 {
+            return Sure::default();
+        }
+        let mut blocks = vec![0; ir.blocks.len()];
+        for at in (0..blocks.len() as u32).rev().map(BlockId) {
+            let ways = ir.successors(at).iter().map(|edge| behind_edge(&blocks, at, edge));
+            let on = if self.gone[ir.end(at).index()] == Gone::Maybe {
+                ways.fold(u64::MAX, |all, way| all & way)
+            } else {
+                ways.fold(0, |all, way| all | way)
+            };
+            blocks[at.index()] = 1 << at.0 | on;
+        }
+        let prints = self.prints(side, marks);
+        let mut above = 0;
+        let mut ops = Vec::new();
+        for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| !side.alone(op)) {
+            let calls = matches!(ir.op(op).form, Form::Restored(_)) || calls_other(side, op);
+            if self.gone[op.index()] == Gone::Never && !calls && ir.op(op).code != LOP_RETURN && either(side, op).is_none() {
+                ops.push(Stays { print: prints[op.index()], op, block: ir.op(op).block.0, above });
+            }
+            above += match () {
+                _ if self.unrolled => LOOP,
+                _ if calls => COPY,
+                _ => 2,
+            };
+        }
+        let tells = |op: OpId| ir.op(op).closure.known() || match ir.op(op).code {
+            LOP_GETUPVAL | LOP_SETUPVAL | LOP_NAMECALL | LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL => true,
+            _ => (0..operands(side, op).min(2)).any(|index| constant(side, op, index).is_some()),
+        };
+        ops.sort_by_key(|stays| !tells(stays.op));
+        Sure { ops, blocks }
+    }
+}
+
+/// The [`prints`] of a caller, made once each when they are asked for.
+#[derive(Default)]
+pub(super) struct Prints {
+    /// By operation: zeros if nobody asked, [`LACKS`] if it only moves values.
+    known: Vec<[u64; 3]>,
+    /// All of them and their operations in order, if somebody looked far.
+    all: Vec<(u64, OpId)>,
+}
+
+impl Prints {
+    /// How many operations to look through one by one.
+    const FEW: u32 = 64;
+
+    pub fn begin(&mut self, side: &Side<'_>) {
+        self.known.clear();
+        self.known.resize(side.ir.ops.len(), [0; 3]);
+        self.all.clear();
+    }
+
+    pub fn of(&mut self, side: &Side<'_>, id: OpId, marks: Marks<'_>) -> [u64; 3] {
+        let known = &mut self.known[id.index()];
+        if *known == [0; 3] {
+            let does = !side.alone(id) && side.ir.block(side.ir.op(id).block).live;
+            *known = if does { prints(side, id, marks) } else { [LACKS; 3] };
+        }
+        *known
+    }
+
+    /// Whether all is behind an operation that a copy has which starts there.
+    pub fn have(&mut self, sure: &[Far], place: (&Side<'_>, OpId), marks: Marks<'_>) -> bool {
+        sure.iter().take_while(|sure| sure.0 != 0).all(|&(print, within)| self.has(print, place, within, marks))
+    }
+
+    /// Whether something with a print stands at an operation or behind it, with
+    /// about so many others between at most.
+    fn has(&mut self, print: u64, (side, here): (&Side<'_>, OpId), within: u32, marks: Marks<'_>) -> bool {
+        let mut behind = (here.0..self.known.len() as u32).map(OpId);
+        if within <= Self::FEW {
+            let mut left = within;
+            return behind.by_ref().map(|op| self.of(side, op, marks)).take_while(|prints| {
+                left -= u32::from(prints[0] != LACKS);
+                left != 0
+            }).any(|prints| prints.contains(&print));
+        }
+        if self.all.is_empty() {
+            for op in (0..self.known.len() as u32).map(OpId) {
+                let prints = self.of(side, op, marks);
+                self.all.extend(prints.into_iter().filter(|&print| print != LACKS).map(|print| (print, op)));
+            }
+            self.all.sort_unstable();
+        }
+        let at = self.all.partition_point(|&other| other < (print, here));
+        // Those that only move values stand between them too.
+        self.all.get(at).is_some_and(|&(other, op)| other == print && op.0 - here.0 <= 8 * within)
+    }
+}
+
+/// What control gets to in any case behind an edge out of a block.
+fn behind_edge(blocks: &[u64], from: BlockId, edge: &Edge) -> u64 {
+    if edge.target > from { blocks[edge.target.index()] } else { 0 }
 }
 
 /// One function against one place.
@@ -498,10 +752,7 @@ impl Ahead<'_, '_> {
 
     /// Whether an operation does what the next one of the caller does.
     fn is_like(&self, op: OpId) -> bool {
-        let theirs = &self.places[self.walk.path.len()];
-        theirs.prints.contains(&self.prints[op.index()])
-            || theirs.prints.contains(&CALL) && calls_other(self.side, op)
-            || theirs.calls && matches!(self.side.ir.op(op).form, Form::Restored(_))
+        self.places[self.walk.path.len()].is_like(self.side, op, self.prints[op.index()])
     }
 
     /// Whether some way on behind an operation fits.
@@ -686,6 +937,15 @@ pub(super) struct Place {
     chooses: bool,
 }
 
+impl Place {
+    /// Whether an operation of a function, with its print, does the same.
+    fn is_like(&self, side: &Side<'_>, op: OpId, print: u64) -> bool {
+        self.prints.contains(&print)
+            || self.prints.contains(&CALL) && calls_other(side, op)
+            || self.calls && matches!(side.ir.op(op).form, Form::Restored(_))
+    }
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(super) enum Operand {
     Any,
@@ -833,7 +1093,13 @@ fn written(ir: &Ir<'_>) -> u64 {
 
 /// What the caller does from an operation on: that one and those behind it,
 /// over what only moves values, as long as there is one way.
-pub(super) fn places(side: &Side<'_>, first: OpId, (marks, functions): Upvalues<'_>, into: &mut Vec<Place>) {
+pub(super) fn places(
+    side: &Side<'_>,
+    first: OpId,
+    (marks, functions): Upvalues<'_>,
+    all: &mut Prints,
+    into: &mut Vec<Place>,
+) {
     into.clear();
     let ir = &side.ir;
     let mut ops = [first; AHEAD];
@@ -866,7 +1132,7 @@ pub(super) fn places(side: &Side<'_>, first: OpId, (marks, functions): Upvalues<
         let filled = matches!(ir.op(op).code, LOP_DUPTABLE)
             && matches!(side.constant(op), Some(Constant::TableWithConstants(_)));
         let chooses = matches!(plain(ir.op(op).code), LOP_AND | LOP_OR);
-        into.push(Place { prints: prints(side, op, marks), operands: [of(0), of(1), of(2), of(3)], filled, calls, chooses });
+        into.push(Place { prints: all.of(side, op, marks), operands: [of(0), of(1), of(2), of(3)], filled, calls, chooses });
         ops[at] = op;
         let Some(next) = behind(side, op, functions) else { return };
         op = next;
