@@ -141,6 +141,11 @@ fn uses_of_a_parameter_say_which_one_it_is() {
         ("x.f = function(a) return a == Enum.KeyCode.E end", "keyCode"),
         ("x.f = function(a) return a == Config.Mode end", "p"),
         ("x.f = function(a) return a == LocalPlayer end", "player"),
+        // Every loop over the tools has tools, also the one before that says so.
+        (
+            "x.f = function(a) for _, b in a do y(b.price) end for _, c in a do if c:IsA(\"Tool\") then y(c) end end end",
+            "tools _ tool _ tool",
+        ),
         ("Promise.new(function(a, b, c) if x then a() else b() end end)", "resolve reject _"),
         // Two ends of one thing, and a parent.
         ("x.f = function(a, b) y.Part0 = a y.Part1 = b y.Parent = b end", "part0 part1"),

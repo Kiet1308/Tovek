@@ -130,7 +130,9 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
             if of.pool().bare_collection(collection) {
                 return own(w::item, 26);
             }
-            made(of.pool().element(collection), 45)
+            // Named after a guess, it is one as well.
+            let rank = of.called(base).map_or(45, |(_, rank)| rank.min(45));
+            made(of.pool().element(collection), rank)
         }
         Is::Call { callee, count } => call(of, value, callee, count, depth),
         Is::Method { object, name, count } => method(of, value, object, name, count, depth),
