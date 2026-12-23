@@ -56,6 +56,7 @@ import struct
 import subprocess
 import sys
 
+from check_bench_runtime import VECTOR3
 from expected_refusals import OPEN_CALL_ORDER_REFUSAL, refusal_outcome_matches
 
 VERSION = "typed-families-v3"
@@ -147,7 +148,8 @@ return function(input, flip)
 end
 '''
 
-DRIVER = r'''for _, input in {-3, -0.0, 0, 2.5, 1 / 0, 0 / 0} do
+DRIVER = VECTOR3 + r'''
+for _, input in {-3, -0.0, 0, 2.5, 1 / 0, 0 / 0} do
     for _, flip in {false, true} do
         print(f(input, flip))
     end
