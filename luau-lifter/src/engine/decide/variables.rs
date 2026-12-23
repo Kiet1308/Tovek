@@ -37,6 +37,8 @@ pub(super) struct Variables {
     stores: Vec<(VarId, OpId)>,
     /// Copies whose variable had the value before them.
     direct: Vec<OpId>,
+    /// Some store is one with the read of the old value.
+    pub compounds: bool,
     /// By first value: the last store into the variable.
     last: Vec<OpId>,
     /// Values that are only another name for a variable, and a value of it.
@@ -62,8 +64,10 @@ impl Variables {
         self.inside(ir, operands, plan);
         self.recorded(ir, operands, webs, plan);
         self.direct.clear();
+        self.compounds = false;
         if style != Style::Plain {
-            assign::Finder { ir, operands, webs, plan, inner: &self.inner, direct: &mut self.direct }.find();
+            let Self { inner, direct, compounds, .. } = self;
+            assign::Finder { ir, operands, webs, plan, inner, direct, compounds }.find();
         }
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);

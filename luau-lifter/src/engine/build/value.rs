@@ -35,14 +35,14 @@ impl Builder<'_, '_> {
             return id;
         }
         self.fail(self.op, "a value nothing makes");
-        self.push(Expr::Nil, Lines::default())
+        self.tree.leaf(Expr::Nil)
     }
 
     /// A constant several operations read is written at each.
     fn again(&mut self, id: Id) -> Id {
         match self.tree.expr(id) {
             leaf @ (Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_)
-            | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_)) => self.push(leaf, Lines::default()),
+            | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_)) => self.tree.leaf(leaf),
             _ => id,
         }
     }
@@ -50,11 +50,11 @@ impl Builder<'_, '_> {
     /// An operand that is called, indexed or asked for a method.
     pub(super) fn prefix(&mut self, op: OpId) -> Id {
         let id = self.read(op, 0);
-        if self.gives_many(id) { self.push(Expr::One(id), Lines::default()) } else { id }
+        if self.gives_many(id) { self.tree.around(Expr::One(id), Lines::default(), id) } else { id }
     }
 
     pub(super) fn local(&mut self, local: Local) -> Id {
-        self.push(Expr::Local(local), Lines::default())
+        self.tree.leaf(Expr::Local(local))
     }
 
     pub(super) fn read(&mut self, op: OpId, operand: usize) -> Id {
@@ -142,7 +142,7 @@ impl Builder<'_, '_> {
     /// A constant or name where it is read.
     fn leaf(&mut self, op: OpId, leaf: Expr) -> Id {
         let leaf = if self.work.folded.is_done() { leaf } else { self.unfolded(op, leaf) };
-        self.push(leaf, Lines::default())
+        self.tree.leaf(leaf)
     }
 
     // ---- operations
@@ -181,7 +181,7 @@ impl Builder<'_, '_> {
             LOP_GETIMPORT => return self.import(id, word.aux),
             LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN => {
                 let path = self.path(id, word);
-                return self.push(path, self.lines(id));
+                return self.place(path, self.lines(id));
             }
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_MOVE => return self.read(id, 0),
@@ -214,7 +214,7 @@ impl Builder<'_, '_> {
                     _ => Unary::Length,
                 };
                 let value = self.read(id, 0);
-                return self.push(Expr::Unary { op: kind, value }, self.lines(id));
+                return self.tree.around(Expr::Unary { op: kind, value }, self.lines(id), value);
             }
             LOP_AND | LOP_ANDK | LOP_OR | LOP_ORK => {
                 let left = self.read(id, 0);
@@ -230,7 +230,7 @@ impl Builder<'_, '_> {
             LOP_POW | LOP_POWK => Binary::Pow,
             _ => {
                 self.fail(id, "an operation that has no value");
-                return self.push(Expr::Nil, Lines::default());
+                return self.tree.leaf(Expr::Nil);
             }
         };
         let operand = self.read(id, 0);
@@ -246,7 +246,7 @@ impl Builder<'_, '_> {
             && let Some(base) = self.folded(self.plan.operands(op)[0], left)
             && let Some(number) = power(base, exponent)
         {
-            return self.push(Expr::Number(number), Lines::default());
+            return self.tree.leaf(Expr::Number(number));
         }
         self.push(Expr::Binary { op: binary, left, right }, self.lines(id))
     }
@@ -284,13 +284,22 @@ impl Builder<'_, '_> {
         })
     }
 
+    /// Adds what [`Self::path`] or a variable is.
+    pub(super) fn place(&mut self, place: Expr, lines: Lines) -> Id {
+        match place {
+            Expr::Field { base, .. } => self.tree.around(place, lines, base),
+            Expr::Local(_) => self.tree.leaf(place),
+            _ => self.push(place, lines),
+        }
+    }
+
     /// `base.name`, `base[key]`: what a read or a store of a table names.
     pub(super) fn path(&mut self, id: OpId, word: Word) -> Expr {
         let base = self.prefix(id);
         match self.ir.op(id).code {
             LOP_GETTABLEKS | LOP_SETTABLEKS => Expr::Field { base, name: self.name(id, key_of(word)) },
             LOP_GETTABLEN | LOP_SETTABLEN => {
-                let key = self.push(Expr::Number(f64::from(word.c) + 1.0), Lines::default());
+                let key = self.tree.leaf(Expr::Number(f64::from(word.c) + 1.0));
                 Expr::Index { base, key }
             }
             _ => {
@@ -307,24 +316,24 @@ impl Builder<'_, '_> {
     /// What a script was given behind its parameters: `...` is all of it.
     fn rest(&mut self, lines: Lines) -> Id {
         let name = Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32);
-        self.tree.texts.push("select".into());
-        let callee = self.push(Expr::Global(name), Lines::default());
-        let first = self.push(Expr::Number(f64::from(self.ir.parameters) + 1.0), Lines::default());
-        let all = self.push(Expr::VarArg, Lines::default());
+        self.tree.texts.push("select");
+        let callee = self.tree.leaf(Expr::Global(name));
+        let first = self.tree.leaf(Expr::Number(f64::from(self.ir.parameters) + 1.0));
+        let all = self.tree.leaf(Expr::VarArg);
         let args = self.list(&[first, all]).start;
         self.push(Expr::Call { callee, args, count: 2, marks: CallMarks::default() }, lines)
     }
 
     fn import(&mut self, id: OpId, path: u32) -> Id {
-        let mut name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
+        let name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
         let root = name(self, 0);
-        let mut value = self.push(Expr::Global(root), Lines::default());
+        let mut value = self.tree.leaf(Expr::Global(root));
         let last = path >> 30;
         for at in 1..last {
             let name = name(self, at);
             // The last step has the lines, as any other read.
             let lines = if at + 1 == last { self.lines(id) } else { Lines::default() };
-            value = self.push(Expr::Field { base: value, name }, lines);
+            value = self.tree.around(Expr::Field { base: value, name }, lines, value);
         }
         value
     }
@@ -362,10 +371,10 @@ impl Builder<'_, '_> {
             LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ => (Binary::Equal, self.read(id, 1)),
             LOP_JUMPIFLT | LOP_JUMPIFNOTLT => (Binary::Less, self.read(id, 1)),
             LOP_JUMPIFLE | LOP_JUMPIFNOTLE => (Binary::LessEqual, self.read(id, 1)),
-            LOP_JUMPXEQKNIL => (Binary::Equal, self.push(Expr::Nil, Lines::default())),
+            LOP_JUMPXEQKNIL => (Binary::Equal, self.tree.leaf(Expr::Nil)),
             LOP_JUMPXEQKB => {
                 let value = boolean(Word::from(ir.word(id)).aux & 1 != 0);
-                (Binary::Equal, self.push(value, Lines::default()))
+                (Binary::Equal, self.tree.leaf(value))
             }
             LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
                 (Binary::Equal, self.named(id, Word::from(ir.word(id)).aux as usize & 0xff_ffff))

@@ -1,11 +1,8 @@
-//! Search fuel scales with the work actually done.
+//! 300 copies of 30 functions, and every call comes back: no limit on the search is
+//! reached by the size of a script alone.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false deinline_budget.luau`.
-//! 300 inlined calls of 30 helpers. The module-wide fuel was charged as if
-//! every attempt canonicalized and unified every width, so large modules ran
-//! dry after a few dozen sites and silently stopped reconstructing - a third
-//! of a real game's scripts (`captureLightingSnapshot` in SkyGarden `Setting`).
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/deinline_budget.luaubc");
 

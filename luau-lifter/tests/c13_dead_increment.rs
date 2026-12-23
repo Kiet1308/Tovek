@@ -1,12 +1,9 @@
-//! A self-update nothing reads is no variable of its own.
+//! A last `count += 1` that nothing reads stores into `count` like the ones before
+//! it, and is no `local _ = count + 1`. Counting on for nobody says nothing, so only
+//! the increment that is read is left.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g0 --fflags=false dead_self_update.luau`.
-//! The last increment on a branch is dead (nothing reads it, no loop phi
-//! rescues it), so out-of-SSA left it a class of its own and it printed as
-//! `local _ = count + 1`, hiding the source `count += 1`. The same shape was
-//! found in a real dump (SkyGarden `MeteorShower`). Counting on for nobody
-//! says nothing, so only the increment the test below reads is left.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/dead_self_update.luaubc");
 

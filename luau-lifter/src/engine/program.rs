@@ -193,6 +193,8 @@ pub(in crate::engine) struct Program<'a> {
     pub optimized: bool,
     /// A library path the chunk does not write keeps what it has at load.
     libraries: bool,
+    /// The host may have put functions of its own in their place.
+    pub replaceable: bool,
     lines: Vec<u32>,
     /// See [`Facts::last_on_line`].
     last_on_line: Vec<u32>,
@@ -246,6 +248,7 @@ impl<'a> Program<'a> {
             longest: facts.longest,
             threads: facts.threads,
             libraries: !replaceable && !facts.hidden && !texts.environment,
+            replaceable,
             lines: facts.lines,
             last_on_line: facts.last_on_line,
             ranges: Vec::new(),

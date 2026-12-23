@@ -1,14 +1,9 @@
-//! Statement helpers rebuild around an argument that runs code, too.
+//! The same for a function that is called as a statement: its argument may run code,
+//! be a variable that closures share, or be a value that is stored through another
+//! one (`part.Size = point / 2`).
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false deinline_first_read_statement.luau`.
-//! Once FASTCALL argument folding put `toCurveSpace(math.abs(axis))` inside
-//! the inlined `math.clamp`, Roblox `CameraUtils` `SCurveTranform` stopped
-//! matching: statement sites took only locals and literals. Its parameter is
-//! read once, as the body's first observable step, so the argument may move
-//! back into the call. The same holds for a captured local (`syncTo(total)`
-//! in the cutscene scripts) and for a value stored through a local address
-//! (`part.Size = point / 2`).
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/deinline_first_read_statement.luaubc");
 

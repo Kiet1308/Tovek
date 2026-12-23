@@ -7,11 +7,38 @@ use super::{
     work::{VoltExportMetadata, Work, WorkKind},
 };
 use base64::prelude::*;
-use luau_lifter::EngineOptions;
+use luau_lifter::{DecompileArtifact, EngineOptions, Request, upvalue_analysis::ScriptUpvalueAnalysis};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+
+/// What is the same for every script of a run.
+pub(super) struct Run<'a> {
+    pub key: u8,
+    pub options: EngineOptions,
+    /// Whether to tell on stderr of each script that went well.
+    pub verbose: bool,
+    /// Where the analysis of each script goes, if it is asked for.
+    pub analysis: Option<&'a Path>,
+    pub cache: Option<&'a Cache>,
+}
+
+/// How a script went, and what was written of it.
+pub(super) struct Done {
+    pub outcome: Outcome,
+    /// Its analysis, or why one that went well has none.
+    pub entry: Option<AnalysisManifestEntry>,
+    pub unavailable: Option<AnalysisUnavailable>,
+    /// Its source, in a run with analysis.
+    pub record: Option<GeneratedSourceRecord>,
+}
+
+impl Done {
+    pub fn failed(reason: String) -> Self {
+        Self { outcome: Outcome::Fail(reason), entry: None, unavailable: None, record: None }
+    }
+}
 
 pub(super) enum Outcome {
     Ok,
@@ -61,45 +88,24 @@ pub(super) fn size_pool(threads: usize) {
     }
 }
 
-fn finish_analysis(
-    w: &Work,
-    outcome: Outcome,
-    entry: Option<AnalysisManifestEntry>,
-    source_record: Option<GeneratedSourceRecord>,
-) -> (Outcome, Option<AnalysisManifestEntry>, Option<AnalysisUnavailable>, Option<GeneratedSourceRecord>) {
-    let unavailable = if matches!(outcome, Outcome::Ok) && entry.is_none() {
-        Some(match w.kind {
-            WorkKind::SourceFallback => AnalysisUnavailable {
-                code: "source_fallback",
-                message:
-                    "Source fallback was copied cleanly and was not interpreted as bytecode"
-                        .to_string(),
-            },
-            WorkKind::RawBytecode => AnalysisUnavailable {
-                code: "bytecode_error",
-                message: "Decompiler produced source from a bytecode error payload, but no static upvalue analysis was available".to_string(),
-            },
-        })
-    } else {
-        None
-    };
-    (outcome, entry, unavailable, source_record)
-}
-
 /// One script of `validate-folder`: how it went, and its source. One without
 /// bytecode leaves no file.
-pub(super) fn process_one_capture(
-    w: &Work,
-    key: u8,
-    b64: &mut Vec<u8>,
-    options: EngineOptions,
-) -> (Outcome, Option<String>) {
-    let text = match std::fs::read(&w.input) {
-        Ok(text) => text,
-        Err(error) => return (Outcome::Fail(format!("read: {error}")), None),
-    };
-    let (outcome, source, _, _) = decode_preloaded(w, &text, key, b64, false, true, false, options, None, None, None, None);
-    (outcome, source)
+pub(super) fn capture(run: &Run<'_>, work: &Work, scratch: &mut Vec<u8>) -> (Outcome, String) {
+    let text = std::fs::read(&work.input).map_err(|error| format!("read: {error}"));
+    let done = text.and_then(|text| {
+        let bytecode = decode(work, &text, scratch)?;
+        if bytecode.is_empty() {
+            return Ok(None);
+        }
+        let source = decompile(run, work, &bytecode, None)?.source + "\n";
+        write_fresh(&work.output, source.as_bytes()).map_err(|error| format!("write: {error}"))?;
+        Ok(Some(source))
+    });
+    match done {
+        Ok(Some(source)) => (Outcome::Ok, source),
+        Ok(None) => (Outcome::Skipped, String::new()),
+        Err(reason) => (Outcome::Fail(reason), String::new()),
+    }
 }
 
 /// The artifact of the previous input of a duplicate group. Identical bytecode
@@ -107,15 +113,15 @@ pub(super) fn process_one_capture(
 /// artifact (the invariant the artifact cache key relies on), so later members
 /// reuse it instead of decompiling again. Failures are never shared.
 #[derive(Default)]
-pub(super) struct DuplicateMemo(std::cell::RefCell<Option<(Vec<u8>, luau_lifter::DecompileArtifact)>>);
+pub(super) struct DuplicateMemo(std::cell::RefCell<Option<(Vec<u8>, DecompileArtifact)>>);
 
 impl DuplicateMemo {
     pub(super) fn get_or_compute(
         &self,
         bytecode: &[u8],
         on_hit: impl FnOnce(),
-        compute: impl FnOnce() -> Result<luau_lifter::DecompileArtifact, String>,
-    ) -> Result<luau_lifter::DecompileArtifact, String> {
+        compute: impl FnOnce() -> Result<DecompileArtifact, String>,
+    ) -> Result<DecompileArtifact, String> {
         if let Some((previous, artifact)) = &*self.0.borrow()
             && previous.as_slice() == bytecode
         {
@@ -128,18 +134,80 @@ impl DuplicateMemo {
     }
 }
 
-/// One script of `decompile-folder`, whose `text` a worker has read.
-pub(super) fn process_one_preloaded(
-    w: &Work, text: &[u8], key: u8, b64: &mut Vec<u8>, verbose: bool,
-    options: impl Into<EngineOptions>, analysis_root: Option<&Path>,
-    cache: Option<&Cache>, memo: Option<&DuplicateMemo>,
+/// One script of `decompile-folder`, whose `text` a worker has read. `memo`:
+/// shared by scripts that look the same; `writer`: takes sources that need no
+/// record.
+pub(super) fn script(
+    run: &Run<'_>,
+    work: &Work,
+    text: &[u8],
+    scratch: &mut Vec<u8>,
+    memo: Option<&DuplicateMemo>,
     writer: Option<&OutputWriter>,
-) -> (Outcome, Option<AnalysisManifestEntry>, Option<AnalysisUnavailable>, Option<GeneratedSourceRecord>) {
-    let (outcome, _, entry, source_record) = decode_preloaded(
-        w, text, key, b64, true, false, verbose, options.into(), analysis_root, cache, memo, writer,
-    );
-    if analysis_root.is_some() { finish_analysis(w, outcome, entry, source_record) }
-    else { (outcome, None, None, None) }
+) -> Done {
+    let bytecode = match decode(work, text, scratch) {
+        Ok(bytecode) => bytecode,
+        Err(reason) => return Done::failed(reason),
+    };
+    // Only an analysis lists its sources.
+    let record = |bytes: &[u8]| {
+        run.analysis.map(|_| GeneratedSourceRecord {
+            path: work.source_rel.clone(),
+            byte_len: bytes.len() as u64,
+            sha256: sha256_hex(bytes),
+        })
+    };
+    if bytecode.is_empty() && work.kind == WorkKind::RawBytecode {
+        return match write(run, work, b"") {
+            Ok(()) => Done { outcome: Outcome::Skipped, entry: None, unavailable: None, record: record(b"") },
+            Err(error) => Done::failed(format!("write: {error}")),
+        };
+    }
+    if work.kind == WorkKind::SourceFallback {
+        if let Err(error) = write(run, work, &bytecode) {
+            return Done::failed(format!("write source fallback: {error}"));
+        }
+        if run.verbose {
+            eprintln!("ok {} (source fallback)", work.rel);
+        }
+        let unavailable = run.analysis.map(|_| AnalysisUnavailable {
+            code: "source_fallback",
+            message: "Source fallback was copied cleanly and was not interpreted as bytecode".to_string(),
+        });
+        return Done { outcome: Outcome::Ok, entry: None, unavailable, record: record(&bytecode) };
+    }
+    let DecompileArtifact { source, upvalue_analysis } = match decompile(run, work, &bytecode, memo) {
+        Ok(artifact) => artifact,
+        Err(reason) => return Done::failed(reason),
+    };
+    // The file ends with a newline, as what the mode for one file prints.
+    let mut source = source.into_bytes();
+    source.push(b'\n');
+    let record = record(&source);
+    let written = match writer {
+        Some(writer) if !contained(run, work) => writer.write(&work.output, std::mem::take(&mut source)),
+        _ => write(run, work, &source),
+    };
+    if let Err(error) = written {
+        return Done::failed(format!("write: {error}"));
+    }
+    let (mut entry, mut unavailable) = (None, None);
+    if let Some(root) = run.analysis {
+        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, &bytecode, &source, &analysis)) {
+            Some(Ok(written)) => entry = Some(written),
+            Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
+            None => {
+                unavailable = Some(AnalysisUnavailable {
+                    code: "bytecode_error",
+                    message: "Decompiler produced source from a bytecode error payload, but no static upvalue analysis was available".to_string(),
+                });
+            }
+        }
+    }
+    if run.verbose {
+        eprintln!("ok {}", work.rel);
+    }
+    Done { outcome: Outcome::Ok, entry, unavailable, record }
 }
 
 /// The base64 of a saved script: all but its comment lines, without any space.
@@ -158,206 +226,66 @@ pub(super) fn compact_wrapper_payload(text: &[u8], b64: &mut Vec<u8>) {
     }
 }
 
-/// * `write_skipped`: write an empty file for a script without bytecode;
-/// * `capture`: give the source back;
-/// * `verbose`: tell on stderr of each that went well.
-fn decode_preloaded(
-    w: &Work,
-    text: &[u8],
-    key: u8,
-    b64: &mut Vec<u8>,
-    write_skipped: bool,
-    capture: bool,
-    verbose: bool,
-    options: EngineOptions,
-    analysis_root: Option<&Path>,
-    cache: Option<&Cache>,
-    memo: Option<&DuplicateMemo>,
-    writer: Option<&OutputWriter>,
-) -> (Outcome, Option<String>, Option<AnalysisManifestEntry>, Option<GeneratedSourceRecord>) {
-    // Only an analysis run lists its sources.
-    let source_record = |bytes: &[u8]| analysis_root.map(|_| generated_source_record(w, bytes));
-    compact_wrapper_payload(text, b64);
-
-    if let Some(metadata) = w.volt_export.as_ref() {
-        let declared = metadata
-            .payload_size_bytes
-            .expect("saved manifest work has payload_size_bytes");
-        if declared != b64.len() {
-            return (
-                Outcome::Fail(format!(
-                    "export payload_size_bytes mismatch: declared {declared}, compact wrapper payload is {} bytes",
-                    b64.len()
-                )),
-                None,
-                None,
-                None,
-            );
+/// The bytecode of a saved script. The sizes that a manifest declares have to
+/// be right.
+fn decode(work: &Work, text: &[u8], scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
+    compact_wrapper_payload(text, scratch);
+    if let Some(metadata) = &work.volt_export {
+        let declared = metadata.payload_size_bytes.expect("saved manifest work has payload_size_bytes");
+        if declared != scratch.len() {
+            return Err(format!(
+                "export payload_size_bytes mismatch: declared {declared}, compact wrapper payload is {} bytes",
+                scratch.len()
+            ));
         }
     }
-
-    let bytecode = match BASE64_STANDARD.decode(b64.as_slice()) {
-        Ok(b) => b,
-        Err(e) => return (Outcome::Fail(format!("base64: {e}")), None, None, None),
-    };
-    if let Some(metadata) = w.volt_export.as_ref() {
-        let declared = metadata
-            .raw_size_bytes
-            .expect("saved manifest work has raw_size_bytes");
+    let bytecode = BASE64_STANDARD.decode(scratch.as_slice()).map_err(|error| format!("base64: {error}"))?;
+    if let Some(metadata) = &work.volt_export {
+        let declared = metadata.raw_size_bytes.expect("saved manifest work has raw_size_bytes");
         if declared != bytecode.len() {
-            return (
-                Outcome::Fail(format!(
-                    "export raw_size_bytes mismatch: declared {declared}, decoded payload is {} bytes",
-                    bytecode.len()
-                )),
-                None,
-                None,
-                None,
-            );
+            return Err(format!(
+                "export raw_size_bytes mismatch: declared {declared}, decoded payload is {} bytes",
+                bytecode.len()
+            ));
         }
     }
-    if bytecode.is_empty() && w.kind == WorkKind::RawBytecode {
-        if write_skipped {
-            let write_result = if analysis_root.is_some() || w.volt_export.is_some() {
-                publish_contained(&w.output_root, &w.output, b"", w.volt_export.is_none())
-            } else {
-                write_fresh(&w.output, b"")
-            };
-            if let Err(e) = write_result {
-                return (Outcome::Fail(format!("write: {e}")), None, None, None);
-            }
-        }
-        return (
-            Outcome::Skipped,
-            None,
-            None,
-            write_skipped.then(|| source_record(b"")).flatten(),
-        );
-    }
-
-    if w.kind == WorkKind::SourceFallback {
-        let write_result = if analysis_root.is_some() || w.volt_export.is_some() {
-            publish_contained(
-                &w.output_root,
-                &w.output,
-                &bytecode,
-                w.volt_export.is_none(),
-            )
-        } else {
-            write_fresh(&w.output, &bytecode)
-        };
-        if let Err(error) = write_result {
-            return (
-                Outcome::Fail(format!("write source fallback: {error}")),
-                None,
-                None,
-                None,
-            );
-        }
-        let captured = capture.then(|| String::from_utf8_lossy(&bytecode).into_owned());
-        if verbose {
-            eprintln!("ok {} (source fallback)", w.rel);
-        }
-        return (
-            Outcome::Ok,
-            captured,
-            None,
-            source_record(&bytecode),
-        );
-    }
-
-    let compute = || -> Result<luau_lifter::DecompileArtifact, String> {
-        luau_lifter::Request {
-            bytecode: &bytecode,
-            encode_key: key,
-            script_name: Some(&w.rel),
-            settings: options,
-            analysis: analysis_root.is_some(),
-        }.execute().map_err(|error| {
-            if analysis_root.is_some() { error.to_string() } else { error.message }
-        })
-    };
-    let cached_compute = || match cache {
-        Some(cache) => cache.get_or_compute(&bytecode, key, &w.rel, options, analysis_root.is_some(), compute),
-        None => compute(),
-    };
-    let result = catch_unwind(AssertUnwindSafe(|| match memo {
-        Some(memo) => memo.get_or_compute(&bytecode, || {
-            if let Some(cache) = cache { cache.record_memory_hit(); }
-        }, cached_compute),
-        None => cached_compute(),
-    }));
-    let artifact = match result {
-        Ok(Ok(artifact)) => artifact,
-        Ok(Err(reason)) => return (Outcome::Fail(reason), None, None, None),
-        Err(payload) => return (Outcome::Fail(panic_message(payload)), None, None, None),
-    };
-    let luau_lifter::DecompileArtifact { source, upvalue_analysis } = artifact;
-
-    // The file ends with a newline, as what the mode for one file prints.
-    let (mut source_bytes, captured) = if capture {
-        (source.as_bytes().to_vec(), Some(source))
-    } else {
-        (source.into_bytes(), None)
-    };
-    source_bytes.push(b'\n');
-    let record = source_record(&source_bytes);
-    let write_result = if analysis_root.is_some() || w.volt_export.is_some() {
-        publish_contained(
-            &w.output_root,
-            &w.output,
-            &source_bytes,
-            w.volt_export.is_none(),
-        )
-    } else if let Some(writer) = writer {
-        writer.write(&w.output, std::mem::take(&mut source_bytes))
-    } else {
-        write_fresh(&w.output, &source_bytes)
-    };
-    if let Err(e) = write_result {
-        return (Outcome::Fail(format!("write: {e}")), None, None, None);
-    }
-
-    let analysis_entry = match (analysis_root, upvalue_analysis) {
-        (Some(analysis_root), Some(analysis)) => {
-            match write_analysis_sidecar(
-                analysis_root,
-                w,
-                key,
-                options,
-                &bytecode,
-                &source_bytes,
-                &analysis,
-            ) {
-                Ok(entry) => Some(entry),
-                Err(error) => {
-                    return (
-                        Outcome::Fail(format!("analysis sidecar: {error}")),
-                        None,
-                        None,
-                        record,
-                    );
-                }
-            }
-        }
-        _ => None,
-    };
-    if verbose {
-        eprintln!("ok {}", w.rel);
-    }
-    (
-        Outcome::Ok,
-        captured,
-        analysis_entry,
-        record,
-    )
+    Ok(bytecode)
 }
 
-fn generated_source_record(work: &Work, bytes: &[u8]) -> GeneratedSourceRecord {
-    GeneratedSourceRecord {
-        path: work.source_rel.clone(),
-        byte_len: bytes.len() as u64,
-        sha256: sha256_hex(bytes),
+fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&DuplicateMemo>) -> Result<DecompileArtifact, String> {
+    let analysis = run.analysis.is_some();
+    let compute = || {
+        let request =
+            Request { bytecode, encode_key: run.key, script_name: Some(&work.rel), settings: run.options, analysis };
+        request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
+    };
+    let cached = || match run.cache {
+        Some(cache) => cache.get_or_compute(bytecode, run.key, &work.rel, run.options, analysis, compute),
+        None => compute(),
+    };
+    let hit = || run.cache.into_iter().for_each(Cache::record_memory_hit);
+    // A request that panics fails by itself. This is for what is around it.
+    let done = catch_unwind(AssertUnwindSafe(|| match memo {
+        Some(memo) => memo.get_or_compute(bytecode, hit, cached),
+        None => cached(),
+    }));
+    done.unwrap_or_else(|payload| {
+        let text = payload.downcast_ref::<String>().map(String::as_str);
+        let text = text.or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("<non-string payload>");
+        Err(format!("panicked: {text}"))
+    })
+}
+
+/// Whether nothing may lead the output of a script out of its folder.
+fn contained(run: &Run<'_>, work: &Work) -> bool {
+    run.analysis.is_some() || work.volt_export.is_some()
+}
+
+fn write(run: &Run<'_>, work: &Work, bytes: &[u8]) -> std::io::Result<()> {
+    if contained(run, work) {
+        publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none())
+    } else {
+        write_fresh(&work.output, bytes)
     }
 }
 
@@ -377,17 +305,16 @@ struct ScriptSidecar<'a> {
     #[serde(skip_serializing_if = "Option::is_none")]
     volt_export: Option<&'a VoltExportMetadata>,
     #[serde(flatten)]
-    analysis: &'a luau_lifter::upvalue_analysis::ScriptUpvalueAnalysis,
+    analysis: &'a ScriptUpvalueAnalysis,
 }
 
 fn write_analysis_sidecar(
     analysis_root: &Path,
     work: &Work,
-    key: u8,
-    options: EngineOptions,
+    run: &Run<'_>,
     bytecode: &[u8],
     source_bytes: &[u8],
-    analysis: &luau_lifter::upvalue_analysis::ScriptUpvalueAnalysis,
+    analysis: &ScriptUpvalueAnalysis,
 ) -> Result<AnalysisManifestEntry, String> {
     // The contained writer keeps the sidecar inside the root; the run checked
     // the root itself once.
@@ -401,13 +328,13 @@ fn write_analysis_sidecar(
     let source_sha256 = sha256_hex(source_bytes);
     let mut artifact_hasher = Sha256::new();
     artifact_hasher.update(bytecode);
-    artifact_hasher.update([key, analysis.bytecode_version]);
+    artifact_hasher.update([run.key, analysis.bytecode_version]);
     let bytecode_artifact_id = format!("sha256:{}", hex_digest(artifact_hasher.finalize()));
     let mut analysis_hasher = Sha256::new();
     analysis_hasher.update(bytecode_artifact_id.as_bytes());
     analysis_hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     analysis_hasher.update(analysis.schema_version.to_le_bytes());
-    analysis_hasher.update(options.bits().to_le_bytes());
+    analysis_hasher.update(run.options.bits().to_le_bytes());
     let analysis_id = format!("sha256:{}", hex_digest(analysis_hasher.finalize()));
     let sidecar = ScriptSidecar {
         export_id: &export_id,
@@ -424,7 +351,7 @@ fn write_analysis_sidecar(
         bytecode_sha256: &bytecode_sha256,
         source_sha256: &source_sha256,
         tovek_version: env!("CARGO_PKG_VERSION"),
-        decompile_option_bits: options.bits(),
+        decompile_option_bits: run.options.bits(),
         volt_export: work.volt_export.as_ref(),
         analysis,
     };
@@ -461,15 +388,4 @@ fn write_analysis_sidecar(
         function_count: analysis.functions.len(),
         volt_export: work.volt_export.clone(),
     })
-}
-
-/// Extract a human-readable message from a caught panic payload.
-pub(super) fn panic_message(payload: Box<dyn std::any::Any + Send>) -> String {
-    match payload.downcast::<String>() {
-        Ok(s) => format!("panicked: {s}"),
-        Err(p) => match p.downcast::<&'static str>() {
-            Ok(s) => format!("panicked: {s}"),
-            Err(_) => "panicked: <non-string payload>".to_string(),
-        },
-    }
 }

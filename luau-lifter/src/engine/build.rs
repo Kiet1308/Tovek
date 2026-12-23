@@ -24,7 +24,7 @@ mod tests;
 mod value;
 
 
-use super::{decide::*, program::{self, Program}, ssa::*, tree::*};
+use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
 
 /// A statement of a block that is still open.
@@ -145,7 +145,6 @@ impl Mark {
         let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
         tree.exprs.truncate(exprs);
         tree.expr_lines.truncate(exprs);
-        tree.reach.truncate(exprs);
         tree.args.truncate(args);
         tree.items.truncate(items);
         tree.parts.truncate(parts);
@@ -370,7 +369,7 @@ impl Builder<'_, '_> {
             self.tree.functions[self.function.index()].parameters = parameters;
         } else if ir.parameters != 0 {
             // A script has no list to name them in.
-            let all = self.push(Expr::VarArg, Lines::default());
+            let all = self.tree.leaf(Expr::VarArg);
             let values = self.list(&[all]);
             self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
         }
@@ -400,7 +399,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[local.index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(name.into());
+                    self.tree.texts.push(&name);
                 }
             }
         }
@@ -706,7 +705,7 @@ impl Builder<'_, '_> {
         let (How::Flag(var) | How::Further(var)) = tail.how;
         let flag = self.local_of(var);
         self.tree.locals[flag.index()].assigned = true;
-        let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
+        let (target, value) = (self.local(flag), self.tree.leaf(Expr::True));
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, Lines::default(), 1, false);
         // The loop the exit leaves is the innermost one around it.
@@ -731,7 +730,7 @@ impl Builder<'_, '_> {
         if let How::Flag(var) = tail.how
             && !tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var))
         {
-            let value = self.push(Expr::False, Lines::default());
+            let value = self.tree.leaf(Expr::False);
             let (names, values) = (self.names(&[self.local_of(var)]), self.list(&[value]));
             let stmt = Stmt::Declare { names, values };
             self.work.drafts.push(Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false });
@@ -878,7 +877,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn line(&self, op: OpId) -> u32 {
-        self.ir.about(op).0
+        if self.ir.foreign.is_empty() { self.ir.recorded(op) } else { self.ir.about(op).0 }
     }
 
     /// The lines of the operations of the statement so far.
@@ -907,7 +906,10 @@ impl Builder<'_, '_> {
             let (first, last) = self.ir.about(op);
             return Lines { first, last };
         }
+        // The words of one instruction have one line, and what stands between
+        // the first and the last of several lies between them.
         let op = self.ir.op(op);
-        Lines::of(&self.ir.lines[op.pc.index()..op.end.index()])
+        let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
+        if first == last { Lines::at(first) } else { Lines::of(&[first, last]) }
     }
 }

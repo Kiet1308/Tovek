@@ -1,8 +1,7 @@
-//! Immutable upvalue provenance extracted directly from Luau bytecode.
-//!
-//! This module deliberately runs before lifting/SSA. Later passes may rename,
-//! merge, materialize, or synthesize locals and closures, but they must never be
-//! asked to reconstruct the ordered VM slots or raw VAL/REF/UPVAL capture chain.
+//! The upvalues of every function: which slot is which variable of which
+//! function around it, and who reads and stores there. All of that is read off
+//! the bytecode alone ([`RawUpvalueAnalysis`]). The decompiler only adds what it
+//! called the variables, and where it printed the functions.
 
 use serde::{Deserialize, Serialize};
 use std::borrow::Cow;
@@ -279,11 +278,10 @@ pub struct ScriptUpvalueAnalysis {
     pub prototypes: Vec<PrototypeAnalysis>,
     pub functions: Vec<FunctionUpvalueAnalysis>,
     pub diagnostics: Vec<AnalysisDiagnostic>,
-    /// Additive V2 audit. Names are associated with binding IDs and exact input
-    /// origins; unmatched/ambiguous records remain in the denominator.
+    /// Every recorded name of a variable beside the one it is printed with.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub source_recovery: Option<serde_json::Value>,
-    /// Inferred local names and their evidence on the final binding graph.
+    /// Why each variable without a recorded name is called what it is.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub name_inference: Option<serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]

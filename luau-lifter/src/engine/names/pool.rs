@@ -1,0 +1,508 @@
+//! The words of a script, each once: two words are the same if their numbers
+//! are. The words the rules know ([`super::vocabulary`]) have the first
+//! numbers, in every script the same, so a rule compares a number and never
+//! text. What is derived from a word (its camel case, the noun a callee is
+//! named for) is remembered for the next time.
+
+use super::vocabulary::{self as w, KNOWN};
+use crate::engine::tree::{Text, Tree};
+
+/// A word of the [`Pool`]: equal numbers are equal words.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(in crate::engine::names) struct Word(pub u32);
+
+impl Word {
+    /// Its place in tables of the vocabulary, if it is there.
+    pub fn known(self) -> Option<usize> {
+        Some(self.0 as usize).filter(|&at| at < KNOWN.len())
+    }
+}
+
+/// The longest text that is looked at as a word. Only a recorded name may be
+/// longer, and that is not looked into.
+pub(super) const LONGEST: usize = 128;
+
+/// Where words are read from.
+#[derive(Clone, Copy)]
+pub(super) struct Source<'t> {
+    pub tree: &'t Tree,
+    pub strings: &'t [&'t [u8]],
+}
+
+impl<'t> Source<'t> {
+    pub fn bytes(self, text: Text) -> &'t [u8] {
+        self.tree.text(self.strings, text)
+    }
+
+    fn texts(self) -> usize {
+        self.strings.len() + self.tree.texts.len()
+    }
+}
+
+/// What a word looks like, as bits.
+pub(super) type Shape = u16;
+/// Starts with a capital, or a small letter.
+pub(super) const CAPITALIZED: Shape = 1;
+pub(super) const UNCAPITALIZED: Shape = 1 << 1;
+/// A name of Luau, no keyword.
+pub(super) const LEGAL: Shape = 1 << 2;
+/// No longer than [`LONGEST`].
+pub(super) const SHORT: Shape = 1 << 3;
+/// Ends in a digit.
+pub(super) const COUNTED: Shape = 1 << 4;
+/// `v`, `p`, counted or not: the variables nothing is known of.
+pub(super) const GENERATED: Shape = 1 << 5;
+/// It has small letters, capitals, `_`, digits, anything else.
+pub(super) const SMALL: Shape = 1 << 6;
+pub(super) const CAPITAL: Shape = 1 << 7;
+pub(super) const SCORE: Shape = 1 << 8;
+const DIGIT: Shape = 1 << 9;
+const OTHER: Shape = 1 << 10;
+
+const CLASSES: [Shape; 256] = {
+    let mut classes = [OTHER; 256];
+    let mut byte = 0;
+    while byte < 128 {
+        classes[byte] = match byte as u8 {
+            b'a'..=b'z' => SMALL,
+            b'A'..=b'Z' => CAPITAL,
+            b'0'..=b'9' => DIGIT,
+            b'_' => SCORE,
+            _ => OTHER,
+        };
+        byte += 1;
+    }
+    classes
+};
+
+/// What a text looks like. A word of the vocabulary may be a keyword besides.
+const fn shape(text: &[u8]) -> Shape {
+    let [first, rest @ ..] = text else { return 0 };
+    let starts = CLASSES[*first as usize];
+    let (mut later, mut last, mut at) = (0, starts, 0);
+    while at < rest.len() {
+        last = CLASSES[rest[at] as usize];
+        later |= last;
+        at += 1;
+    }
+    let mut shape = starts | later;
+    if starts == CAPITAL {
+        shape |= CAPITALIZED;
+    } else if starts == SMALL {
+        shape |= UNCAPITALIZED;
+    }
+    if shape & OTHER == 0 && starts != DIGIT {
+        shape |= LEGAL;
+    }
+    if text.len() <= LONGEST {
+        shape |= SHORT;
+    }
+    if last == DIGIT {
+        shape |= COUNTED;
+    }
+    if matches!(*first, b'v' | b'p') && later & !DIGIT == 0 {
+        shape |= GENERATED;
+    }
+    shape
+}
+
+/// So many bytes of a text are compared and hashed at once.
+const HEAD: usize = 24;
+
+/// A text ready to be looked for.
+#[derive(Clone, Copy)]
+struct Key {
+    /// Its first bytes, zero behind a shorter one.
+    head: [u64; 3],
+    hash: u64,
+}
+
+const fn head(text: &[u8]) -> [u64; 3] {
+    let mut head = [[0; 8]; 3];
+    let length = if text.len() < HEAD { text.len() } else { HEAD };
+    head.as_flattened_mut().split_at_mut(length).0.copy_from_slice(text.split_at(length).0);
+    [u64::from_le_bytes(head[0]), u64::from_le_bytes(head[1]), u64::from_le_bytes(head[2])]
+}
+
+impl Key {
+    const fn of(text: &[u8]) -> Self {
+        let first = head(text);
+        let mut hash = part(first, text.len());
+        let mut rest = text;
+        while rest.len() > HEAD {
+            rest = rest.split_at(HEAD).1;
+            hash = mixed(hash, part(head(rest), rest.len()));
+        }
+        Self { head: first, hash }
+    }
+}
+
+const fn part([a, b, c]: [u64; 3], length: usize) -> u64 {
+    folded(a ^ 0x9e37_79b9_7f4a_7c15, b ^ 0xa409_3822_299f_31d0)
+        ^ folded(c ^ 0x0824_8a19_5b8b_96b1, length as u64 ^ 0x517c_c1b7_2722_0a95)
+}
+
+/// Every bit of both comes to all bits of the outcome.
+const fn folded(a: u64, b: u64) -> u64 {
+    let wide = a as u128 * b as u128;
+    wide as u64 ^ (wide >> 64) as u64
+}
+
+/// Of a text. The table of [`super::learned`] is hashed with it when the
+/// program is built.
+pub(super) const fn hash(text: &[u8]) -> u64 {
+    Key::of(text).hash
+}
+
+pub(super) const fn mixed(hash: u64, more: u64) -> u64 {
+    folded(hash ^ more ^ 0x9e37_79b9_7f4a_7c15, 0x517c_c1b7_2722_0a95)
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    head: [u64; 3],
+    /// Its place in [`Pool::bytes`].
+    start: u32,
+    length: u32,
+    shape: Shape,
+}
+
+/// The vocabulary, and one above the place of each word by its hash.
+static WORDS: [Entry; KNOWN.len()] = {
+    let mut words = [Entry { head: [0; 3], start: 0, length: 0, shape: 0 }; KNOWN.len()];
+    let mut at = 0;
+    while at < KNOWN.len() {
+        let text = KNOWN[at].as_bytes();
+        let shape = if w::keyword(Word(at as u32)) { shape(text) & !LEGAL } else { shape(text) };
+        words[at] = Entry { head: head(text), start: 0, length: text.len() as u32, shape };
+        at += 1;
+    }
+    words
+};
+
+const PLACES: usize = 8192;
+
+static PLACED: [u16; PLACES] = {
+    let mut placed = [0; PLACES];
+    let mut at = 0;
+    while at < KNOWN.len() {
+        let mut slot = hash(KNOWN[at].as_bytes()) as usize % PLACES;
+        while placed[slot] != 0 {
+            slot = (slot + 1) % PLACES;
+        }
+        at += 1;
+        placed[slot] = at as u16;
+    }
+    placed
+};
+
+/// The word of the vocabulary a text is.
+fn known(text: &str, key: Key) -> Option<Word> {
+    let mut slot = key.hash as usize % PLACES;
+    while let Some(at) = PLACED[slot].checked_sub(1) {
+        let entry = &WORDS[usize::from(at)];
+        let same = entry.head == key.head && entry.length as usize == text.len();
+        if same && (text.len() <= HEAD || KNOWN[usize::from(at)] == text) {
+            return Some(Word(at.into()));
+        }
+        slot = (slot + 1) % PLACES;
+    }
+    None
+}
+
+/// A name as some rule gives it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) struct Own {
+    pub name: Word,
+    pub rank: u8,
+    /// It says what the thing is, not what was done to it (`merged`): only a
+    /// noun names what a list of them holds.
+    pub noun: bool,
+}
+
+impl Own {
+    pub fn new(name: Word, rank: u8) -> Self {
+        Self { name, rank, noun: true }
+    }
+}
+
+/// What is derived from words, one answer for each word.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(super) enum By {
+    Kept,
+    Camel,
+    Key,
+    Field,
+    Class,
+    Getter,
+    Maker,
+    Element,
+    Many,
+    Setter,
+    Variable,
+    Global,
+    Member,
+    Method,
+}
+
+/// So many answers are remembered, each at the one place its question has.
+const MEMOS: usize = 256;
+
+#[derive(Clone, Copy)]
+struct Memo {
+    /// [`w::NOTHING`] of no use of its own: nothing is derived from that.
+    word: Word,
+    by: By,
+    own: Option<Own>,
+}
+
+const NO_MEMO: Memo = Memo { word: w::NOTHING, by: By::Kept, own: None };
+
+/// Values by number, for few of the numbers at a time: to forget them costs no
+/// more than they did.
+pub(super) struct Sparse<T> {
+    /// One above the place in `all`, zero for none.
+    places: Vec<u32>,
+    all: Vec<(u32, T)>,
+}
+
+impl<T> Default for Sparse<T> {
+    fn default() -> Self {
+        Self { places: Vec::new(), all: Vec::new() }
+    }
+}
+
+impl<T: Copy> Sparse<T> {
+    pub fn clear(&mut self) {
+        for (number, _) in self.all.drain(..) {
+            self.places[number as usize] = 0;
+        }
+    }
+
+    /// The value of a number, `first` if it has none yet.
+    pub fn of(&mut self, number: u32, first: T) -> &mut T {
+        let at = number as usize;
+        if at >= self.places.len() {
+            self.places.resize((at + 1).next_power_of_two(), 0);
+        }
+        if self.places[at] == 0 {
+            self.all.push((number, first));
+            self.places[at] = self.all.len() as u32;
+        }
+        &mut self.all[self.places[at] as usize - 1].1
+    }
+}
+
+pub(super) struct Pool {
+    /// The words of the script behind those of the vocabulary.
+    words: Vec<Entry>,
+    bytes: String,
+    /// Open addressing over `words`, one above the index, zero for free.
+    slots: Vec<u32>,
+    /// By [`Text`]: the word it is, with [`WHOLE`] if that is only good as a
+    /// recorded name.
+    read: Vec<u32>,
+    /// By word: the text that spells it.
+    texts: Sparse<Option<Text>>,
+    memos: Vec<Memo>,
+    /// Where names are put together.
+    draft: String,
+}
+
+/// Set in [`Pool::read`]: a name longer than [`LONGEST`], or a text that is
+/// not read yet or no word at all.
+const WHOLE: u32 = 1 << 31;
+const UNREAD: u32 = u32::MAX;
+const NO_WORD: u32 = u32::MAX - 1;
+
+const FEWEST_SLOTS: usize = 256;
+
+impl Default for Pool {
+    fn default() -> Self {
+        Self {
+            words: Vec::new(),
+            bytes: String::new(),
+            slots: vec![0; FEWEST_SLOTS],
+            read: Vec::new(),
+            texts: Sparse::default(),
+            memos: vec![NO_MEMO; MEMOS],
+            draft: String::new(),
+        }
+    }
+}
+
+impl Pool {
+    /// Forgets the last script.
+    pub fn begin(&mut self, source: Source<'_>) {
+        self.forget();
+        self.texts.clear();
+        self.read.clear();
+        self.read.resize(source.texts(), UNREAD);
+    }
+
+    /// Forgets all words but those of the vocabulary.
+    pub fn forget(&mut self) {
+        if !self.words.is_empty() {
+            self.words.clear();
+            self.bytes.clear();
+            self.slots.clear();
+            self.slots.resize(FEWEST_SLOTS, 0);
+            self.memos.fill(NO_MEMO);
+        }
+    }
+
+    fn entry(&self, word: Word) -> &Entry {
+        match word.known() {
+            Some(at) => &WORDS[at],
+            None => &self.words[word.0 as usize - KNOWN.len()],
+        }
+    }
+
+    pub fn str(&self, word: Word) -> &str {
+        match word.known() {
+            Some(at) => KNOWN[at],
+            None => {
+                let entry = &self.words[word.0 as usize - KNOWN.len()];
+                &self.bytes[entry.start as usize..(entry.start + entry.length) as usize]
+            }
+        }
+    }
+
+    /// Whether a word has all of some looks.
+    pub fn is(&self, word: Word, shape: Shape) -> bool {
+        self.entry(word).shape & shape == shape
+    }
+
+    pub fn hash_of(&self, word: Word) -> u64 {
+        hash(self.str(word).as_bytes())
+    }
+
+    pub fn word(&mut self, text: &str) -> Word {
+        let key = Key::of(text.as_bytes());
+        known(text, key).unwrap_or_else(|| self.new_word(text, key))
+    }
+
+    /// The word of a text that is not in the vocabulary.
+    fn new_word(&mut self, text: &str, key: Key) -> Word {
+        let mask = self.slots.len() - 1;
+        let mut slot = key.hash as usize & mask;
+        while let Some(at) = self.slots[slot].checked_sub(1) {
+            let entry = &self.words[at as usize];
+            let word = Word(at + KNOWN.len() as u32);
+            if entry.head == key.head
+                && entry.length as usize == text.len()
+                && (text.len() <= HEAD || self.str(word) == text)
+            {
+                return word;
+            }
+            slot = (slot + 1) & mask;
+        }
+        let start = self.bytes.len() as u32;
+        self.bytes.push_str(text);
+        self.words.push(Entry { head: key.head, start, length: text.len() as u32, shape: shape(text.as_bytes()) });
+        self.slots[slot] = self.words.len() as u32;
+        let word = Word((KNOWN.len() + self.words.len()) as u32 - 1);
+        if self.words.len() * 2 > self.slots.len() {
+            self.spread();
+        }
+        word
+    }
+
+    /// Doubles the slots.
+    fn spread(&mut self) {
+        let mask = self.slots.len() * 2 - 1;
+        self.slots.clear();
+        self.slots.resize(mask + 1, 0);
+        for (at, entry) in self.words.iter().enumerate() {
+            let text = &self.bytes[entry.start as usize..(entry.start + entry.length) as usize];
+            let mut slot = hash(text.as_bytes()) as usize & mask;
+            while self.slots[slot] != 0 {
+                slot = (slot + 1) & mask;
+            }
+            self.slots[slot] = at as u32 + 1;
+        }
+    }
+
+    /// The word of the vocabulary a text is, [`w::NOTHING`] for any other.
+    pub fn known(&self, text: &str) -> Word {
+        known(text, Key::of(text.as_bytes())).unwrap_or(w::NOTHING)
+    }
+
+    /// Bytes as a word: nothing if they are no text or too many.
+    pub fn short(&mut self, text: &[u8]) -> Word {
+        match std::str::from_utf8(text) {
+            Ok(text) if text.len() <= LONGEST => self.word(text),
+            _ => w::NOTHING,
+        }
+    }
+
+    /// A text of the input as a word: nothing if it is too long for one.
+    #[inline]
+    pub fn read(&mut self, source: Source<'_>, text: Text) -> Word {
+        let known = self.read[text.index()];
+        if known & WHOLE == 0 { Word(known) } else { self.read_first(source, text) }
+    }
+
+    fn read_first(&mut self, source: Source<'_>, text: Text) -> Word {
+        if self.read[text.index()] == UNREAD {
+            let bytes = source.bytes(text);
+            let short = bytes.len() <= LONGEST;
+            let legal = short || super::words::legal(bytes);
+            self.read[text.index()] = match std::str::from_utf8(bytes) {
+                Ok(name) if legal => {
+                    let word = self.word(name);
+                    word.0 | if short { 0 } else { WHOLE }
+                }
+                _ if short => w::NOTHING.0,
+                _ => NO_WORD,
+            };
+        }
+        let read = self.read[text.index()];
+        if read & WHOLE == 0 { Word(read) } else { w::NOTHING }
+    }
+
+    /// A text of the input as a name, however long, if it is one.
+    pub fn spelled(&mut self, source: Source<'_>, text: Text) -> Option<Word> {
+        self.read(source, text);
+        let word = match self.read[text.index()] {
+            NO_WORD => return None,
+            word => Word(word & !WHOLE),
+        };
+        if !self.is(word, LEGAL) {
+            return None;
+        }
+        self.texts.of(word.0, None).get_or_insert(text);
+        Some(word)
+    }
+
+    /// The text that spells a word: one of the input, or a new one.
+    pub fn text(&mut self, word: Word, new: impl FnOnce(&str) -> Text) -> Text {
+        if let Some(text) = *self.texts.of(word.0, None) {
+            return text;
+        }
+        let text = new(self.str(word));
+        *self.texts.of(word.0, None) = Some(text);
+        text
+    }
+
+    /// A name that is put together from others, if `write` says it is one.
+    pub fn draft(&mut self, write: impl FnOnce(&Self, &mut String) -> bool) -> Option<Word> {
+        let mut draft = std::mem::take(&mut self.draft);
+        draft.clear();
+        let word = if write(self, &mut draft) { Some(self.word(&draft)) } else { None };
+        self.draft = draft;
+        word
+    }
+
+    /// What `work` derives from a word, which depends on nothing else.
+    pub fn derived(&mut self, by: By, word: Word, work: impl FnOnce(&mut Self, Word) -> Option<Own>) -> Option<Own> {
+        let at = (word.0 as usize ^ by as usize * 37) % MEMOS;
+        let memo = self.memos[at];
+        if memo.word == word && memo.by == by {
+            return memo.own;
+        }
+        let own = work(self, word);
+        self.memos[at] = Memo { word, by, own };
+        own
+    }
+}

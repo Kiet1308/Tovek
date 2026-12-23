@@ -1,7 +1,6 @@
-//! A call put back in the bytecode moves each argument to its slot. When a
-//! later argument is made from an earlier one (`pair(bi, bj, |bi.pos - bj.pos|)`),
-//! the code of the later one read the earlier where it no longer was, and got
-//! what that register held before (`vel`). Found by the EMI fuzzer.
+//! A call put back takes its arguments along. Where a later one is made from an
+//! earlier one (`pair(bi, bj, |bi.pos - bj.pos|)`) it reads what that one is, not
+//! what stood in its register before.
 //!
 //! The accompanying source was compiled with
 //! `luau-compile --binary -O2 -g1 --vector-lib=vector --vector-ctor=create`.

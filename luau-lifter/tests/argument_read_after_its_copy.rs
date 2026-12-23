@@ -1,13 +1,7 @@
-//! A call put back where its copy stood moves each argument to its slot of
-//! the call. One argument can be made from another where that one stood
-//! (`mix(high, low, 0, bit32.rshift(high, 1))`, with `high` a parameter of
-//! the function the call was itself inlined from): moved, the first leaves
-//! the function of the call in its old place, and the last argument read
-//! that. The check that leaves such a copy alone counted the reads of an
-//! instruction but not a MOVE out of the register, which is how the fallback
-//! of a FASTCALL takes its operand. An EMI campaign found it (seed 301,
-//! `murmur128_bit32` at -O2): `bit32.rshift` raised "number expected, got
-//! function".
+//! A call put back takes its arguments along. One of them can be made from
+//! another (`mix(high, low, 0, bit32.rshift(high, 1))`, where `high` is itself a
+//! parameter of a function that was copied around the call): each is read before
+//! anything stands in its place.
 //!
 //! The accompanying source was compiled with
 //! `luau-compile --binary --fflags=false -O2 -g1`.

@@ -31,7 +31,7 @@ fn a_function_made_on_every_turn_keeps_the_variable_it_was_given() {
     let bytecode = include_bytes!("fixtures/fresh_over_a_constant.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("return TRIES"), "{source}");
-    assert!(source.contains("\tlocal TRIES\n\tTRIES = 3\n"), "{source}");
+    assert!(source.contains("\tlocal TRIES = 3\n"), "{source}");
     assert!(source.contains("return 4\n"), "{source}");
 }
 

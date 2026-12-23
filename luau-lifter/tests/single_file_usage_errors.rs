@@ -1,10 +1,5 @@
-//! The single-file CLI reports a bad invocation instead of exiting silently.
-//!
-//! Its argument errors were `expect`/`panic!` calls, and the process-wide
-//! quiet panic hook (which keeps caught per-function panics off stderr)
-//! swallowed their messages: no arguments, an unknown flag, a missing flag
-//! value or an unreadable file all exited 101 with nothing printed
-//! (fr-dynamic F6). They now print the error and the usage line and exit 2.
+//! What a bad invocation of the command line says, and how it ends. The panic hook
+//! says nothing, so an `expect` there would end without a word.
 
 use std::process::Command;
 

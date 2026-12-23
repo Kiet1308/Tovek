@@ -49,7 +49,9 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    names: names::Workspace,
     tree: Tree,
+    print: print::Workspace,
 }
 
 #[derive(Default)]
@@ -87,6 +89,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
+        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
         ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
@@ -124,15 +127,19 @@ pub(in crate::engine) struct Calls {
     named: Vec<Named>,
     /// Of the functions they name: the upvalues their copies held.
     held: Vec<(ProtoId, u8)>,
+    /// See [`Ir::copied`].
+    copied: Vec<ProtoId>,
 }
 
 impl Calls {
     pub fn new(program: &Program, recovered: calls::Recovered) -> Self {
         let mut named = Vec::new();
         let mut held = Vec::new();
+        let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
                 held.extend(call.held.iter().map(|&slot| (call.helper, slot)));
+                helpers.extend(program.replaceable.then_some(call.helper));
                 match call.callee {
                     Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
@@ -147,7 +154,8 @@ impl Calls {
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
         held.sort_unstable();
-        Self { recovered, named, held }
+        helpers.sort_unstable();
+        Self { recovered, named, held, copied: helpers }
     }
 
     fn held_by(&self, helper: ProtoId) -> &[(ProtoId, u8)] {
@@ -194,7 +202,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text
@@ -227,7 +235,7 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique };
-    let names = timed(Stage::Names, || names::assign(&mut tree, &input));
+    let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -237,7 +245,7 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build, tree } = work;
+    let Workspace { planner, build, tree, .. } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
@@ -245,7 +253,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     };
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
-    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
+    let mut tree = std::mem::take(tree);
+    std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();

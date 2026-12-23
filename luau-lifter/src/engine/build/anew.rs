@@ -9,6 +9,9 @@
 //! of the variables is declared first and stored into behind that: `local tag`
 //! and `tag = 7`. For Luau it changes, and so the function is new.
 //!
+//! With full debug information a constant is a variable like others: Luau puts
+//! it into the function and gives it the variable too, if its code names it.
+//!
 //! Where the bytecode has one object at several places of a function, that has
 //! a name above all of them.
 
@@ -64,6 +67,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         let home = ProtoId(tree.functions[function.parent.index()].proto);
         program.function(home).instructions.get(function.pc as usize).map(|word| word.code)
     };
+    let full = program.chunk.functions.iter().any(|function| function.has_debug_info);
     // By function: whether Luau makes one object of it as the output stands.
     let mut one = vec![true; tree.functions.len()];
     let mut apart: Vec<Local> = Vec::new();
@@ -112,6 +116,18 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
                 said.push(local);
             }
         });
+        // Constants of a function or a loop, with a name.
+        let own = |local: &&Local| {
+            tree.locals[local.index()].constant && (local.index() >= top || inside.binary_search(local).is_ok())
+        };
+        let own: Vec<Local> = tree.bindings[takes.clone()].iter().filter(own).filter(|_| full).copied().collect();
+        if let Some(&first) = own.first() {
+            if !own.iter().any(|local| said.contains(local)) {
+                named.push((FnId(at as u32), first));
+            }
+            one[at] = false;
+            continue;
+        }
         let slots = program.slots(ProtoId(function.proto));
         let changes = tree.bindings[takes].iter().zip(slots).filter(|(local, _)| fixed.binary_search(local).is_err());
         // One that its code names, that changed in the source, and rather no
@@ -130,7 +146,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
             one[at] = false;
         }
     }
-    if apart.is_empty() {
+    if apart.is_empty() && named.is_empty() {
         return;
     }
     let mut added = Vec::new();

@@ -1,4 +1,4 @@
-//! Shapes of game scripts that failed whole or never finished (#10, #11, #12).
+//! Shapes of game scripts that once were refused, or never finished.
 //!
 //! Each `fixtures/<name>.luau` was compiled with Luau 0.745:
 //! `luau-compile --binary -O2 -g1 <name>.luau`.
