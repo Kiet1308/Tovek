@@ -163,14 +163,17 @@ impl Table {
         } else if let Shape::Template { waiting, last } = &mut self.shape
             && *waiting != 0
             && let StoreKey::Name(name) = store_key(ir, id)
-            && let Some(at) = place(ir, self.op, name, *last)
-            && *waiting >> at & 1 != 0
         {
-            *waiting &= !(1 << at);
-            *last = at;
-            if *waiting == 0 {
-                self.owned = self.stores;
-                self.closed = true;
+            // The template has every name of the literal. An exporting module
+            // stores its classes in between.
+            let Some(at) = place(ir, self.op, name, *last) else { return false };
+            if *waiting >> at & 1 != 0 {
+                *waiting &= !(1 << at);
+                *last = at;
+                if *waiting == 0 {
+                    self.owned = self.stores;
+                    self.closed = true;
+                }
             }
         }
         if direct && self.direct + 1 == self.stores {

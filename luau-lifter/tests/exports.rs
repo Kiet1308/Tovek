@@ -59,3 +59,12 @@ fn a_class_extends_a_field_of_what_is_exported() {
     let source = text(include_bytes!("fixtures/exports_base.luaubc"));
     has(&source, "\nlocal lib2 = lib\nexport class Derived extends lib2.Base\nend\n");
 }
+
+/// `-O0 -g1`. Luau stores the class first, and the template of the table has
+/// only the function.
+#[test]
+fn a_class_is_stored_between_the_entries_of_the_template() {
+    let source = text(include_bytes!("fixtures/exports_between.luaubc"));
+    has(&source, "export function clamp(");
+    has(&source, "\nexport class Slider\n\tpublic value\n");
+}
