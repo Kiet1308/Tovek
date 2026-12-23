@@ -80,7 +80,7 @@ fn a_table_its_later_stores_size_prints_empty() {
     let source = decompile(TABLE_SHAPE);
     // Luau sizes `local t = {}` from the stores after it: no `nil` items.
     assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal list = {}\n"), "{source}");
-    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
+    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result2 = {}\n"), "{source}");
     assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n\tlist[2] = p\n"), "{source}");
 }
 
@@ -97,9 +97,9 @@ fn copies_folded_for_constant_arguments_are_calls_again() {
     let source = decompile(FOLDED_ARGUMENTS);
     // Dropped arms, folded arithmetic and comparisons, stores folded into
     // the constructor, and spread arms: each copy is its call.
-    for call in ["local v = collect(1, nil, 3) -- inferred equivalent call",
+    for call in ["local result = collect(1, nil, 3) -- inferred equivalent call",
         "in pairs(collect(\"x\", \"y\", \"z\")) do -- inferred equivalent call",
-        "local v2 = fill(3) -- inferred equivalent call",
+        "local result2 = fill(3) -- inferred equivalent call",
         "local counted2 = counted(4) -- inferred equivalent call"]
     {
         assert!(source.contains(call), "{call}\n{source}");
@@ -134,7 +134,7 @@ fn a_select_returning_a_call_is_a_call_where_one_value_is_taken() {
     let source = decompile(SELECT_IN_EXPRESSION);
     // `not c and 1 or part:GetScale()` is the copy of `if c then return
     // part:GetScale() end return 1` taking one value.
-    assert!(source.contains("\tlocal v2 = speed / getScale() -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("\tlocal ratio = speed / getScale() -- inferred equivalent call\n"), "{source}");
 }
 
 #[test]
@@ -244,13 +244,13 @@ fn a_function_literal_writing_captured_parameters_is_its_factory_call() {
         assert!(source.contains(call), "{call}\n{source}");
     }
     // The module table is called through, not inlined: no `({ ... }).Init()`.
-    assert!(source.contains("\nlocal v = functions.Init()\n"), "{source}");
+    assert!(source.contains("\nlocal result = functions.Init()\n"), "{source}");
 }
 
 #[test]
 fn an_allocation_past_nil_padding_is_the_call_that_makes_it() {
     let source = decompile(OVER_PADDING);
-    assert!(source.starts_with("local function build(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n"), "{source}");
+    assert!(source.starts_with("local function build(flag) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n"), "{source}");
     // The call Luau inlined with a constant `false` allocates and stores nothing.
     assert!(source.contains("print(#build(false)) -- inferred equivalent call"), "{source}");
 }
@@ -323,7 +323,7 @@ fn a_value_capture_is_not_the_current_value_after_register_reuse() {
     // where the source makes it. The later inlined region returns the
     // phi-selected input and stays a select, not a second `captured()`.
     assert_eq!(source.matches("captured()").count(), 2, "{source}");
-    assert!(source.contains("if p2 then v else p"), "{source}");
+    assert!(source.contains("if flag then v else p"), "{source}");
 }
 
 #[test]
@@ -392,13 +392,10 @@ fn nested_and_adjacent_copies_are_all_calls() {
     let source = decompile(NESTED_COPIES);
     // Copies side by side on the helper's line, their constant arguments
     // between them, and the last one an argument itself.
-    assert!(source.contains("local v2 = vec(nextNumber(-2, 2), nextNumber(-2, 2), nextNumber(-2, 2)) -- inferred equivalent call
-"), "{source}");
-    assert!(source.contains("local v3 = vec(nextNumber(-4, 4), nextNumber(-4, 4), nextNumber(-4, 4)) -- inferred equivalent call
-"), "{source}");
+    assert!(source.contains("local result = vec(nextNumber(-2, 2), nextNumber(-2, 2), nextNumber(-2, 2)) -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("local result2 = vec(nextNumber(-4, 4), nextNumber(-4, 4), nextNumber(-4, 4)) -- inferred equivalent call\n"), "{source}");
     // A copy opening with copies inside it, its own first line folded away.
-    assert!(source.contains("return p + v2.x + v3.z, wobble(p, 3) -- inferred equivalent call
-"), "{source}");
+    assert!(source.contains("return p + result.x + result2.z, wobble(p, 3) -- inferred equivalent call\n"), "{source}");
     assert!(source.contains("local function nextNumber(a, b) -- 7 equivalent calls inferred from this helper
 "), "{source}");
 }
@@ -458,8 +455,7 @@ fn a_caller_declaration_inside_a_copy_leaves_it_whole() {
     let source = decompile(INTERLEAVED_DECLARATION);
     assert!(source.contains("= math.max(hashInt(text, 3) % 10000 / 10000 - 0.5, 0, hashInt(text, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
-    assert!(source.contains("local v3 = hashInt(text, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call
-"), "{source}");
+    assert!(source.contains("local v2 = hashInt(text, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call\n"), "{source}");
 }
 
 #[test]
@@ -623,7 +619,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(sum * 100 + 0.5) / 100) -- inferred equivalent call\n",
         "\tlocal clamped = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
-        "\tlocal current = if p3 then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
+        "\tlocal current = if flag then clamp(p, p2, v.DefaultZoom) or v.DefaultZoom else v.DefaultZoom -- inferred equivalent call\n"]
     {
         assert!(source.contains(line), "{line}\n{source}");
     }
@@ -632,7 +628,7 @@ fn an_and_or_chain_testing_its_value_reads_as_that_value() {
 #[test]
 fn a_select_kept_in_its_default_reads_as_and_or() {
     let source = decompile(VALUE_CHAIN_KEEPS_TARGET);
-    for line in ["\treturn success and result or p2\n",
+    for line in ["\treturn success and result or p\n",
         "safeEnum(v, data.Mode, v.Loop) -- inferred equivalent call\n",
         "Mode = safeEnum(v, data.FlipbookMode), -- inferred equivalent call\n"]
     {

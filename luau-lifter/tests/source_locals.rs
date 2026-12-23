@@ -11,11 +11,11 @@ fn locals_and_returns_stand_as_in_the_source() {
         .expect("fixture decompiles");
     for lines in [
         "\tlocal players = object:GetPlayers()\n\n\tif #players == 0 then\n\t\treturn\n\tend\n",
-        "\tlocal v = object:Create(p, { Size = p.Size })\n\tv:Play()\n\tobject:Create(p, { Color = p.Color }):Play()\n",
+        "\tlocal result = object:Create(p, { Size = p.Size })\n\tresult:Play()\n\tobject:Create(p, { Color = p.Color }):Play()\n",
         "\tif not self:Has() then\n\t\tModule.set(self, value)\n\t\treturn\n\tend\n\n\tself.value = value\n",
         "\tif self:Has() then\n\t\tModule.set(self, value)\n\telse\n\t\tself.value = value\n\t\tself.open()\n\tend\n",
         "\t\treturn false\n\tend\n\treturn true\n",
-        "\tif p then\n\t\treturn p2.a\n\telseif p2 then\n\t\treturn p2.b\n\tend\n\treturn nil\n",
+        "\tif flag then\n\t\treturn p.a\n\telseif p then\n\t\treturn p.b\n\tend\n\treturn nil\n",
         "\tif p == 1 then\n\t\treturn p2.a\n\tend\n\n\tif p == 2 then\n\t\treturn p2.b\n\tend\n\treturn nil\n",
         "\tif p2 == nil then\n\t\tp2 = \"Button\"\n\tend\n",
         "\tlocal v = value\n\tif v ~= nil then\n\t\tv = v[key]\n\tend\n\treturn v\n",
@@ -25,7 +25,7 @@ fn locals_and_returns_stand_as_in_the_source() {
         "\t\ttrivia ..= Module.doubled(data.text)\n\telse\n\t\treturn Module.exhausted(data.style)\n\tend\n\treturn trivia .. Module.trivia(data.trailing, p)\n",
         "\tlocal value2 = if object.hovering then value + p else value - p\n\n\tlocal fill = math.clamp(value2, 0, 1)\n",
         "\t\tv, v2 = Module.step(v, p2)\n",
-        "\tlocal v3 = v2.k + 1\n\tcallback2(v3, v3)\n",
+        "\tlocal v = result2.k + 1\n\tcallback2(v, v)\n",
         "\treturn p == nil or p2 ~= nil and p == p2\n",
         "\treturn not isNull(p, p2.z) -- inferred equivalent call\n",
         "\tlocal v = p or p2 == nil and Module.find(p2)\n",

@@ -49,7 +49,7 @@ fn a_group_too_long_for_a_line_opens() {
 /// variable.
 #[test]
 fn a_call_that_may_give_more_keeps_its_name() {
-    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\tlocal v = object:Find(p)\n\treturn v\n");
+    has(&text(include_bytes!("fixtures/reads_well.luaubc")), "\tlocal result = object:Find(p)\n\treturn result\n");
 }
 
 /// No line tells anything here.

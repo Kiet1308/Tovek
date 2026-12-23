@@ -56,7 +56,7 @@ fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
 #[test]
 fn a_comparison_begins_with_what_is_tested() {
     has("\t\tif distance >= data.near and distance < minDistance then\n");
-    has("\tif v > data.MaxAge or data.now() - v >= p2 then\n");
+    has("\tif difference > data.MaxAge or data.now() - difference >= p2 then\n");
     has("\t\treturn data.weight(a) > data.weight(b)\n");
 }
 
@@ -91,7 +91,7 @@ fn a_loop_written_out_is_a_loop_without_lines() {
     for part in [
         "\nlocal function fn2(buf, offset, item) -- 1 equivalent call inferred from this helper\n",
         "\n\tfor i = 0, 7 do\n\t\tfn2(buf, i * 4, list[i + 1]) -- inferred equivalent call\n\tend\n",
-        "\n\tfor i = 0, 3 do\n\t\tp[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
+        "\n\tfor i = 0, 3 do\n\t\tlist2[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
     ] {
         assert!(source.contains(part), "no\n{part}\nin\n{source}");
     }

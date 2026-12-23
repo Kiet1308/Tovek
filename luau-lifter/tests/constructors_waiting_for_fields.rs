@@ -17,7 +17,7 @@ fn a_constructor_waiting_for_a_field_is_printed_whole() {
          \t\t\tblue_skirt = { price = callback(2), skin = \"blue\", since = callback2() },\n\
          \t\t},\n\t\ttotal = callback(3),\n\t}\nend\n",
         // Nor are a branch that gives a value and the local holding it.
-        "\t\tToolbar = if p2\n\t\t\tthen createElement(Toolbar, {\n\
+        "\t\tToolbar = if flag\n\t\t\tthen createElement(Toolbar, {\n\
          \t\t\t\tOrder = 1,\n\t\t\t\tLogs = p.Logs or {},\n\t\t\t\tClear = p.OnClear,\n\
          \t\t\t})\n\t\t\telse nil,\n",
         "\t\tCompress = if data.options and data.options.decompress == false\n\
