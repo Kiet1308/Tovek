@@ -106,6 +106,11 @@ impl Builder<'_, '_> {
         if only && self.program.exact {
             self.work.folded.note(local, self.tree.expr(expr));
         }
+        self.tree.locals[local.index()].constant = only
+            && matches!(
+                self.tree.expr(expr),
+                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+            );
         match self.tree.expr(expr) {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;

@@ -8,6 +8,7 @@
 //! blocks that are still open wait on one stack; a block that ends takes its
 //! own off the top of it.
 
+mod anew;
 mod call;
 mod closure;
 mod folded;
@@ -23,7 +24,7 @@ mod tests;
 mod value;
 
 
-use super::{decide::*, program::Program, ssa::*, tree::*};
+use super::{decide::*, program::{self, Program}, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
 
 /// A statement of a block that is still open.
@@ -120,6 +121,8 @@ pub(in crate::engine) struct Workspace {
     /// the word there, and the variable.
     tables: Vec<(FnId, Pc, Local)>,
     lost: lost::Lost,
+    /// Functions that stand at one more place each.
+    again: Vec<FnId>,
 }
 
 /// How long the arrays of a tree are.
@@ -158,6 +161,7 @@ impl Mark {
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
+        work.again.retain(|function| function.index() < functions);
         work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
     }
@@ -177,6 +181,7 @@ impl Workspace {
         self.hints.clear();
         self.folded.begin(program);
         self.lost.clear(program.protos.len());
+        self.again.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         tree.begin(program.distinct_lines != 0);
@@ -185,6 +190,8 @@ impl Workspace {
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        anew::once(tree, &mut self.again);
+        anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
     }
 }
