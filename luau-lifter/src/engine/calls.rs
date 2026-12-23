@@ -307,6 +307,8 @@ struct Known {
     likeness: OnceCell<u64>,
     /// See [`Finder::has_name`].
     named: OnceCell<bool>,
+    /// See [`Finder::ends`].
+    ends: OnceCell<Pc>,
     /// How it goes on, as it is and with its calls put back.
     shapes: [OnceCell<Box<Shape>>; 2],
 }
@@ -1047,7 +1049,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
-            return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
+            let there = made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
+            return there && side.ir.op(op).pc < self.ends(helper);
         }
         let mut inner = caller;
         loop {
@@ -1055,10 +1058,27 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if site.home == creation.home {
                 let Some(home) = self.raw(site.home) else { return false };
                 return made(home, named).zip(made(home, site.pc))
-                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site));
+                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site))
+                    && site.pc < self.ends(helper);
             }
             inner = site.home;
         }
+    }
+
+    /// The first word behind the scope of a function: something else goes into
+    /// the register of its variable, or a call has its frame there.
+    fn ends(&self, id: ProtoId) -> Pc {
+        *self.known[id.index()].ends.get_or_init(|| {
+            let Some((made, home)) = self.site(id).and_then(|site| Some((site, self.raw(site.home)?))) else { return Pc(0) };
+            let ir = &home.ir;
+            let made = ir.by_pc[self.member(id).filter(|_| !self.has_name(id)).map_or(made.pc, |member| member.0).index()];
+            let reg = ir.value(ValueId(ir.op(made).writes.start)).reg;
+            let over = |op: &&ssa::Op| {
+                ir.values[op.writes.range()].iter().any(|value| value.reg == reg)
+                    || op.code == LOP_CALL && op.form != Form::Dead && ir.code[op.pc.index()].a <= reg.0
+            };
+            ir.ops[made.index() + 1..].iter().find(over).map_or(Pc(u32::MAX), |op| op.pc)
+        })
     }
 
     /// One number for all functions with the same code on the same variables.
