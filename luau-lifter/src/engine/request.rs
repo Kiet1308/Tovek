@@ -17,6 +17,17 @@ use std::cell::RefCell;
 
 thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(); }
 
+/// The storage a thread keeps is as large as its largest script needs, some
+/// 200 bytes for a word. That of a larger one than this is given back: few are,
+/// and with many threads it would add up.
+const KEPT_WORDS: usize = 16 << 10;
+
+fn give_back(work: Box<Workspace>, words: usize) {
+    if words <= KEPT_WORDS {
+        WORK.set(Some(work));
+    }
+}
+
 pub(super) fn run<'a>(
     request: Request<'a>,
     limits: Limits,
@@ -45,6 +56,7 @@ pub(super) fn run<'a>(
     if facts.hidden && names_the_environment(&chunk) {
         return Err(DecompileFailure::message("a global name no identifier spells, in a chunk that names getfenv or setfenv"));
     }
+    let words = facts.expansion.words;
     let settings = Settings {
         key: request.encode_key,
         script: request.script_name,
@@ -63,12 +75,12 @@ pub(super) fn run<'a>(
     let mut work = WORK.take().unwrap_or_default();
     if !request.analysis && report.is_none() && !stats::enabled() {
         let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
-        WORK.set(Some(work));
+        give_back(work, words);
         return done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal);
     }
     let brief = options.compact_annotations;
     let done = run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, &mut work));
-    WORK.set(Some(work));
+    give_back(work, words);
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
             report.functions = vec![Route::refused(&chunk, proto, fault.pc, fault.reason)];
