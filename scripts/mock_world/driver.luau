@@ -487,7 +487,8 @@ for k, f in lib.utf8 do
 end
 for k, f in lib.table do
 	lib.table[k] = function(t, ...)
-		if ismock(t) then
+		-- `pack` takes values and no table.
+		if ismock(t) and k ~= "pack" then
 			if k == "unpack" then
 				return index(t, 1), index(t, 2)
 			end

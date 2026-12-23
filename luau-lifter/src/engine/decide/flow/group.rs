@@ -411,11 +411,12 @@ impl Flow<'_, '_> {
         loop {
             let next = part.last + 1;
             if let Exit::Value { tests, edge, .. } = part.exit {
-                // Behind a constant that decides, Luau leaves operands nothing runs.
+                // Behind a constant that decides, Luau leaves operands nothing runs. The
+                // end of a loop that never goes round is none of them.
                 let join = self.target(edge);
                 if tests
                     && self.ir.blocks[next as usize..join as usize].iter().all(|block| !block.live)
-                    && !self.work.barrier[join as usize]
+                    && !self.work.barrier[next as usize..=join as usize].contains(&true)
                     && self.entered_only(join, block, part.last)
                 {
                     return self.go_on(block, part, join, given);

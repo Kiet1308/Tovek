@@ -73,4 +73,35 @@ function drawn.stored_by_the_handler(use)
 	use((only(half ^ 2)))
 end
 
+-- The end of a loop that never goes round lies between the arms and what follows.
+function drawn.chosen_before_a_break(ask, some, x)
+	repeat
+		if some then
+			ask(1)
+		end
+		repeat
+			if x then
+				some = true
+			else
+				some = false
+			end
+			break
+		until ask(2)
+	until ask(3) or nil
+end
+
+-- Each `return` stands behind the close of the variable it reads: no jump.
+function drawn.returns_of_a_shared_variable(ask)
+	local count = 1
+	ask(function()
+		count += 1
+	end)
+	if ask(1) then return count else ask(2) return count end
+end
+
+-- `twice` is gone where the last line begins, so that one is no call of it.
+function drawn.gone_behind_its_arm(ask)
+	if ask then local function twice() return Item, Item end else return nil end local again = ask(function() ask((Item)) end)
+end
+
 print(drawn)

@@ -1097,8 +1097,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 let made = ir.by_pc[self.name_of(id)?.index()];
                 let value = ir.op(made).writes.range().next().map_or_else(|| ir.operands(made)[0], |value| ValueId(value as u32));
                 let reg = ir.value(value).reg;
-                let mut behind = ir.ops[made.index() + 1..].iter();
-                behind.find(|op| ir.values[op.writes.range()].iter().any(|value| value.reg == reg)).map(|op| op.pc)
+                // Or a call has its frame there.
+                let over = |op: &&ssa::Op| {
+                    ir.values[op.writes.range()].iter().any(|value| value.reg == reg)
+                        || op.code == LOP_CALL && op.form == Form::Plain && ir.code[op.pc.index()].a <= reg.0
+                };
+                ir.ops[made.index() + 1..].iter().find(over).map(|op| op.pc)
             };
             end().unwrap_or(Pc(u32::MAX))
         })
