@@ -361,8 +361,9 @@ fn a_fast_path_with_other_arguments_is_refused() {
     let one = |read: u8| one_with(0, abc(LOP_FASTCALL1, 40, read, 3));
     assert!(decompile(&one(0), 1, None).is_ok());
     assert!(decompile(&one(1), 1, None).unwrap_err().contains("other arguments"));
-    // One that ends before the call, and one that leaves out more than loads.
-    for (at, word) in [(0, abc(LOP_FASTCALL1, 40, 0, 2)), (1, abc(LOP_NOT, 3, 0, 0))] {
+    // One that ends before the call, one that leaves out more than loads, and
+    // one whose call calls what was there before.
+    for (at, word) in [(0, abc(LOP_FASTCALL1, 40, 0, 2)), (1, abc(LOP_NOT, 3, 0, 0)), (2, ad(LOP_GETIMPORT, 3, 1))] {
         let error = decompile(&one_with(at, word), 1, None).unwrap_err();
         assert!(error.contains("fast path of a call"), "{error}");
     }

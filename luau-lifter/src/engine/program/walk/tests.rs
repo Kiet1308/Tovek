@@ -137,7 +137,8 @@ fn open_calls_cannot_cross_operations_without_a_tuple_order_proof() {
         assert!(check(code, vec![]).is_ok());
     }
     assert!(check(vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_CLOSEUPVALS, 0, 0, 0),
-        bc(LOP_FASTCALL, 0, 0, 0), bc(LOP_CALL, 0, 0, 0), ret()], vec![]).is_ok());
+        bc(LOP_FASTCALL, 0, 0, 2), import_into(0), nop(), bc(LOP_CALL, 0, 0, 0), ret()],
+        vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
     // `assert(f())`: the fallback loads only the consuming CALL's callee.
     let fallback = |target| vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_FASTCALL, 1, 0, 2), import_into(target), nop(),
         bc(LOP_CALL, 0, 0, 0), ret()];

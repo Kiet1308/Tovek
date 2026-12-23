@@ -93,19 +93,22 @@ impl<'c> Walk<'c> {
     }
 
     /// Whether a call follows, and before it nothing but the loads of what it
-    /// calls and passes: the fast path leaves that out.
+    /// calls and passes: the fast path leaves that out. What it calls is one.
     fn only_loads(&self, pc: usize, word: Word) -> bool {
         let call = pc + 1 + usize::from(word.c);
+        let Some(&Word { code: LOP_CALL | LOP_CALLFB, a: callee, .. }) = self.code.get(call) else { return false };
         let mut at = pc + 1 + usize::from(word.code.has_aux());
+        let mut named = false;
         while at < call {
             match self.code.get(at) {
                 Some(next) if LOADS.has(next.code) && (next.code, next.c != 0) != (LOP_LOADB, true) => {
+                    named |= next.a == callee;
                     at += 1 + usize::from(next.code.has_aux());
                 }
                 _ => return false,
             }
         }
-        at == call && self.code.get(call).is_some_and(|call| matches!(call.code, LOP_CALL | LOP_CALLFB))
+        at == call && named
     }
 
     /// Whether the fast path of a builtin takes registers or a constant that the
