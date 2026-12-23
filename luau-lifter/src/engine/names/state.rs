@@ -66,6 +66,7 @@ impl Namer<'_> {
         }
         // `local success, result = load()`
         if best.rank() == 0
+            && only == NONE
             && binding.stores == 1
             && let Some(&store) = self.census.uses(local).iter().find(|used| used.writes())
             && store.has(RESULT)

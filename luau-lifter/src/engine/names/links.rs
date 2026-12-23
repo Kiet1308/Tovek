@@ -185,7 +185,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         }
     }
     for at in 0..namer.on.elements.len() {
-        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 34) {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 34, SETTLED) {
             links.of(collection)[3].hear(WRITTEN, Some(named), namer.pool);
         }
     }
@@ -250,7 +250,9 @@ impl Namer<'_> {
 
     /// The collection a variable is one of, and what the name of that one says
     /// the collection is: `childNames` if a loop takes each `childName` out.
-    pub(super) fn taken_out_of(&mut self, one: Local, least: u8) -> Option<(Local, Named)> {
+    /// `least`: the rank that takes, `below`: which one the collection has not
+    /// reached yet.
+    pub(super) fn taken_out_of(&mut self, one: Local, least: u8, below: u8) -> Option<(Local, Named)> {
         let named = self.on.named[one.index()];
         if named.rank < least {
             return None;
@@ -267,7 +269,7 @@ impl Namer<'_> {
             },
             _ => return None,
         };
-        let from = self.local(from).filter(|from| self.on.named[from.index()].rank < SETTLED)?;
+        let from = self.local(from).filter(|from| self.on.named[from.index()].rank < below)?;
         // A list of instances is one of more than anything.
         let kind = named.name == w::instance || least < 34 && matches!(named.name, w::key | w::item);
         if super::state::vague(self.pool, named.name) && !kind {

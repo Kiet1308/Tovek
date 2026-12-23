@@ -399,9 +399,7 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
     // loop calls the things in it, or by the kind of its keys. And what a
     // function gives is told by its name or by the text it is given.
     for at in 0..namer.on.elements.len() {
-        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 1)
-            && namer.on.named[collection.index()].rank == 0
-        {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 1, 1) {
             namer.rename(collection, Named { rank: KIND, why: Reason::Habit, ..named });
         }
     }
