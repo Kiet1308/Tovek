@@ -23,7 +23,7 @@ not the one closest to what the author may have written.
 
 | Stage | In | Out | What it settles |
 |---|---|---|---|
-| `input` | bytes | a checked chunk | What Luau never writes, and what no source says, is refused here. No later stage asks whether an index or a register exists. |
+| `input` | bytes | a checked chunk | What Luau never writes, and what no source says, is refused here. No later stage asks whether an index or a register exists. Once a script was refused, `layout.rs` puts blocks that somebody moved back in the order of the compiler, and it is tried again. |
 | `program` | chunk | `Program` | What no function tells alone: where each is made, its upvalues, its lines, which globals are the libraries. Gathered in the walk that checks the chunk. |
 | `calls` | `Program` | `Recovered` | Which code is a copy of a small function that `-O2` put in place of a call. Proven operation by operation. |
 | `ssa` | one function and its calls | `Ir` | Registers become values. One step of the program is one operation: a method call, a library call with its fast path, a call that was put back. |

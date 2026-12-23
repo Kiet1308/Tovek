@@ -3,10 +3,11 @@
 
 mod graph;
 mod guards;
+mod layout;
 
 use super::{
     Limits, budget,
-    program::{Facts, GUARDED, Refused, facts},
+    program::{Facts, GUARDED, MISPLACED, Refused, facts},
     stages::{Stage, timed},
 };
 use crate::{
@@ -15,6 +16,7 @@ use crate::{
 };
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
+pub(super) use layout::mend;
 
 /// A chunk Luau could have written, and what the check of it saw.
 pub(super) struct VerifiedChunk<'a> {
@@ -56,6 +58,7 @@ impl<'a> Input<'a> {
                 let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 Ok(Facts { guarded, ..facts(&chunk)? })
             }
+            Err(refused) if refused.code == MISPLACED && mend(&mut chunk) => facts(&chunk).map_err(|_| refused),
             other => other,
         }).map_err(|refused| rejected(refused.code, refused.message))?;
         facts.expansion.admit(limits)?;

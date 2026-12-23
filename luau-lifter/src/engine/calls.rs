@@ -307,6 +307,8 @@ struct Known {
     likeness: OnceCell<u64>,
     /// See [`Finder::has_name`].
     named: OnceCell<bool>,
+    /// See [`Finder::scope_end`].
+    ended: OnceCell<Pc>,
     /// How it goes on, as it is and with its calls put back.
     shapes: [OnceCell<Box<Shape>>; 2],
 }
@@ -854,9 +856,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     continue;
                 }
             }
-            // Of many functions that do the same the first from each scope is
-            // enough: a script may have thousands.
+            // A script may have thousands of them, but few are there at a place.
             turns += 1;
+            if turns > SOME && !self.lines && !self.in_scope(id, start.helper, side.ir.op(here).pc) {
+                continue;
+            }
+            // Of many that do the same the first from each scope is enough.
             let like_of = |start: &Start| {
                 let site = self.site(start.helper).map(|site| site.home);
                 (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
@@ -905,6 +910,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 }
                 continue;
             };
+            if !self.in_scope(id, start.helper, side.ir.op(here).pc) {
+                continue;
+            }
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -1043,11 +1051,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// there. A function that is never stored in anything but its variable
     /// stays what it is.
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
-        let Some(&creation) = self.site(helper) else { return false };
-        // A table has a name behind its constructor, and the functions in there
-        // cannot call each other through it.
-        let named = if self.has_name(helper) { Some(creation.pc) } else { self.member(helper).map(|member| member.2) };
-        let Some(named) = named else { return false };
+        let (Some(&creation), Some(named)) = (self.site(helper), self.name_of(helper)) else { return false };
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
@@ -1063,6 +1067,41 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             inner = site.home;
         }
+    }
+
+    /// The last word of what gives a function its name. A table has one behind
+    /// its constructor, and the functions in there cannot call each other
+    /// through it.
+    fn name_of(&self, id: ProtoId) -> Option<Pc> {
+        if self.has_name(id) { self.site(id).map(|site| site.pc) } else { self.member(id).map(|member| member.2) }
+    }
+
+    /// Whether the variable of a function is there at a word of another one, as
+    /// far as registers tell.
+    fn in_scope(&self, caller: ProtoId, helper: ProtoId, mut place: Pc) -> bool {
+        let Some(&Creation { home, pc, .. }) = self.site(helper) else { return false };
+        let mut inner = caller;
+        while inner != home {
+            let Some(site) = self.site(inner) else { return false };
+            (inner, place) = (site.home, site.pc);
+        }
+        pc < place && place < self.scope_end(helper)
+    }
+
+    /// Where the register of a function goes to something else: there it is no
+    /// variable any more.
+    fn scope_end(&self, id: ProtoId) -> Pc {
+        *self.known[id.index()].ended.get_or_init(|| {
+            let end = || {
+                let ir = &self.raw(self.site(id)?.home)?.ir;
+                let made = ir.by_pc[self.name_of(id)?.index()];
+                let value = ir.op(made).writes.range().next().map_or_else(|| ir.operands(made)[0], |value| ValueId(value as u32));
+                let reg = ir.value(value).reg;
+                let mut behind = ir.ops[made.index() + 1..].iter();
+                behind.find(|op| ir.values[op.writes.range()].iter().any(|value| value.reg == reg)).map(|op| op.pc)
+            };
+            end().unwrap_or(Pc(u32::MAX))
+        })
     }
 
     /// One number for all functions with the same code on the same variables.
@@ -1227,7 +1266,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let block = ir.block(ir.op(start).block).ops.start;
         let first = (block..start.0).rev().take_while(|&op| side.alone(OpId(op))).last().unwrap_or(start.0);
         for op in (first..end.0).map(OpId).filter(|&op| ir.op(op).code == LOP_MOVE) {
-            let value = ValueId(ir.op(op).writes.start);
+            // Code nothing leads to writes no value.
+            let Some(value) = ir.op(op).writes.range().next().map(|value| ValueId(value as u32)) else { continue };
             let reader = ir.value(value).reader;
             if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
                 continue;

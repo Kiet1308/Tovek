@@ -512,6 +512,16 @@ impl Ir<'_> {
         a == b || self.lands(a) == self.lands(b)
     }
 
+    /// Whether the word before a block gives registers back, and from which on.
+    /// Then none of them has a cell in the block, however control gets there:
+    /// the `continue` of a `repeat` jumps right behind the close of what was
+    /// declared after another `continue`, and older versions of Luau forgot to
+    /// close it in front of the jump.
+    pub fn closed_above(&self, block: BlockId) -> Option<Reg> {
+        let before = OpId(self.block(block).ops.start.checked_sub(1)?);
+        (self.op(before).code == LOP_CLOSEUPVALS).then(|| Reg(self.word(before).a))
+    }
+
     pub fn lands(&self, block: BlockId) -> u32 {
         self.blocks.get(block.index()).map_or(END, |block| block.lands)
     }

@@ -781,6 +781,9 @@ impl Flow<'_, '_> {
             let reader = self.operands.of[value.index()].reader;
             if ir.value(value).joined == 1 {
                 // Tested, and handed on to the join behind.
+                if !matches!(ir.op(reader).code, LOP_JUMPIF | LOP_JUMPIFNOT) {
+                    return false;
+                }
                 value = self.join(EdgeId(ir.block(ir.op(reader).block).out.start), value).unwrap_or(ValueId::NONE);
                 continue;
             }

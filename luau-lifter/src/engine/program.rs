@@ -23,7 +23,7 @@ use crate::{
     },
 };
 use std::sync::OnceLock;
-pub(in crate::engine) use walk::{Facts, GUARDED, Refused, walk as facts};
+pub(in crate::engine) use walk::{Facts, GUARDED, MISPLACED, Refused, walk as facts};
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -347,9 +347,9 @@ impl<'a> Program<'a> {
     }
 
     /// Whether the compiler recorded the variables of a function. The VM keeps
-    /// none of one it rewrote.
+    /// none of one it rewrote, and those of one whose words were moved are lost.
     pub fn is_exact(&self, id: ProtoId) -> bool {
-        self.exact && self.guarded.binary_search_by_key(&id.index(), |call| call.caller).is_err()
+        self.exact && !self.function(id).moved && self.guarded.binary_search_by_key(&id.index(), |call| call.caller).is_err()
     }
 
     /// A string by its number in a constant or a name, which count from 1.
@@ -586,7 +586,7 @@ const JUMPS: Ops = Ops::of(&[
 /// Whether a word is a JUMPX that is the longer jump of the operation behind it.
 pub(in crate::engine) fn is_trampoline(code: &[Word], pc: usize) -> bool {
     pc > 0
-        && matches!(code[pc], Word { code: LOP_JUMPX, .. })
+        && code.get(pc).is_some_and(|word| word.code == LOP_JUMPX)
         && code[pc - 1].code == LOP_JUMP
         && code[pc - 1].d() == 1
         && code.get(pc + 1).is_some_and(|over| over.d() == -2 && JUMPS.has(over.code))

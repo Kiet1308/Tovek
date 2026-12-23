@@ -5,8 +5,8 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, names, print,
-    program::{Facts, Program},
+    CallFrames, build, calls, check, decide, input, names, print,
+    program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
@@ -219,6 +219,22 @@ fn copied(
             made.home == other.home
                 && !recovered.calls(made.home).iter().any(|call| call.start <= made.pc && made.pc < call.end)
         }).map(|made| Named { home: made.home, pc: made.pc, here: false }));
+    }
+}
+
+/// `write` a chunk. If it refuses a function, once more with the blocks of the
+/// functions in the order of the compiler that somebody had moved.
+pub(in crate::engine) fn in_order<T>(
+    chunk: &mut Chunk,
+    facts: Facts,
+    mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+) -> Result<T, Stop> {
+    match write(chunk, facts) {
+        Err(Stop::Refused(proto, fault)) if input::mend(chunk) => {
+            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, facts).ok());
+            again.ok_or(Stop::Refused(proto, fault))
+        }
+        done => done,
     }
 }
 
