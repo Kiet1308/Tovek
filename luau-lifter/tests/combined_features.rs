@@ -65,3 +65,23 @@ fn an_open_list_goes_into_a_closed_table_item_by_item() {
                   for i = 1, v4.n do\n\t\tv2[1 + i] = v4[i]\n\tend\nend\n";
     assert!(source.contains(filled), "{source}");
 }
+
+/// -O2 -g2. Luau worked `negate(false)` out, and `negate(-1)` in `never`. The
+/// argument of the first can be nil or `false`, which is no argument that says
+/// nothing: `never()` gives the other boolean.
+#[test]
+fn a_call_with_something_false_is_none_with_something_true() {
+    let source = output(include_bytes!("fixtures/combined_calls_of_constants.luaubc"));
+    assert!(source.contains("print({ k = negate(false), 1 }) -- inferred equivalent call"), "{source}");
+}
+
+/// -O2 -g0. A vector raises as a key only if a part of it is no number, as a
+/// number does; filling a table that `or` may not ask for is nothing anybody
+/// notices.
+#[test]
+fn keys_raise_as_luau_has_it_and_entries_do_not() {
+    let source = output(include_bytes!("fixtures/combined_keys_that_raise.luaubc"));
+    assert!(source.contains("\t[vector.create(1, 2, 3)] = value2,\n"), "{source}");
+    assert!(source.contains("[(0 / 0)] = 1\nlocal v"), "{source}");
+    assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
+}

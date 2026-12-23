@@ -4,6 +4,7 @@
 use super::{
     compare::*,
     constant::{Const, Part, Pool, Rule, parts, unescaped},
+    ends::Handed,
     side::{Ask, Held, Question, Side},
 };
 use crate::{
@@ -790,19 +791,53 @@ impl<'a> Compare<'_, 'a, '_> {
     fn arguments_match(&mut self, op: OpId, spot: Spot) -> Option<()> {
         // What a written call does not pass is nil, one put back does not say.
         let handed = |side: &Side<'a>, op: OpId| match side.ir.op(op).form {
-            Form::Restored(_) => (side.handed(op), None),
-            _ => (side.ir.operands(op)[1..].iter().map(|&value| Some(Ok(value))).collect(), Some(Err(Const::Nil))),
+            Form::Restored(_) => (side.handed(op), Handed::Nothing),
+            _ => {
+                let values = side.ir.operands(op)[1..].iter();
+                (values.map(|&value| Handed::Value(value)).collect(), Handed::Constant(Const::Nil))
+            }
         };
         let ((ours, no_more), (theirs, nor_there)) = (handed(self.helper, op), handed(self.caller, spot.next));
         for index in 0..ours.len().max(theirs.len()) {
             let our = ours.get(index).copied().unwrap_or(no_more);
             let their = theirs.get(index).copied().unwrap_or(nor_there);
-            let Some((our, their)) = our.zip(their) else { continue };
-            let entry = our.map_or_else(Entry::Own, |value| self.entry(value, self.helper.before(op)));
-            let seen = their.map_or_else(constant_seen, |value| self.look(value, self.caller.before(spot.next)));
-            self.unify(entry, seen)?;
+            let entry = match our {
+                Handed::Value(value) => Some(self.entry(value, self.helper.before(op))),
+                Handed::Constant(constant) => Some(Entry::Own(constant)),
+                Handed::Unsaid => None,
+                Handed::Nothing => continue,
+            };
+            let seen = match their {
+                Handed::Value(value) => Some(self.look(value, self.caller.before(spot.next))),
+                Handed::Constant(constant) => Some(constant_seen(constant)),
+                Handed::Unsaid => None,
+                Handed::Nothing => continue,
+            };
+            match (entry, seen) {
+                (Some(entry), Some(seen)) => self.unify(entry, seen)?,
+                (Some(entry), None) => self.is_false(entry)?,
+                (None, Some(seen)) => seen.constant.filter(|constant| !constant.truth()).map(|_| ())?,
+                (None, None) => {}
+            }
         }
         Some(())
+    }
+
+    /// Whether a value is nil or `false`, as far as the compiler knew.
+    fn is_false(&mut self, entry: Entry<'a>) -> Option<()> {
+        match self.resolve(entry) {
+            Entry::Own(constant) | Entry::Given(constant) => (!constant.truth()).then_some(()),
+            Entry::Parameter(at) if self.now.truthy >> at & 1 == 0 => {
+                self.now.falsy |= 1 << at;
+                self.now.constant |= 1 << at;
+                Some(())
+            }
+            Entry::Folded(fold) => {
+                self.now.equations.push((fold, Const::Boolean(false)));
+                Some(())
+            }
+            _ => None,
+        }
     }
 
     /// The same function on both sides, called with the same arguments.

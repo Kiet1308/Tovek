@@ -7,7 +7,10 @@
 //! value as long as no script code ran since it was stored. [`Held::epoch`]
 //! tells the contents after different calls apart.
 
-use super::constant::{Const, Pool};
+use super::{
+    constant::{Const, Pool},
+    ends::Handed,
+};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Program, ssa::*},
@@ -542,22 +545,22 @@ impl<'a> Side<'a> {
 
     // ---- operations in one form
 
-    /// The arguments of a call that was put back, but for those its function
-    /// never looks at.
-    pub fn handed(&self, id: OpId) -> Vec<Option<Result<ValueId, Const<'a>>>> {
+    /// The arguments of a call that was put back.
+    pub fn handed(&self, id: OpId) -> Vec<Handed<'a>> {
         let Form::Restored(at) = self.ir.op(id).form else { return Vec::new() };
         let call = &self.ir.restored[at as usize];
         let mut values = self.ir.operands(id).iter().skip(usize::from(matches!(call.callee, Callee::Made(_))));
-        call.arguments.iter().map(|argument| Some(Err(match *argument {
-            Place::Made { .. } | Place::Entered { .. } => return Some(Ok(*values.next().expect("read by the call"))),
-            Place::Nothing | Place::Rest => return None,
+        call.arguments.iter().map(|argument| Handed::Constant(match *argument {
+            Place::Made { .. } | Place::Entered { .. } => return Handed::Value(*values.next().expect("read by the call")),
+            Place::Nothing | Place::Rest => return Handed::Nothing,
+            Place::Unsaid => return Handed::Unsaid,
             Place::Nil => Const::Nil,
             Place::Boolean(value) => Const::Boolean(value),
             Place::Number(value) => Const::number(value),
             Place::Integer(value) => Const::Integer(value),
             Place::String(text) => Const::String(text),
             Place::Constant(id, at) => Pool::constant(&self.program.function(id).constants[at as usize]),
-        }))).collect()
+        })).collect()
     }
 
     pub fn constant(&self, id: OpId) -> Option<&'a Constant> {

@@ -335,6 +335,9 @@ pub(in crate::engine) enum Place {
     Entered { pc: Pc, reg: Reg },
     /// The function never looks at it there.
     Nothing,
+    /// Nil or `false`: a test for truth is all that tells. Only until all calls
+    /// are found.
+    Unsaid,
     /// All that is left are the extra arguments of the caller: `...`.
     Rest,
     Nil,
