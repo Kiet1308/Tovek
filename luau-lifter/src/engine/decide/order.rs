@@ -17,7 +17,12 @@
 //! expression reaches. Where that is not enough it goes back to the last place
 //! at which nothing waited, and compares the events from there on.
 
-use super::{operands::frame, variables::Variables, *};
+use super::{
+    operands::{CLOSE, EASY, frame, framed},
+    place::DEEP,
+    variables::Variables,
+    *,
+};
 use crate::{
     engine::{names, program::Ops},
     op_code::OpCode::*,
@@ -85,6 +90,9 @@ pub(super) struct Waiting {
     pub pending: OpId,
     /// The one that waited before it, in [`Order::waiting`].
     pub below: u32,
+    /// The next below it that waits still, for statements from this operation on:
+    /// those in between were read by then.
+    near: (u32, OpId),
 }
 
 const NOBODY: u32 = u32::MAX;
@@ -281,6 +289,9 @@ impl<'x, 'a> Walk<'x, 'a> {
     pub(super) fn settle(&mut self) {
         let mut at = OpId(0);
         while at.index() < self.ir.ops.len() {
+            if !self.careful && self.style != Style::Plain {
+                at = self.easy(at);
+            }
             at = match self.step(at) {
                 Ok(()) => {
                     let next = OpId(at.0 + 1);
@@ -306,6 +317,38 @@ impl<'x, 'a> Walk<'x, 'a> {
             };
             self.unseen = self.unseen.min(at);
         }
+    }
+
+    /// Go over the operations of which registers alone tell that they are operands
+    /// of others right behind them: most there are. Gives the first other one.
+    fn easy(&mut self, mut id: OpId) -> OpId {
+        let ir = self.ir;
+        // The last operation of a function is no operand.
+        while self.plan.acts[id.index()] == Act::Place {
+            let op = ir.op(id);
+            let value = op.writes.start as usize;
+            if op.writes.len() != 1 || self.shares && op.reads.len() > 1 {
+                break;
+            }
+            let told = self.operands.of[value].told;
+            let reader = self.operands.of[value].reader;
+            if told & (CLOSE | EASY) != CLOSE | EASY
+                || self.certain <= id && !framed(ir, reader, ValueId(op.writes.start))
+            {
+                break;
+            }
+            let mut taken = Taken { first: id, depth: 0 };
+            if op.reads.range().rev().any(|at| self.take_last(at, &mut taken).is_none()) || taken.depth >= DEEP {
+                break;
+            }
+            let Taken { first, depth } = taken;
+            self.order.whole[value] =
+                Whole { first, last: id, means: ValueId(op.writes.start), depth: depth + 1, certain: true };
+            self.certain = self.certain.max(reader);
+            id.0 += 1;
+        }
+        self.farthest = self.farthest.max(self.certain);
+        id
     }
 
     /// Go on without a look at events, if nothing waits and no choice is near.
@@ -394,7 +437,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             Act::Place => {
                 if !self.is_bound(id) {
                     let value = ValueId(op.writes.start);
-                    self.wait(From::Op(id), value, taken, id, self.operands.reader[value.index()], true);
+                    self.wait(From::Op(id), value, taken, id, self.operands.of[value.index()].reader, true);
                     // Its reader takes the first one for all.
                     for value in op.writes.range().skip(1) {
                         self.order.whole[value] = Whole::nothing(ValueId(value as u32));
@@ -841,10 +884,10 @@ impl<'x, 'a> Walk<'x, 'a> {
         let value = ValueId(self.ir.op(maker).writes.start);
         if !self.plan.variable[value.index()].known() {
             // It goes over an edge into a chosen value.
-            if self.operands.uses[value.index()] == 0 {
+            if self.operands.of[value.index()].uses == 0 {
                 return Ok(());
             }
-            let reader = self.operands.reader[value.index()];
+            let reader = self.operands.of[value.index()].reader;
             let decided = end < self.decided;
             if !self.is_bound(maker)
                 && let Some(certain) = if decided {
@@ -919,7 +962,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             if made.len() != 1 {
                 return None;
             }
-            reader = self.operands.reader[made.start as usize];
+            reader = self.operands.of[made.start as usize].reader;
             if !reader.known() {
                 return None;
             }
@@ -960,7 +1003,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.order.chosen[id.index()] = all;
         if !self.plan.variable[output.index()].known() {
             // It goes on over an edge, or nobody notices that it is left out.
-            let unread = self.operands.uses[output.index()] == 0;
+            let unread = self.operands.of[output.index()].uses == 0;
             if unread && (self.ir.value(output).joined != 0 || all.holds & ACTS == 0) {
                 return Ok(());
             }
@@ -969,7 +1012,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 && kind == ChoiceKind::Whole
                 && let Some(certain) = self.stands(all.depth, end, From::Choice(id), output)
             {
-                self.wait(From::Choice(id), output, Taken { first: all.start, depth: all.depth }, end, self.operands.reader[output.index()], certain);
+                self.wait(From::Choice(id), output, Taken { first: all.start, depth: all.depth }, end, self.operands.of[output.index()].reader, certain);
                 return Ok(());
             }
             self.keep(output, head);
@@ -1004,7 +1047,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         if self.careful {
             let below = self.top(end).map_or(OpId(0), |waiting| waiting.pending);
             let pending = if certain { below.max(reader) } else { below };
-            self.order.waiting.push(Waiting { from, end, reader, pending, below: self.top });
+            self.order.waiting.push(Waiting { from, end, reader, pending, below: self.top, near: (NOBODY, OpId::NONE) });
             self.top = self.order.waiting.len() as u32 - 1;
             return;
         }
@@ -1056,13 +1099,15 @@ impl<'x, 'a> Walk<'x, 'a> {
             self.stored(id, ValueId(value as u32), &mut seen);
         }
         let mut again = OpId::NONE;
-        let mut at = self.top;
+        let (mut at, mut above) = (self.top, NOBODY);
         while let Some(&waiting) = self.waiting(at) {
-            let Waiting { from, reader, below, .. } = waiting;
-            at = below;
+            let Waiting { from, reader, below, near, .. } = waiting;
+            let here = std::mem::replace(&mut at, if near.1 <= id { near.0 } else { below });
             if reader <= id {
                 continue;
             }
+            self.set_near(above, here, id);
+            above = here;
             let breaks = |other: &Seen| other.first < seen.last || other.expires <= id;
             let Some(literal) = self.unfinished(&waiting) else {
                 if breaks(&self.seen(from)) {
@@ -1096,7 +1141,14 @@ impl<'x, 'a> Walk<'x, 'a> {
                 }
             }
         }
+        self.set_near(above, NOBODY, id);
         if again.known() { Err(Again::From(again)) } else { Ok(()) }
+    }
+
+    fn set_near(&mut self, above: u32, near: u32, from: OpId) {
+        if let Some(above) = self.order.waiting.get_mut(above as usize) {
+            above.near = (near, from);
+        }
     }
 
     /// A literal that waits for more entries.

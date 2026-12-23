@@ -12,7 +12,6 @@
 flamegraph.svg
 *.profraw
 *.profdata
-dhat-heap.json
 __pycache__/
 
 # Decompiler scratch output (test dumps, sample bytecode, ad-hoc runs)
@@ -64,7 +63,6 @@ Thumbs.db
 !/README.md
 /docs/roadmap_v2_acceptance/
 /docs/roadmap_v2_research/
-/docs/structurer_inventory/
 /docs/bytecode_roundtrip/baseline_corpus*.json
 /docs/bytecode_roundtrip/review_*.json
 /docs/assets/v2-history.json

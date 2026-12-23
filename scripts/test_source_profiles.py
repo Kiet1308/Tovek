@@ -50,11 +50,11 @@ class PerProfileGate(unittest.TestCase):
     def test_failures_and_new_disagreements_are_reported(self):
         self.assertEqual(self.check()["regressions"], [])
         a, b, c = self.report["rows"]
-        a["status"] = "expected_refusal"
+        a["status"] = "refused"
         b["dataflow"]["status"] = "different"
         c["status"] = "failed"
         self.assertEqual([r["current"] for r in self.check()["regressions"]],
-                         ["expected_refusal", "different", "failed"])
+                         ["refused", "different", "failed"])
 
     def test_no_missing_duplicate_or_relabelled_profile(self):
         clean = self.report["rows"]

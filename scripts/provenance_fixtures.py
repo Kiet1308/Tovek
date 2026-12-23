@@ -9,7 +9,6 @@ import sys
 import tempfile
 
 from provenance_audit import manifest, sidecar
-from expected_refusals import refusal_evidence
 from roadmap_v2 import ROOT, checked, compiler_flags, fixture_path, run, sha256
 
 
@@ -17,7 +16,7 @@ def select_audit_rows(fixtures, *, public):
     rows = fixtures['rows' if public else 'cases']
     if fixtures.get('schema_version') != 1 or not rows:
         raise ValueError('unknown or empty source fixture report')
-    if any(row.get('status') not in ('passed', 'expected_refusal') for row in rows):
+    if any(row.get('status') != 'passed' for row in rows):
         raise ValueError('source fixture report contains failed or unknown inputs')
     path = pathlib.Path(fixtures['manifest_path'])
     if sha256(path) != fixtures['manifest_sha256']:
@@ -92,31 +91,7 @@ def select_audit_rows(fixtures, *, public):
                                for group in sorted({row['group'] for row in rows})})
     if json.dumps(fixtures['summary'], sort_keys=True) != json.dumps(summary, sort_keys=True):
         raise ValueError('source fixture summary differs from input rows')
-    refused = [row for row in rows if row['status'] == 'expected_refusal']
-    for row in refused:
-        entry = by_key[(row['repo'], row['file']) if public else row['case']]
-        profile = dict(opt=row['opt'], debug=spec['debug_level'] if public else row['debug'],
-                       bytecode_version=version, compiler_flags=flags, lifter_args=lifter_args)
-        evidence = row.get('refusal', {})
-        outcome = {key: evidence.get(key) for key in ('exit_code', 'stdout', 'stderr')}
-        if (type(outcome['exit_code']) is not int or not isinstance(outcome['stdout'], str)
-                or not isinstance(outcome['stderr'], str)
-                or refusal_evidence(entry, row.get('source_sha256'), profile, outcome) != evidence):
-            raise ValueError('unvalidated expected refusal in source fixture report')
-        if ('output' in row or 'output_sha256' in row or row.get('output_bytes', 0) != 0
-                or 'recompile' in row or 'output' in row.get('runtime', {})):
-            raise ValueError('expected refusal contains partial output')
-        if (row['dataflow']['status'] != 'unavailable'
-                or row.get('source_fidelity', {}).get('status', 'unavailable') != 'unavailable'):
-            raise ValueError('expected refusal claims analyzed output')
-        output = (pathlib.Path(row['input']).with_suffix('.out.luau') if public else
-                  pathlib.Path(fixtures['work']) / f"{row['case']}_O{row['opt']}_g{row['debug']}" / 'output.luau')
-        if output.exists():
-            raise ValueError('expected refusal left an output artifact')
-    passed = [row for row in rows if row['status'] == 'passed']
-    if not passed or any('refusal' in row for row in passed):
-        raise ValueError('source fixture report has no successful inputs or conflicting refusal evidence')
-    return passed, dict(total=len(rows), audited=len(passed), expected_refusal=len(refused), refusals=refused)
+    return rows
 
 
 def main():
@@ -136,7 +111,7 @@ def main():
     input_report = args.fixtures_report or args.public_report
     fixtures = json.loads(input_report.read_text(encoding='utf-8'))
     try:
-        rows, coverage = select_audit_rows(fixtures, public=bool(args.public_report))
+        rows = select_audit_rows(fixtures, public=bool(args.public_report))
     except (KeyError, TypeError, ValueError, OSError) as error:
         parser.error(str(error))
     if sha256(args.lifter) != fixtures['tools']['lifter']['sha256']:
@@ -229,7 +204,6 @@ def main():
               'input_report_sha256': sha256(input_report), 'work': str(work),
               'dataset': 'runtime_fixtures' if args.fixtures_report else 'pinned_public_sources',
               'input_summary': fixtures['summary'], 'lifter_args': fixtures.get('lifter_args', []),
-              'input_coverage': coverage,
               'mode_timings': measurements, 'metadata_deterministic_threads_1_4': identical, 'audit': audit}
     if emission_audit is not None:
         report['emission_audit'] = emission_audit
@@ -265,7 +239,7 @@ def main():
         report['compact_checks'] = compact_checks
     args.report.parent.mkdir(parents=True, exist_ok=True)
     args.report.write_text(json.dumps(report, indent=1) + '\n', encoding='utf-8', newline='\n')
-    print(json.dumps(dict(audit=audit['summary'], input_coverage={k: v for k, v in coverage.items() if k != 'refusals'}), indent=2))
+    print(json.dumps(dict(inputs=len(rows), audit=audit['summary']), indent=2))
     return 0
 
 

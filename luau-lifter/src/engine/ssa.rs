@@ -182,8 +182,8 @@ pub(in crate::engine) struct Value {
     pub reg: Reg,
     pub kind: Kind,
     pub definition: Definition,
-    /// How many operations read it, and the last of them. A join has a reader,
-    /// or is an input of one that has.
+    /// How many operands of operations it is, and the last operation that reads
+    /// it. A join has a reader, or is an input of one that has.
     pub reads: u32,
     pub reader: OpId,
     /// How many inputs of joins it is.
