@@ -371,6 +371,8 @@ fn loops_with_a_test_at_one_end() {
         "while true do f() if a then g() break end end",
     ];
     same.into_iter().for_each(stays);
+    // A `break` leaves both alike.
+    check("while true do f() if b then break end g() if a then break end end", "repeat f() if b then break end g() until a");
     // The jumps of another loop are none of this one.
     check(
         "while true do for i = 1, 2 do if b then break end f() end if a then break end end",
