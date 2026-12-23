@@ -148,4 +148,6 @@ fn a_loop_written_out_counts_down_from_zero_without_a_sign() {
     let bytecode = include_bytes!("fixtures/drawn_at_o2.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
     assert!(source.contains("for i = 1, 3 do\n\tEmit(4 - i * 4, i)\nend"), "{source}");
+    // Nor is `0` the same as `-0`.
+    assert!(source.contains("Emit(0)\nEmit(-0)\nEmit(-0)"), "{source}");
 }

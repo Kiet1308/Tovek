@@ -41,3 +41,8 @@ print(early, again, never)
 for item = 1, 3 do
 	Emit((1 - item) * 4, item)
 end
+
+-- And this is 0, -0, -0: not one number three times.
+for item = 1, -3, -2 do
+	Emit(0 / item)
+end

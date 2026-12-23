@@ -428,8 +428,11 @@ fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<(Optio
         calls.append(&mut alike.calls);
         let numbers = alike.numbers.expect("asked for");
         if pass == 1 {
-            places = numbers.into_iter().map(|(id, first, second)| (id, first, second - first)).collect();
-        } else if !numbers.iter().zip(&places).all(|(number, place)| number.2 == place.1 + place.2 * pass as f64) {
+            places = numbers.iter().map(|&(id, first, second)| (id, first, second - first)).collect();
+        }
+        // `0` and `-0` are equal and not the same.
+        let due = |&(_, first, more): &(Id, f64, f64)| if more == 0.0 { first } else { first + more * pass as f64 };
+        if !numbers.iter().zip(&places).all(|(number, place)| number.2.to_bits() == due(place).to_bits()) {
             return None;
         }
     }
