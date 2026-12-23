@@ -59,3 +59,10 @@ fn a_comparison_begins_with_what_is_tested() {
     has("\tif v > data.MaxAge or data.now() - v >= p2 then\n");
     has("\t\treturn data.weight(a) > data.weight(b)\n");
 }
+
+/// Luau writes the call in place and asks the last argument for as many
+/// results as the function has parameters left.
+#[test]
+fn the_last_argument_of_a_call_put_back_gives_all_that_is_left() {
+    has("\tpair(\"near\", data.pair(p)) -- inferred equivalent call\n\tpair(\"far\", data.pair(p2)) -- inferred equivalent call\n");
+}

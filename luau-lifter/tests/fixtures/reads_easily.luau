@@ -83,6 +83,13 @@ function M.nearest(list, from, limit, rules)
 	if age > rules.MaxAge or rules.now() - age >= limit then
 		return nil
 	end
+	local function pair(name, first, second)
+		if name ~= "" then
+			rules[name] = { first, second }
+		end
+	end
+	pair("near", rules.pair(from))
+	pair("far", rules.pair(limit))
 	table.sort(list, function(a, b)
 		local one, other = rules.weight(a), rules.weight(b)
 		return one > other

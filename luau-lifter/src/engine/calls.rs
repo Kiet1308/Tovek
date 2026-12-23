@@ -1182,17 +1182,23 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let start = ir.op(copy.found.start).pc;
             let unsaid = copy.found.arguments.iter().enumerate().filter(|(_, argument)| matches!(argument, Handed::Unsaid));
             let unsaid = unsaid.map(|(index, _)| Unsaid { helper: copy.helper, index, caller: ir.proto(), start });
+            let arguments = self.handed(side, copies, copy)?;
+            let helper = self.program.function(copy.helper);
+            let filled = !helper.is_vararg
+                && arguments.len() == usize::from(helper.num_parameters)
+                && matches!(arguments.last(), Some(Place::Made { .. } | Place::Entered { .. }));
             all.push(Restored {
                 helper: copy.helper,
                 start,
                 end: ir.op(copy.found.end).pc,
                 callee,
                 member: member.map(|member| member.1),
-                arguments: self.handed(side, copies, copy)?,
+                arguments,
                 results: copy.found.results.iter().map(|result| result.0).collect(),
                 keeps: copy.found.keeps.clone(),
                 held: self.held(side, copy),
                 exact: copy.found.exact,
+                filled,
             });
             self.unsaid.extend(unsaid);
         }

@@ -75,7 +75,7 @@ pub(in crate::engine::ssa) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Opt
     results.sort_unstable();
     results.dedup();
     let arguments = values.iter().map(|&value| place(ir, value)).collect();
-    Some(Restored { helper: ir.proto(), start: first, end: last, callee: Callee::Outer { home: ir.proto(), pc: Pc(0) }, member: None, arguments, results, keeps: Vec::new(), held: Vec::new(), exact: true })
+    Some(Restored { helper: ir.proto(), start: first, end: last, callee: Callee::Outer { home: ir.proto(), pc: Pc(0) }, member: None, arguments, results, keeps: Vec::new(), held: Vec::new(), exact: true, filled: false })
 }
 
 /// Compare a function with the same one where a region is a call: whatever else
