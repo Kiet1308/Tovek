@@ -161,6 +161,10 @@ pub(super) enum Home {
 }
 
 impl Home {
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Local { .. })
+    }
+
     pub fn is_parameter(self) -> bool {
         matches!(self, Self::Parameter(_))
     }
