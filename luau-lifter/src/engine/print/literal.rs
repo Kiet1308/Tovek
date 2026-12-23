@@ -2,7 +2,7 @@
 
 use super::spelling::{Constructor, Spelled};
 use super::*;
-use crate::engine::program::is_name;
+use crate::engine::program::{EACH, all_bytes, is_name};
 
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
@@ -391,25 +391,15 @@ fn stops(byte: u8) -> bool {
         | (byte == 0xEF)
 }
 
-/// Whether every byte stands for itself between quotes. Looks at eight at a
-/// time: most strings are plain.
+/// Whether every byte stands for itself between quotes, as in most strings.
 fn is_plain(text: &[u8]) -> bool {
-    const EACH: u64 = u64::from_le_bytes([1; 8]);
     // The high bit of some byte is set iff one is not plain: of ASCII, a byte
     // under a space or equal to what is taken away borrows from it.
-    let odd = |eight: u64| {
+    all_bytes(text, |eight| {
         let quote = eight ^ EACH * b'"' as u64;
         let backslash = eight ^ EACH * b'\\' as u64;
         eight | eight.wrapping_sub(EACH * b' ' as u64) | eight.wrapping_add(EACH) | quote.wrapping_sub(EACH) | backslash.wrapping_sub(EACH)
-    };
-    let last = match (text.last_chunk(), text.first_chunk(), text.last_chunk()) {
-        (Some(&eight), ..) => u64::from_le_bytes(eight),
-        // The bytes of a shorter one, some of them twice.
-        (_, Some(&first), Some(&last)) => u64::from(u32::from_le_bytes(first)) << 32 | u64::from(u32::from_le_bytes(last)),
-        _ => text.iter().fold(EACH * b' ' as u64, |all, &byte| all << 8 | u64::from(byte)),
-    };
-    let all = text.as_chunks().0.iter().fold(odd(last), |all, &eight| all | odd(u64::from_le_bytes(eight)));
-    all & EACH << 7 == 0
+    })
 }
 
 /// No digit stands behind the point, as far as 64 bits go: a larger number

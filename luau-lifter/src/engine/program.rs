@@ -642,22 +642,42 @@ fn texts(strings: &[&[u8]]) -> Texts {
 
 /// Whether source can call something so.
 pub(crate) fn is_name(name: &[u8]) -> bool {
+    // High in every byte that is a letter, a digit or `_`.
+    let in_names = |eight: u64| {
+        let low = eight & !HIGH;
+        let from = |bytes: u64, first: u8| bytes + EACH * u64::from(0x80 - first);
+        let small = low | EACH * 0x20;
+        let letter = from(small, b'a') & !from(small, b'z' + 1);
+        let digit = from(low, b'0') & !from(low, b'9' + 1);
+        let score = HIGH - (low ^ EACH * u64::from(b'_'));
+        (letter | digit | score) & !eight
+    };
     let [first, ..] = name else { return false };
     !first.is_ascii_digit()
-        && name.iter().all(|&byte| IN_NAMES[usize::from(byte)])
+        && all_bytes(name, |eight| !in_names(eight))
         && !(name.len() <= 8 && first.is_ascii_lowercase() && is_keyword(name))
 }
 
-/// By byte: whether names have it.
-const IN_NAMES: [bool; 256] = {
-    let mut all = [false; 256];
-    let mut byte = 0;
-    while byte < 256 {
-        all[byte] = (byte as u8).is_ascii_alphanumeric() || byte as u8 == b'_';
-        byte += 1;
-    }
-    all
-};
+/// A one, or the high bit, in each of eight bytes.
+pub(in crate::engine) const EACH: u64 = u64::from_le_bytes([1; 8]);
+const HIGH: u64 = EACH << 7;
+
+/// Whether all bytes of a text are of one kind. Looks at eight at a time: no
+/// two texts in a row have the same length, and nobody guesses where a loop
+/// over the bytes ends. `odd`: high in some byte iff one of the eight is of
+/// another kind.
+pub(in crate::engine) fn all_bytes(text: &[u8], odd: impl Fn(u64) -> u64) -> bool {
+    let last = match (text.last_chunk(), text.first_chunk(), text.last_chunk()) {
+        (Some(&eight), ..) => u64::from_le_bytes(eight),
+        // The bytes of a shorter one, some of them more than once.
+        (_, Some(&first), Some(&last)) => u64::from(u32::from_le_bytes(first)) << 32 | u64::from(u32::from_le_bytes(last)),
+        _ => match text.first() {
+            Some(&first) => text.iter().fold(EACH * u64::from(first), |all, &byte| all << 8 | u64::from(byte)),
+            None => return true,
+        },
+    };
+    text.as_chunks().0.iter().fold(odd(last), |all, &eight| all | odd(u64::from_le_bytes(eight))) & HIGH == 0
+}
 
 fn is_keyword(name: &[u8]) -> bool {
     matches!(
@@ -711,6 +731,19 @@ fn is_library(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::engine::input::Input;
+
+    #[test]
+    fn names_are_made_of_letters_digits_and_scores() {
+        for length in 1..20 {
+            for (at, byte) in (0..length).flat_map(|at| (0..=255).map(move |byte| (at, byte))) {
+                let mut name = vec![b'Z'; length];
+                name[at] = byte;
+                let fits = byte == b'_' || byte.is_ascii_alphanumeric() && !(at == 0 && byte.is_ascii_digit());
+                assert_eq!(is_name(&name), fits, "{byte} at {at} of {length}");
+            }
+        }
+        assert!(!is_name(b"") && !is_name(b"end") && !is_name(b"function") && is_name(b"End") && is_name(b"ends"));
+    }
 
     fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
         let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };
