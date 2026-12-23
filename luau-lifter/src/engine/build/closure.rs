@@ -93,7 +93,7 @@ impl Builder<'_, '_> {
         let pc = self.ir.op(op).pc;
         let child = declare(self.program, self.tree, self.work, site.child, self.function, pc, captures);
         // Its `end` is the last line of the statement that makes it.
-        self.seen.include(Lines::at(self.tree.functions[child.index()].lines.last));
+        self.more.include(Lines::at(self.tree.functions[child.index()].lines.last));
         // One that holds itself is named by the variable it does that with.
         let own = self.ir.op(op).writes.start;
         let itself = |capture: &Capture| matches!(*capture, Capture::Value(value) | Capture::Shared(value) if value.0 == own);

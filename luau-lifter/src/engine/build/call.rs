@@ -8,7 +8,8 @@ use crate::{builtins, deserializer::constant::Constant, engine::print};
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
-        let op = *self.ir.op(id);
+        let ir = self.ir;
+        let op = ir.op(id);
         let lines = self.lines(id);
         let first = self.prefix(id);
         let base = self.work.list.len();
@@ -17,14 +18,13 @@ impl Builder<'_, '_> {
         let list = self.take_list(base);
         let count = list.len as u16;
         let expr = if op.code == LOP_NAMECALL {
-            let ir = self.ir;
             Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
         } else {
             let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
-        self.argument_lines(id, call);
+        self.argument_lines(id);
         call
     }
 

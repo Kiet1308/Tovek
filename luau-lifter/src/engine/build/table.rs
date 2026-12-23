@@ -132,6 +132,7 @@ impl Builder<'_, '_> {
         let top = self.line(table);
         let start = self.tree.items.len();
         let mut listed = 0;
+        let mut begin = ir.op(table).end.0;
         for (at, &store) in entries.iter().enumerate() {
             let op = ir.op(store);
             if op.code != LOP_SETLIST {
@@ -158,10 +159,12 @@ impl Builder<'_, '_> {
                 self.cut_last(base, None, op.consumes.known());
             }
             listed += self.work.list.len() - base;
+            let apart = self.item_lines(store, table, begin);
             for index in base..self.work.list.len() {
-                let line = self.work.written.item(store, index - base).unwrap_or(top);
+                let line = if apart { self.work.starts.get(index - base).copied().unwrap_or(0) } else { top };
                 self.tree.items.push(Item { key: Key::Next, value: self.work.list[index], line });
             }
+            begin = op.end.0;
             self.work.list.truncate(base);
         }
         List { start: start as u32, len: (self.tree.items.len() - start) as u32 }
@@ -195,7 +198,7 @@ impl Builder<'_, '_> {
         }
         let table = self.push(Expr::Table { items: List::EMPTY }, lines);
         let (names, values) = (self.names(&[module]), self.list(&[table]));
-        self.seen = Lines::default();
+        self.begins(self.ir.op(self.op).end);
         self.draft(Stmt::Declare { names, values }, Lines::at(lines.first), 1, false);
         for at in items.range() {
             let Item { key: Key::Name(name), value, line } = self.tree.items[at] else { unreachable!("all are names") };

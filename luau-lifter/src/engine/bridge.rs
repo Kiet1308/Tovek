@@ -43,6 +43,7 @@ pub(super) fn bridge(main: &Block, strings: &[&[u8]]) -> Done<Bridged> {
         locals: FxHashMap::default(),
     };
     let tree = &mut bridge.out.tree;
+    tree.begin(true);
     tree.functions.push(Function {
         proto: 0,
         parent: FnId(0),
@@ -130,10 +131,7 @@ impl Bridge {
     }
 
     fn push(&mut self, expr: Expr, lines: Lines) -> Id {
-        let tree = &mut self.out.tree;
-        tree.exprs.push(expr);
-        tree.expr_lines.push(lines);
-        Id(tree.exprs.len() as u32 - 1)
+        self.out.tree.push(expr, lines)
     }
 
     fn list(&mut self, ids: Vec<Id>) -> List {
@@ -431,9 +429,9 @@ impl Bridge {
 
     fn parts(&mut self, call: Expr, origin: &node_origins::Origin) -> Done<Id> {
         let id = self.push(call, lines(origin.1));
-        let mut parts: Vec<_> = origin.parts().iter().map(|&(part, line)| (id, part, line)).collect();
-        parts.sort_by_key(|&(_, part, _)| part);
-        self.out.tree.parts.extend(parts);
+        let mut parts = origin.parts().to_vec();
+        parts.sort_by_key(|&(part, _)| part);
+        parts.iter().for_each(|&(part, line)| self.out.tree.part(part, line));
         Ok(id)
     }
 
