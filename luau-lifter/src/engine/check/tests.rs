@@ -7,6 +7,8 @@ use crate::{deserializer::chunk::Chunk, engine::input::Input, instruction::Instr
 
 const PLANS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_plans.luaubc");
 const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc");
+/// `luau-compile --binary --fflags=false -O1 -g1`
+const COPIES: &[u8] = include_bytes!("../../../tests/fixtures/copies_of_a_copy.luaubc");
 
 /// Plans a function, sees that the plan is accepted, and gives what is said to
 /// it after the change.
@@ -159,6 +161,27 @@ fn closures_share_what_they_shared() {
         plan.vars[var.index()].shared = false;
     });
     refused("taken", "a function that takes what is no variable", |ir, plan| place(ir, plan, nth(ir, LOP_CALL, 0)));
+}
+
+/// `first` and `second` are `state`, which is what `count` was once: the plan
+/// may read `state` for them, but not for what `count` is behind `bump()`.
+#[test]
+fn a_copy_of_what_closures_share_is_a_value_of_its_own() {
+    for name in ["resume", "tally"] {
+        assert_eq!(said(COPIES, name, |_, _| ()), Ok(()), "{name}");
+        let later = |ir: &Ir, plan: &mut Plan| {
+            let shared =
+                |value: ValueId| plan.vars.get(plan.variable[value.index()].index()).is_some_and(|var| var.shared);
+            let copies = |&op: &OpId| ir.op(op).code == LOP_MOVE && shared(ir.operands(op)[0]);
+            let of: Vec<_> = (0..ir.ops.len() as u32).map(OpId).filter(copies).collect();
+            let [state, now] = of[..] else { panic!("two reads of `count`") };
+            plan.acts[now.index()] = Act::Nothing;
+            plan.variable[made(ir, now).index()] = plan.variable[made(ir, state).index()];
+            see_through(ir, plan);
+        };
+        let wrong = "a variable that holds another value where it is read";
+        assert_eq!(said(COPIES, name, later), Err(wrong), "{name}");
+    }
 }
 
 /// Bytecode no compiler makes. No plan can say it, so the fault is found in any.

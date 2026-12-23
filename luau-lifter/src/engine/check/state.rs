@@ -106,16 +106,19 @@ impl Checker<'_, '_> {
         }
     }
 
-    /// Whether two values are the same whenever both are there: a copy of
-    /// something no closure changes, or the same constant.
+    /// Whether two values are the same whenever both are there: copies of one
+    /// that no closure changes, or the same constant.
     pub(super) fn alike(&self, a: ValueId, b: ValueId) -> bool {
+        let shared = |value: ValueId| {
+            self.work.vars.get(self.plan.variable[value.index()].index()).is_some_and(|var| var.shared != NONE)
+        };
+        // A copy of what closures share is a value of its own: each copy may
+        // have found another one there.
         let origin = |mut value: ValueId| {
             // No source copies a value on and on; what is not found is refused.
             for _ in 0..64 {
-                let shared = self.plan.variable[value.index()].known()
-                    && self.work.vars[self.plan.variable[value.index()].index()].shared != NONE;
-                match self.ir.maker(value) {
-                    Some(maker) if self.ir.op(maker).code == LOP_MOVE && !shared => value = self.ir.operands(maker)[0],
+                match self.ir.maker(value).filter(|&maker| self.ir.op(maker).code == LOP_MOVE && !shared(value)) {
+                    Some(maker) if !shared(self.ir.operands(maker)[0]) => value = self.ir.operands(maker)[0],
                     _ => break,
                 }
             }
@@ -125,10 +128,7 @@ impl Checker<'_, '_> {
             return true;
         }
         let (first, second) = (origin(a), origin(b));
-        let changes = |value: ValueId| {
-            self.work.vars.get(self.plan.variable[value.index()].index()).is_some_and(|var| var.shared != NONE)
-        };
-        first == second && !changes(first) || self.constant(first).is_some_and(|a| self.constant(second) == Some(a))
+        first == second || self.constant(first).is_some_and(|a| self.constant(second) == Some(a))
     }
 
     /// Whether what a variable holds is a value. One that closures share may be
