@@ -757,7 +757,7 @@ mod tests {
             code.extend(lasting);
             code.push(Word::ad(LOP_LOADN, 2, 4));
         }
-        code.extend([Word::ad(LOP_JUMP, 0, 0); 100_000]);
+        code.extend(std::iter::repeat_n(Word::ad(LOP_JUMP, 0, 0), 100_000));
         code.push(Word::bc(LOP_RETURN, 0, 1, 0));
         let start = std::time::Instant::now();
         assert!(lay(&code).is_some());
