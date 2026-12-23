@@ -326,3 +326,15 @@ fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
     assert!(source.contains("print(fn(1), fn(2)) -- inferred equivalent call\n"), "{source}");
     assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
 }
+
+/// No statement stands between the items of a list, so what is stored there is
+/// a call, however little of the function is left. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_store_between_the_items_of_a_list_is_a_call() {
+    let bytecode = include_bytes!("fixtures/stores_between_items.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let list = "\treturn {\n\t\t[key] = 9,\n\t\tlater = fn2(), -- inferred equivalent call\n\t\tif fn3() then 1 else 2, -- inferred \
+        equivalent call\n\t\tfn(), -- inferred equivalent call\n\t\tcallback(),\n\t}\n";
+    assert!(source.contains(list), "{source}");
+}

@@ -87,6 +87,7 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
+        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
         ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
@@ -124,15 +125,19 @@ pub(in crate::engine) struct Calls<'a> {
     named: Vec<Named>,
     /// Of the functions they name: the upvalues their copies held.
     held: Vec<(ProtoId, u8)>,
+    /// See [`Ir::copied`].
+    copied: Vec<ProtoId>,
 }
 
 impl<'a> Calls<'a> {
     pub fn new(program: &Program, recovered: calls::Recovered<'a>) -> Self {
         let mut named = Vec::new();
         let mut held = Vec::new();
+        let mut helpers = Vec::new();
         for id in (0..program.protos.len() as u32).map(ProtoId) {
             for call in recovered.calls(id) {
                 held.extend(call.held.iter().map(|&slot| (call.helper, slot)));
+                helpers.extend((!program.standard()).then_some(call.helper));
                 match call.callee {
                     Callee::Made(pc) => named.push(Named { home: id, pc, here: true }),
                     Callee::Outer { home, pc } => {
@@ -147,7 +152,8 @@ impl<'a> Calls<'a> {
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
         held.sort_unstable();
-        Self { recovered, named, held }
+        helpers.sort_unstable();
+        Self { recovered, named, held, copied: helpers }
     }
 
     fn held_by(&self, helper: ProtoId) -> &[(ProtoId, u8)] {

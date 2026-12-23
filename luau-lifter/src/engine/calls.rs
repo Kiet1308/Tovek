@@ -34,7 +34,7 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side};
-use start::{Needs, Operand, Shape, Starts, Walk, calls_out, mark, places, prints};
+use start::{Needs, Operand, Shape, Start, Starts, Walk, calls_out, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -342,7 +342,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let helpers: Vec<bool> = helpers.iter().zip(seen).map(|(&helper, seen)| helper && !seen).collect();
         let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
             let mut starts = this.shape(id, side, again).starts(side, id);
-            starts.retain(|start| if this.lines { copied(start.line, id) } else { !start.is_bare() });
+            if this.lines {
+                starts.retain(|start| copied(start.line, id));
+            } else {
+                let common = !this.stands_out(id);
+                starts.iter_mut().for_each(|start| start.item = common);
+                starts.extend(this.stores(id).then(|| Start::bare(0, id)));
+            }
             starts
         };
         let mut starts = Starts::new(self.lines);
@@ -508,6 +514,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         count >= 2
     }
 
+    /// Whether a function stores in a variable from outside.
+    fn stores(&self, id: ProtoId) -> bool {
+        self.raw(id).is_some_and(|side| side.ir.ops.iter().any(|op| matches!(op.effect, Effect::WriteUpvalue(_))))
+    }
+
     /// Whether there is a name to call a function by. One that is handed to a
     /// call or stored right away was in a register that is free again behind
     /// that.
@@ -590,7 +601,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.num_parameters <= MOST_PARAMETERS
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
-            && (self.lines || self.stands_out(id))
+            && (self.lines || self.stands_out(id) || self.stores(id))
             && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
@@ -625,15 +636,22 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if !some {
                 continue;
             }
+            let mut lone = false;
             if side.alone(here) {
                 bare |= moves;
+                // Without lines nothing else tells of such a copy.
+                if self.lines || !side.stores_in_list(here) {
+                    continue;
+                }
+                lone = true;
+            } else if !starts.have(ir.op(here)) {
                 continue;
             }
-            if !starts.have(ir.op(here)) || !ir.block(ir.op(here).block).live {
+            if !ir.block(ir.op(here).block).live {
                 continue;
             }
             let after = copies.last().map_or(OpId(0), |copy| copy.found.end);
-            if let Some(copy) = self.longest((id, side, vectors), (here, after), false, again, starts, scratch)
+            if let Some(copy) = self.longest((id, side, vectors), (here, after), lone, again, starts, scratch)
                 && self.handed(side, &copies, &copy).is_some()
             {
                 op = copy.found.end;
@@ -756,7 +774,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
-            if start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
+            if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
             // Of many functions that do the same the first from each scope is

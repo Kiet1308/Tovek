@@ -222,13 +222,16 @@ pub(super) struct Start {
     pub needs: Needs,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
+    /// Somebody may have written the same code twice: only between the items
+    /// of a list, where no statement can stand, it is a copy.
+    pub item: bool,
     class: u8,
 }
 
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, class: LOP_NOP as u8 }
+        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, item: false, class: LOP_NOP as u8 }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -384,7 +387,7 @@ impl Shape {
                     either(side, op).map(|either| (of_plain(either.code), either.code, Needs { home: true, ..needs }))
                 };
                 if first {
-                    let start = Start { line, print, helper, op, loops, needs, inner, class: class(ir.op(op)) };
+                    let start = Start { line, print, helper, op, loops, needs, inner, item: false, class: class(ir.op(op)) };
                     starts.push(start);
                     starts.extend(other.map(|(print, code, needs)| Start { print, class: code as u8, needs, ..start }));
                 } else {

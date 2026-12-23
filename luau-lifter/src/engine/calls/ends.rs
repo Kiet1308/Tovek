@@ -135,12 +135,16 @@ impl<'a> Compare<'_, 'a, '_> {
             let seen = self.content(reg, caller.before(op), way)?;
             self.unify(entry, seen)?;
         }
+        // An item of a list is a value, if only nil.
+        let item = lines.is_none() && caller.in_list(self.start);
         for fill in [false, true] {
             self.fill = fill;
-            let fit = self.furthest(trails, first, lines, closing);
-            if fit.is_some() {
+            let mark = self.mark();
+            let fit = self.furthest(trails, first, (lines, item), closing);
+            if fit.as_ref().is_some_and(|fit| !item || !fit.results.is_empty()) {
                 return fit;
             }
+            self.undo(mark);
         }
         None
     }
@@ -149,7 +153,7 @@ impl<'a> Compare<'_, 'a, '_> {
         &mut self,
         trails: &[Trail],
         first: usize,
-        lines: Option<(u32, u32)>,
+        (lines, item): (Option<(u32, u32)>, bool),
         mut closing: bool,
     ) -> Option<Fit> {
         let caller = self.caller;
@@ -160,7 +164,7 @@ impl<'a> Compare<'_, 'a, '_> {
             let moves = match caller.ir.op(op).code {
                 LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => match lines {
                     Some((low, high)) => (low..=high).contains(&caller.ir.recorded(op)),
-                    None => caller.ir.op(op).code != LOP_LOADNIL,
+                    None => item || caller.ir.op(op).code != LOP_LOADNIL,
                 },
                 LOP_CLOSEUPVALS => closing,
                 _ => caller.ir.op(op).form == Form::Dead,
