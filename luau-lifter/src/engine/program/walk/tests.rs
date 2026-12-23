@@ -10,7 +10,7 @@ fn ad(code: OpCode, a: u8, d: i32, aux: u32) -> Word {
 
 fn chunk(instructions: Vec<Word>, constants: Vec<Constant>) -> Chunk<'static> {
     let is_vararg = instructions[0].code == LOP_PREPVARARGS;
-    Chunk { version: 9, main: 0, string_table: vec![b"assert", b"pcall"], userdata_type_names: vec![],
+    Chunk { version: 9, main: 0, bytes: &[], string_table: vec![b"assert", b"pcall"], userdata_type_names: vec![],
         functions: vec![Function { max_stack_size: 8, is_vararg, instructions, constants, ..Function::default() }] }
 }
 

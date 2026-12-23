@@ -376,9 +376,15 @@ impl Finder<'_, '_> {
             return None;
         }
         stores.sort_unstable();
-        // They are the variables that were read, not new ones.
-        let shared = |&(_, store): &(OpId, OpId)| self.operands.of[ir.op(store).writes.start as usize].shared;
-        if stores.iter().any(shared) {
+        // Those that closures share are the variables that were read, not new
+        // ones, and nobody looks at them between the stores.
+        let quiet = || ir.ops[first.index()..=end.index()].iter().all(|op| op.effect == Effect::Pure);
+        let settled = |&(_, store): &(OpId, OpId)| {
+            let value = ValueId(ir.op(store).writes.start);
+            let mut reads = (first.0..=end.0).flat_map(|at| ir.operands(OpId(at)));
+            !self.operands.of[value.index()].shared || reads.any(|&read| self.webs.one(read, value)) && quiet()
+        };
+        if !stores.iter().all(settled) {
             return None;
         }
         for &(_, store) in &stores {

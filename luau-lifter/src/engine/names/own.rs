@@ -8,7 +8,7 @@
 
 use super::{
     api,
-    pool::{By, CAPITAL, CAPITALIZED, GENERATED, LEGAL, Own, Pool, SCORE, Word},
+    pool::{By, CAPITAL, CAPITALIZED, GENERATED, LEGAL, Own, Pool, SCORE, Start, Word},
     vocabulary as w, words,
 };
 use crate::engine::tree::Binary;
@@ -68,6 +68,39 @@ pub(super) trait Values {
 
     fn is(&mut self, value: Self::Value) -> Is<Self::Value>;
 
+    // Shorter ways to ask for one thing only.
+
+    /// The name of a global.
+    fn global(&mut self, value: Self::Value) -> Option<Word> {
+        match self.is(value) {
+            Is::Global(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The text of a string.
+    fn literal(&mut self, value: Self::Value) -> Option<Word> {
+        match self.is(value) {
+            Is::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn number(&mut self, value: Self::Value) -> Option<f64> {
+        match self.is(value) {
+            Is::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn is_nil(&mut self, value: Self::Value) -> bool {
+        self.is(value) == Is::Nil
+    }
+
+    fn is_variable(&mut self, value: Self::Value) -> bool {
+        self.is(value) == Is::Variable
+    }
+
     fn argument(&self, call: Self::Value, index: usize) -> Option<Self::Value>;
 
     /// A value an [`Is::Select`] can give.
@@ -123,14 +156,16 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
         Is::Global(name) => made(of.pool().kept(name), 60),
         Is::Field { base, key } => field(of, base, key),
         Is::Index { base, key } => {
-            if of.is(base) == Is::Global(w::_G) && of.is(key) == Is::Global(w::script) {
+            if of.global(base) == Some(w::_G) && of.global(key) == Some(w::script) {
                 return own(w::TS, 75);
             }
             let collection = collection(of, base)?;
             if of.pool().bare_collection(collection) {
                 return own(w::item, 26);
             }
-            made(of.pool().element(collection), 45)
+            // Named after a guess, it is one as well.
+            let rank = of.called(base).map_or(45, |(_, rank)| rank.min(45));
+            made(of.pool().element(collection), rank)
         }
         Is::Call { callee, count } => call(of, value, callee, count, depth),
         Is::Method { object, name, count } => method(of, value, object, name, count, depth),
@@ -156,7 +191,7 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
                 second.or_else(|| at(of, first, depth + 1))
             }
             // Any other default may be no child at all.
-            _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is(second) == Is::Nil),
+            _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is_nil(second)),
         },
         Is::Select => {
             let mut said = None;
@@ -293,25 +328,25 @@ pub(super) fn collection<S: Values>(of: &mut S, value: S::Value) -> Option<Word>
 /// Looks through a variable that only stands for it (`local floor =
 /// math.floor`).
 pub(super) fn member<S: Values>(of: &mut S, callee: S::Value) -> Option<(Word, Word)> {
-    let what = match of.is(callee) {
+    let what = of.is(callee);
+    member_of(of, callee, what)
+}
+
+/// The same of a callee of which it is known what it is.
+fn member_of<S: Values>(of: &mut S, callee: S::Value, what: Is<S::Value>) -> Option<(Word, Word)> {
+    let what = match what {
         Is::Variable => of.is(of.behind(callee)?),
         what => what,
     };
     match what {
         Is::Global(name) => Some((w::NOTHING, name)),
-        Is::Field { base, key } => match of.is(base) {
-            Is::Global(library) => Some((library, key)),
-            _ => Some((w::UNKNOWN, key)),
-        },
+        Is::Field { base, key } => Some((of.global(base).unwrap_or(w::UNKNOWN), key)),
         _ => None,
     }
 }
 
 fn string<S: Values>(of: &mut S, value: Option<S::Value>) -> Option<Word> {
-    match of.is(value?) {
-        Is::String(text) => Some(text),
-        _ => None,
-    }
+    of.literal(value?)
 }
 
 /// The one literal string among the arguments.
@@ -330,7 +365,7 @@ fn only_string<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Wo
 
 /// `roundedSpeed` beside the variable `speed`.
 fn told_apart<S: Values>(of: &mut S, change: Word, value: S::Value) -> Option<Own> {
-    let (name, rank) = of.called(value).filter(|_| of.is(value) == Is::Variable)?;
+    let (name, rank) = of.called(value).filter(|_| of.is_variable(value))?;
     let pool = of.pool();
     let text = pool.str(name);
     let says = rank >= 40
@@ -385,21 +420,29 @@ fn module<S: Values>(of: &mut S, path: S::Value) -> Option<Word> {
             let pool = of.pool();
             return words::of_path(pool.str(path)).map(|name| pool.word(&name));
         }
-        Is::Method { name, .. } if finds(of.pool().str(name)) => string(of, of.argument(path, 0))?,
+        Is::Method { name, .. } if finds(of.pool(), name) => string(of, of.argument(path, 0))?,
         _ => return None,
     };
     let pool = of.pool();
     if pool.str(name).eq_ignore_ascii_case("parent") { Some(w::parentModule) } else { pool.kept(name) }
 }
 
-fn finds(method: &str) -> bool {
-    method.starts_with("FindFirst") || method.starts_with("WaitFor")
+fn finds(pool: &Pool, method: Word) -> bool {
+    pool.starts(method, FIND_FIRST) || pool.starts(method, WAIT_FOR)
 }
+
+const FIND_FIRST: Start = Start::of("FindFirst");
+const WAIT_FOR: Start = Start::of("WaitFor");
+const SMALL_FROM: Start = Start::of("from");
+const FROM: Start = Start::of("From");
+const READ: Start = Start::of("read");
+const GET: Start = Start::of("Get");
 
 fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, depth: usize) -> Option<Own> {
     let first = of.argument(value, 0);
+    let literal = string(of, first);
     let what = of.is(callee);
-    let known = member(of, callee);
+    let known = member_of(of, callee, what);
     if known == Some((w::NOTHING, w::require)) && count == 1 {
         return made(module(of, first?), 70).or(own(w::module, 50));
     }
@@ -410,7 +453,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Is::Global(name) | Is::Field { key: name, .. } => Some(name),
         // `require(x.GetSounds)()`.
         Is::Call { callee: inner, count } if count != 0 && loads(of, callee) => {
-            module(of, of.argument(callee, 0)?).filter(|_| of.is(inner) != Is::Variable)
+            module(of, of.argument(callee, 0)?).filter(|_| !of.is_variable(inner))
         }
         Is::Call { callee: inner, count } => match member(of, inner) {
             Some((_, maker)) => {
@@ -433,7 +476,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
             && of.pool().loader(name)
         {
             let requires = of.pool().requires(name);
-            let loaded = match string(of, first) {
+            let loaded = match literal {
                 Some(path) if !requires || of.pool().str(path).contains(':') => {
                     let pool = of.pool();
                     words::of_loaded(pool.str(path)).map(|name| pool.word(&name))
@@ -446,7 +489,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
             }
         }
         // `local load = require(loader).load(script)`, then `load("Maid")`.
-        if let Some(path) = string(of, first)
+        if let Some(path) = literal
             && of.pool().type_like(path)
             && matches!(of.is(of.behind(callee).unwrap_or(callee)), Is::Call { .. })
         {
@@ -460,7 +503,9 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
     if let Is::Method { name: w::New, .. } = what {
         return made(string(of, of.argument(callee, 0)).and_then(|class| of.pool().camel(class)), 60);
     }
-    if let Some(name) = import(of, value, callee, count) {
+    if let Is::Field { key: w::import, .. } = what
+        && let Some(name) = import(of, value, count)
+    {
         return own(name, 75);
     }
     // `lerp(position, goal, t)`.
@@ -514,7 +559,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::math, w::cos)) => return computed(w::cos),
         Some((w::math, w::random)) => return computed(w::randomValue),
         Some((w::buffer, w::readu8 | w::readi8)) => return own(w::byte, 30),
-        Some((w::buffer, member)) if of.pool().str(member).starts_with("read") => return None,
+        Some((w::buffer, member)) if of.pool().starts(member, READ) => return None,
         Some((w::NOTHING, w::assert)) => return at(of, first?, depth + 1),
         Some((w::NOTHING, w::next)) => return own(w::key, 40),
         Some((w::NOTHING, w::r#typeof | w::r#type)) if count == 1 => return own(w::typeName, 60),
@@ -554,10 +599,10 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
     if let Is::Field { base, key } = what {
         let creates = matches!(key, w::new | w::New);
         let from = || matches!(key, w::Angles | w::lookAt | w::lookAlong);
-        if creates || from() || of.pool().str(key).starts_with("from") || of.pool().str(key).starts_with("From") {
+        if creates || from() || of.pool().starts(key, SMALL_FROM) || of.pool().starts(key, FROM) {
             // `Instance.new("Part")` is a part, `Color3.new(...)` a color.
             if creates
-                && let Some(name) = string(of, first)
+                && let Some(name) = literal
                 && of.pool().is(name, LEGAL)
                 && let Some(name) = of.pool().camel(name)
             {
@@ -603,7 +648,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
     // `create("TextBox")` and what `create("TextBox")({ ... })` makes.
     if matches!(name, w::create | w::Create | w::New | w::new)
         && count == 1
-        && let Some(class) = string(of, first)
+        && let Some(class) = literal
         && of.pool().type_like(class)
     {
         return made(of.pool().camel(class), 60);
@@ -665,8 +710,8 @@ pub(super) fn only_a_type<S: Values>(of: &mut S, value: S::Value) -> bool {
         Is::Vector => true,
         Is::Call { callee, .. } => match of.is(callee) {
             Is::Field { base, key } => {
-                matches!(of.is(base), Is::Global(_))
-                    && (key == w::new || of.pool().str(key).starts_with("from"))
+                of.global(base).is_some()
+                    && (key == w::new || of.pool().starts(key, SMALL_FROM))
                     && string(of, of.argument(value, 0)).is_none()
             }
             _ => false,
@@ -676,9 +721,8 @@ pub(super) fn only_a_type<S: Values>(of: &mut S, value: S::Value) -> bool {
 }
 
 /// `TS.import(script, script.Parent, "maid")` of roblox-ts names its module.
-fn import<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize) -> Option<Word> {
-    let Is::Field { key: w::import, .. } = of.is(callee) else { return None };
-    if of.is(of.argument(value, 0)?) != Is::Global(w::script) {
+fn import<S: Values>(of: &mut S, value: S::Value, count: usize) -> Option<Word> {
+    if of.global(of.argument(value, 0)?) != Some(w::script) {
         return None;
     }
     let mut path = of.argument(value, count - 1)?;
@@ -700,9 +744,11 @@ fn import<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize
 /// Whether a value is a module: `require(...)`, or an import of roblox-ts.
 pub(super) fn loads<S: Values>(of: &mut S, value: S::Value) -> bool {
     match of.is(value) {
-        Is::Call { callee, count } => {
-            of.is(callee) == Is::Global(w::require) || count > 0 && import(of, value, callee, count).is_some()
-        }
+        Is::Call { callee, count } => match of.is(callee) {
+            Is::Global(function) => function == w::require,
+            Is::Field { key: w::import, .. } => count > 0 && import(of, value, count).is_some(),
+            _ => false,
+        },
         _ => false,
     }
 }
@@ -716,12 +762,13 @@ fn method<S: Values>(
     depth: usize,
 ) -> Option<Own> {
     let first = of.argument(value, 0);
-    if let Some(name) = string(of, first) {
+    let literal = string(of, first);
+    if let Some(name) = literal {
         let pool = of.pool();
         if matches!(method, w::GetService | w::extend) {
             return made(pool.pascal(name), 70);
         }
-        if matches!(method, w::GetAttribute | w::New) || finds(pool.str(method)) {
+        if matches!(method, w::GetAttribute | w::New) || finds(pool, method) {
             return made(pool.camel(name), 60);
         }
         if method == w::IsA {
@@ -780,11 +827,11 @@ fn method<S: Values>(
         w::Get | w::get if let Some(name) = looked_up(of, value, count) => return own(name, 60),
         _ => {}
     }
-    let looks_up = |method: &str| {
-        ["Get", "Wait", "Find", "Load", "Fetch", "Require"].iter().any(|verb| method.starts_with(verb))
-    };
+    const ASKS: [Start; 6] =
+        [GET, Start::of("Wait"), Start::of("Find"), Start::of("Load"), Start::of("Fetch"), Start::of("Require")];
     if count == 1
-        && looks_up(of.pool().str(method))
+        && (literal.is_some() || first.is_some_and(|first| of.is(first) == Is::Table))
+        && ASKS.iter().any(|verb| of.pool().starts(method, *verb))
         && let Some(key) = asked_for(of, value, count)
     {
         if matches!(key, w::Data | w::data) {
@@ -795,12 +842,11 @@ fn method<S: Values>(
             return own(pool.word(&name), 60);
         }
     }
-    let text = of.pool().str(method);
-    let got = text.strip_prefix("Get").is_some_and(|rest| !rest.is_empty());
     // `state:KeyOf(t, "InputType")`.
-    if !got
-        && text.len() > 2
-        && (text.ends_with("Of") || text.ends_with("By"))
+    let keyed = |text: &str| text.len() > 2 && (text.ends_with("Of") || text.ends_with("By"));
+    if count != 0
+        && !of.pool().starts(method, GET)
+        && keyed(of.pool().str(method))
         && let Some(key) = only_string(of, value, count)
     {
         return made(of.pool().camel(key), 60);
@@ -888,7 +934,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         Binary::Mul if is_cframe(of, left) => {
             let point = match of.is(right) {
                 Is::Call { callee, .. } => {
-                    matches!(of.is(callee), Is::Field { base, .. } if of.is(base) == Is::Global(w::Vector3))
+                    matches!(of.is(callee), Is::Field { base, .. } if of.global(base) == Some(w::Vector3))
                 }
                 _ => false,
             };
@@ -896,19 +942,19 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         }
         Binary::Concat => own(w::text, 30),
         Binary::Mod => computed(w::remainder),
-        Binary::NotEqual if of.is(right) == Is::Nil => presence(of, left, depth),
+        Binary::NotEqual if of.is_nil(right) => presence(of, left, depth),
         Binary::Greater | Binary::NotEqual | Binary::Less
             if let (Is::Length(list), Is::Number(0.0)) | (Is::Number(0.0), Is::Length(list)) =
                 (of.is(left), of.is(right)) =>
         {
             presence(of, list, depth)
         }
-        Binary::Div if of.is(right) == Is::Number(2.0) => halved(of, left),
-        Binary::Mul if of.is(right) == Is::Number(0.5) => halved(of, left),
-        Binary::Mul if of.is(left) == Is::Number(0.5) => halved(of, right),
+        Binary::Div if of.number(right) == Some(2.0) => halved(of, left),
+        Binary::Mul if of.number(right) == Some(0.5) => halved(of, left),
+        Binary::Mul if of.number(left) == Some(0.5) => halved(of, right),
         Binary::Div if is_elapsed(of, left) => own(w::progress, 42),
-        Binary::Mul | Binary::Div if matches!(of.is(right), Is::Number(_)) => scaled(of, left),
-        Binary::Mul if matches!(of.is(left), Is::Number(_)) => scaled(of, right),
+        Binary::Mul | Binary::Div if of.number(right).is_some() => scaled(of, left),
+        Binary::Mul if of.number(left).is_some() => scaled(of, right),
         // `health / maxHealth`.
         Binary::Div => {
             let (part, whole) = (at(of, left, depth + 1)?.name, at(of, right, depth + 1)?.name);
@@ -1017,7 +1063,7 @@ fn axis_of<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Wor
                 if open + 2 > terms.len() {
                     return None;
                 }
-                let mut number = |value| matches!(of.is(value), Is::Number(_));
+                let mut number = |value| of.number(value).is_some();
                 let sure = sure && (matches!(op, Binary::Add | Binary::Sub) || number(left) || number(right));
                 (terms[open], terms[open + 1]) = ((left, sure), (right, sure));
                 open += 2;
@@ -1123,7 +1169,7 @@ fn axis<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
 fn is_item<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own> {
     let (kind, item) = match of.is(right) {
         Is::Field { base, key } => match of.is(base) {
-            Is::Field { base, key: kind } if of.is(base) == Is::Global(w::Enum) => (kind, key),
+            Is::Field { base, key: kind } if of.global(base) == Some(w::Enum) => (kind, key),
             // `state == States.Round.Over`.
             Is::Field { key: kind, .. } if of.pool().type_like(kind) && of.pool().type_like(key) => (kind, key),
             Is::Variable
@@ -1192,21 +1238,27 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
 /// too long.
 pub(super) fn qualified(pool: &mut Pool, source: Word, name: Word) -> Option<Word> {
     let shouts = pool.is(name, SCORE | CAPITAL) && pool.constant(name);
-    let (source, name) = (pool.str(source), pool.str(name));
-    let (whole, part) = (source.to_ascii_lowercase(), words::public(name).to_ascii_lowercase());
-    if shouts || whole.ends_with(&part) || whole.starts_with(&part) || part.starts_with(&whole) || whole.len() + part.len() > 24 {
-        return None;
-    }
-    let source = if name.starts_with(words::upper) { words::capitalized(source) } else { source.to_owned() };
-    let name = words::joined(&source, words::public(name));
-    Some(pool.word(&name))
+    pool.draft(|pool, qualified| {
+        let (source, name) = (pool.str(source), pool.str(name));
+        let part = words::public(name);
+        if shouts || words::ends(source, part) || words::starts(source, part) || words::starts(part, source)
+            || source.len() + part.len() > 24
+        {
+            return false;
+        }
+        words::write_joined(source, part, qualified);
+        if name.starts_with(words::upper) {
+            words::capitalize(qualified);
+        }
+        true
+    })
 }
 
 /// `folder and folder:FindFirstChild("Client")`: children every other thing
 /// has are named with their parent at once.
 fn guarded_child<S: Values>(of: &mut S, value: S::Value) -> Option<Own> {
     let Is::Method { object, name, .. } = of.is(value) else { return None };
-    if of.is(object) != Is::Variable || !finds(of.pool().str(name)) {
+    if !of.is_variable(object) || !finds(of.pool(), name) {
         return None;
     }
     let child = string(of, of.argument(value, 0))?;

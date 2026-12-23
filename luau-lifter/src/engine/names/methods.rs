@@ -123,8 +123,9 @@ fn joined(path: u64, name: u32) -> u64 {
     (path.rotate_left(5) ^ u64::from(name)).wrapping_mul(0x517c_c1b7_2722_0a95) | 1 << 63
 }
 
+/// Of another range than those of globals: neither may be taken for the other.
 fn local_path(local: Local) -> u64 {
-    joined(1, local.0)
+    joined(1 << 32, local.0)
 }
 
 impl Namer<'_> {
@@ -149,7 +150,7 @@ impl Namer<'_> {
         let root = loop {
             match self.bare(at) {
                 Expr::Local(local) => break local_path(local),
-                Expr::Global(name) => break joined(2, name.0),
+                Expr::Global(name) => break joined(2 << 32, name.0),
                 Expr::Field { base, name } => {
                     names.push(name);
                     at = base;
@@ -268,7 +269,7 @@ impl Script {
                 continue;
             }
             match namer.is(only) {
-                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(w::setmetatable) => {
+                Is::Call { callee, count: 2 } if namer.global(callee) == Some(w::setmetatable) => {
                     self.objects.push((local, namer.path(namer.arguments(only)[1])));
                 }
                 Is::Method { name: w::extend, .. } => self.components.push(local_path(local)),

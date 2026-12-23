@@ -71,6 +71,7 @@ impl Namer<'_> {
             best.offer(w::flag, 19);
         }
         if best.rank() < 61
+            && (binding.stores > 1 || binding.has(any(&[Kind::Operand])))
             && (only == NONE || matches!(self.tree.expr(only), Expr::Call { count: 0, .. } | Expr::Method { .. } | Expr::Local(_)))
             && let Some(clock) = self.clock_in(local, 0)
         {
@@ -95,7 +96,7 @@ impl Namer<'_> {
         let source = self.source;
         let named = |used: &&Use| used.kind == Kind::FieldSet && source.bytes(used.name) == b"Name";
         for used in self.census.uses(local).iter().filter(named) {
-            title.note(self.string(used.other));
+            title.note(self.literal(used.other));
         }
         title.on()?
     }
@@ -216,7 +217,8 @@ impl Namer<'_> {
         }
         match self.bare(value) {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
-            Expr::Call { .. } => match self.callee(value) {
+            // What is named for the function that made it is none of these.
+            Expr::Call { callee, .. } if best.rank() != 60 || self.frozen(callee) => match self.callee(value) {
                 Some((w::NOTHING, w::setmetatable)) => {
                     if binding.function != 0 && binding.has(any(&[Kind::Returned])) {
                         best.offer(w::SELF, 59);
@@ -274,6 +276,15 @@ impl Namer<'_> {
         }
     }
 
+    /// `table.freeze`, or a variable that may stand for it.
+    fn frozen(&mut self, callee: Id) -> bool {
+        match self.tree.expr(callee) {
+            Expr::Field { name, .. } => self.text(name) == w::freeze,
+            Expr::Local(_) => true,
+            _ => false,
+        }
+    }
+
     /// `script.Parent.Parent`, where several modules are loaded from.
     fn is_package(&mut self, folder: Id, uses: &[Use]) -> bool {
         let mut root = folder;
@@ -283,7 +294,7 @@ impl Namer<'_> {
             root = base;
         }
         matches!(self.tree.expr(folder), Expr::Field { .. })
-            && self.is(root) == Is::Global(w::script)
+            && self.global(root) == Some(w::script)
             && uses.iter().filter(|used| used.kind == Kind::Imports).count() >= 2
     }
 
@@ -779,11 +790,11 @@ impl Namer<'_> {
         let (mut class, mut name) = (Agreed::Unseen, Agreed::Unseen);
         let mut told = |namer: &mut Self, key: Word, value: Id| match key {
             w::ClassName => {
-                let text = namer.string(value);
+                let text = namer.literal(value);
                 class.note(text.filter(|&text| namer.pool.type_like(text)));
             }
             w::Name => {
-                let title = namer.string(value).and_then(|text| words::of_title(namer.pool.str(text)));
+                let title = namer.literal(value).and_then(|text| words::of_title(namer.pool.str(text)));
                 name.note(title.map(|title| namer.pool.word(&title)));
             }
             _ => {}
@@ -855,7 +866,7 @@ impl Namer<'_> {
         }
         // `{ "rbxassetid://1", "rbxassetid://2" }`.
         let asset = |namer: &mut Self, item: &Item| {
-            item.key == Key::Next && namer.string(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
+            item.key == Key::Next && namer.literal(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
         };
         if items.len() > 1 && items[..items.len().min(4)].iter().all(|item| asset(self, item)) {
             best.offer(w::assetIds, 35);

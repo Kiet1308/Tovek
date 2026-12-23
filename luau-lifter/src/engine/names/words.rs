@@ -5,7 +5,7 @@
 //! never a keyword, and at most [`LONGEST`] of them are read.
 
 use super::{
-    pool::{By, CAPITAL, CAPITALIZED, COUNTED, LEGAL, LONGEST, Own, Pool, PLAIN, SHORT, SMALL, UNCAPITALIZED, Word},
+    pool::{By, CAPITAL, CAPITALIZED, COUNTED, LEGAL, LONGEST, Own, Pool, PLAIN, SHORT, SMALL, Start, UNCAPITALIZED, Word},
     vocabulary as w,
 };
 
@@ -76,7 +76,11 @@ impl Pool {
 
     /// Two names as one, spelled as the second is.
     pub fn joined(&mut self, first: Word, second: Word) -> Word {
-        self.word(&joined(self.str(first), self.str(second)))
+        let name = self.draft(|pool, name| {
+            write_joined(pool.str(first), pool.str(second), name);
+            true
+        });
+        name.expect("written at once")
     }
 
     /// The name of a class or a module: `Maid`, `RxBinderUtils`.
@@ -126,32 +130,26 @@ impl Pool {
 
     /// One element of a collection.
     pub fn element(&mut self, collection: Word) -> Option<Word> {
-        self.once(By::Element, collection, |_, collection, name| {
-            element(collection).is_some_and(|one| {
-                name.push_str(&one);
-                true
-            })
-        })
+        self.once(By::Element, collection, |_, collection, name| write_element(collection, name))
     }
 
     /// What many of a thing are called; nobody says `enableds` or `vector2s`.
     pub fn many(&mut self, name: Word) -> Option<Word> {
         self.once(By::Many, name, |_, name, many| {
             let name = uncounted(name);
-            let plural = if name.len() < 3 || participle(name) { None } else { plural(name) };
-            plural.is_some_and(|plural| {
-                many.push_str(&plural);
-                true
-            })
+            name.len() >= 3 && !participle(name) && write_plural(name, many)
         })
     }
 
     pub fn singular(&mut self, name: Word) -> Option<Word> {
-        singular(self.str(name)).map(|one| self.word(&one))
+        self.draft(|pool, one| write_singular(pool.str(name), one))
     }
 
     /// What a setter sets: `color` of `SetColor`.
     pub fn of_setter(&mut self, function: Word) -> Option<Word> {
+        if !self.starts(function, Start::of("Set")) && !self.starts(function, Start::of("set")) {
+            return None;
+        }
         self.once(By::Setter, function, |_, function, name| {
             let set = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"));
             set.is_some_and(|set| set.starts_with(upper) && legal(set.as_bytes()) && camel_case(set, name))
@@ -160,7 +158,9 @@ impl Pool {
 
     /// The words two names have in common at their end.
     pub fn shared_end(&mut self, a: Word, b: Word) -> Option<Word> {
-        shared_end(self.str(a), self.str(b)).map(|end| self.word(&end))
+        self.draft(|pool, end| {
+            shared_end(pool.str(a), pool.str(b)).is_some_and(|shared| camel_case(shared, end)) && end.len() > 1
+        })
     }
 
     /// A collection named for being one alone: `list`, `array2`.
@@ -236,24 +236,39 @@ pub(super) fn beside_builtin(name: &str) -> String {
 
 pub(super) fn capitalized(name: &str) -> String {
     let mut name = name.to_owned();
-    if let Some(first) = name.get_mut(..1) {
-        first.make_ascii_uppercase();
-    }
+    capitalize(&mut name);
     name
 }
 
 /// Two names as one, spelled as the second is: `maxSize`, `rootCFrame`,
 /// `last_tick_rate`.
 pub(super) fn joined(first: &str, second: &str) -> String {
+    let mut name = String::new();
+    write_joined(first, second, &mut name);
+    name
+}
+
+pub(super) fn write_joined(first: &str, second: &str, name: &mut String) {
+    name.push_str(first);
     if second.contains('_') && !second.contains(upper) {
-        return format!("{first}_{second}");
+        name.push('_');
+        name.push_str(second);
+        return;
     }
-    for (lower, spelled) in [("cframe", "CFrame"), ("udim", "UDim")] {
-        if let Some(rest) = second.strip_prefix(lower) {
-            return format!("{first}{spelled}{rest}");
+    let start = name.len();
+    name.push_str(second);
+    for (small, spelled) in [("cframe", "CFrame"), ("udim", "UDim")] {
+        if second.starts_with(small) {
+            return name.replace_range(start..start + small.len(), spelled);
         }
     }
-    first.to_owned() + &capitalized(second)
+    capitalize(&mut name[start..]);
+}
+
+pub(super) fn capitalize(name: &mut str) {
+    if let Some(first) = name.get_mut(..1) {
+        first.make_ascii_uppercase();
+    }
 }
 
 pub(super) fn uncapitalized(name: &str) -> String {
@@ -580,60 +595,73 @@ const IRREGULAR: [(&str, &str); 15] = [
     ("mice", "mouse"), ("geese", "goose"),
 ];
 
-/// `crops` -> `crop`, `entries` -> `entry`; none where that would make a word
-/// nobody writes (`status`, `movies`, `heroes`).
-pub(super) fn singular(name: &str) -> Option<String> {
-    let lower = name.to_ascii_lowercase();
-    if let Some((_, one)) = IRREGULAR.iter().find(|(many, _)| *many == lower) {
-        return Some((*one).to_owned());
+/// Whether a name starts with a word, whatever the case.
+pub(super) fn starts(name: &str, start: &str) -> bool {
+    name.as_bytes().get(..start.len()).is_some_and(|head| head.eq_ignore_ascii_case(start.as_bytes()))
+}
+
+/// Whether a name ends in a word, whatever the case.
+pub(super) fn ends(name: &str, end: &str) -> bool {
+    let at = name.len().checked_sub(end.len());
+    at.is_some_and(|at| name.as_bytes()[at..].eq_ignore_ascii_case(end.as_bytes()))
+}
+
+/// Writes one of many: `crops` -> `crop`, `entries` -> `entry`; nothing where
+/// that would make a word nobody writes (`status`, `movies`, `heroes`).
+fn write_singular(name: &str, one: &mut String) -> bool {
+    const NO_MANY: [&str; 40] = [
+        "status", "address", "class", "process", "bonus", "physics", "analysis", "axis", "props", "series", "species",
+        "news", "progress", "pass", "mass", "boss", "loss", "glass", "lens", "gas", "basis", "access", "success",
+        "focus", "bias", "canvas", "radius", "virus", "this", "kudos", "axes", "bases", "movies", "cookies",
+        "zombies", "rookies", "newbies", "selfies", "calories", "brownies",
+    ];
+    if let Some((_, irregular)) = IRREGULAR.iter().find(|(many, _)| name.eq_ignore_ascii_case(many)) {
+        one.push_str(irregular);
+        return true;
     }
-    if matches!(lower.as_str(), "status" | "data" | "address" | "class" | "process" | "bonus" | "physics" | "analysis"
-        | "axis" | "props" | "series" | "species" | "news" | "progress" | "pass" | "mass" | "boss" | "loss" | "glass"
-        | "lens" | "gas" | "basis" | "access" | "success" | "focus" | "bias" | "canvas" | "radius" | "virus" | "index"
-        | "this" | "kudos" | "axes" | "bases" | "movies" | "cookies" | "zombies" | "rookies" | "newbies" | "selfies"
-        | "calories" | "brownies")
-    {
-        return None;
+    if !ends(name, "s") || NO_MANY.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+        return false;
     }
-    let cut = |end: usize| name[..name.len() - end].to_owned();
-    let one = if let Some(stem) = name.strip_suffix("ies") {
-        if stem.len() < 3 || stem.ends_with(|c: char| "aeiouAEIOU".contains(c)) {
-            return None;
-        }
-        format!("{stem}y")
-    } else if adds_es(&lower) {
-        cut(2)
-    } else if !name.ends_with('s') || ["oes", "ss", "is", "us"].iter().any(|end| lower.ends_with(end)) {
-        return None;
+    if let Some(stem) = name.strip_suffix("ies") {
+        return stem.len() >= 3
+            && !stem.ends_with(|c: char| "aeiouAEIOU".contains(c))
+            && camel_case(&format!("{stem}y"), one);
+    }
+    let cut = if adds_es(name) {
+        2
+    } else if !name.ends_with('s') || ["oes", "ss", "is", "us"].iter().any(|end| ends(name, end)) {
+        return false;
     } else {
-        cut(1)
+        1
     };
-    if one.len() < 2 { None } else { camel(&one) }
+    name.len() >= cut + 2 && camel_case(&name[..name.len() - cut], one)
 }
 
 /// Whether the plural of a word has an `e` more: `boxes`, `statuses`, but not
 /// `cases`, `houses` and `sizes`.
 fn adds_es(many: &str) -> bool {
-    let ends = |all: &[&str]| all.iter().any(|end| many.ends_with(end));
-    ends(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
-        && !ends(&["caches", "aches", "axes"])
-        || many.len() > 4 && many.ends_with("uses") && !ends(&["auses", "ouses", "fuses", "cuses"])
+    let one_of = |all: &[&str]| all.iter().any(|end| ends(many, end));
+    ends(many, "es")
+        && (one_of(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
+            && !one_of(&["caches", "aches", "axes"])
+            || many.len() > 4 && ends(many, "uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
 }
 
-/// One element of a collection: `part` of `parts`, `module` of `modulesByName`,
-/// `zoneObj` of `zoneIdToZoneObj`, `point` of `pointList`.
-pub(super) fn element(collection: &str) -> Option<String> {
+/// Writes one element of a collection: `part` of `parts`, `module` of
+/// `modulesByName`, `zoneObj` of `zoneIdToZoneObj`, `point` of `pointList`.
+pub(super) fn write_element(collection: &str, one: &mut String) -> bool {
     if !collection.is_ascii() {
-        return None;
+        return false;
     }
     if constant(collection) {
         let mut words = collection.split('_').filter(|word| !word.is_empty()).map(str::to_ascii_lowercase);
-        let first = words.next()?;
-        return singular(&words.fold(first, |name, word| name + &capitalized(&word)));
+        let Some(first) = words.next() else { return false };
+        return write_singular(&words.fold(first, |name, word| name + &capitalized(&word)), one);
     }
-    if let Some(one) = singular(collection) {
-        return Some(one);
+    if write_singular(collection, one) {
+        return true;
     }
+    one.clear();
     let base = uncounted(collection);
     let bytes = base.as_bytes();
     let boundary = |at: usize| at > 0 && bytes[at].is_ascii_uppercase() && bytes[at - 1].is_ascii_lowercase();
@@ -641,50 +669,72 @@ pub(super) fn element(collection: &str) -> Option<String> {
         base.find(word).filter(|&at| boundary(at) && bytes.get(at + 2).is_some_and(u8::is_ascii_uppercase))
     };
     if let Some(at) = split("By") {
-        return element(&base[..at]);
+        return write_element(&base[..at], one);
     }
     if let Some(at) = split("To") && ["Id", "Name", "Key", "Index"].iter().any(|key| base[..at].ends_with(key)) {
-        return camel(&uncapitalized(&base[at + 2..]));
+        return camel_case(&uncapitalized(&base[at + 2..]), one);
     }
-    ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table"].iter()
-        .find_map(|end| base.strip_suffix(end).filter(|stem| !stem.is_empty() && boundary(stem.len())))
-        .and_then(|stem| singular(stem).or_else(|| camel(stem)))
+    let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table"].iter()
+        .find_map(|end| base.strip_suffix(end).filter(|stem| !stem.is_empty() && boundary(stem.len())));
+    stem.is_some_and(|stem| {
+        write_singular(stem, one) || {
+            one.clear();
+            camel_case(stem, one)
+        }
+    })
+}
+
+/// Writes what many of a thing are called.
+fn write_plural(name: &str, many: &mut String) -> bool {
+    if !name.is_ascii() || name.is_empty() {
+        return false;
+    }
+    let is_many = matches!(name, "children" | "people" | "data") || name.ends_with("Data") || write_singular(name, many);
+    many.clear();
+    if let Some((irregular, _)) = IRREGULAR.iter().find(|(_, one)| *one == name && !is_many) {
+        many.push_str(irregular);
+        return true;
+    }
+    many.push_str(name);
+    if is_many {
+    } else if let Some(stem) = name.strip_suffix('y')
+        && stem.ends_with(|c: char| c.is_ascii_alphabetic() && !"aeiouAEIOU".contains(c))
+    {
+        many.truncate(stem.len());
+        many.push_str("ies");
+    } else {
+        many.push_str(if ["s", "x", "z", "ch", "sh"].iter().any(|end| name.ends_with(end)) { "es" } else { "s" });
+    }
+    true
 }
 
 pub(super) fn plural(name: &str) -> Option<String> {
-    if !name.is_ascii() || name.is_empty() {
-        return None;
-    }
-    if matches!(name, "children" | "people" | "data") || name.ends_with("Data") || singular(name).is_some() {
-        return Some(name.to_owned());
-    }
-    if let Some((many, _)) = IRREGULAR.iter().find(|(_, one)| *one == name) {
-        return Some((*many).to_owned());
-    }
-    if let Some(stem) = name.strip_suffix('y')
-        && stem.ends_with(|c: char| c.is_ascii_alphabetic() && !"aeiouAEIOU".contains(c))
-    {
-        return Some(format!("{stem}ies"));
-    }
-    let end = if ["s", "x", "z", "ch", "sh"].iter().any(|end| name.ends_with(end)) { "es" } else { "s" };
-    Some(format!("{name}{end}"))
+    let mut many = String::new();
+    write_plural(name, &mut many).then_some(many)
 }
 
-/// The words two names have in common at their end: `animationTrack` of
+/// The words two names have in common at their end: `AnimationTrack` of
 /// `playingAnimationTrack` and `animationTrack`. Things that are called so are
 /// all one of these.
-pub(super) fn shared_end(a: &str, b: &str) -> Option<String> {
+pub(super) fn shared_end<'a>(a: &'a str, b: &str) -> Option<&'a str> {
     let (a, b) = (uncounted(a), uncounted(b));
-    let starts = |name: &str| {
-        let words: Vec<_> = words(name).map(|word| word.as_ptr() as usize - name.as_ptr() as usize).collect();
-        words.into_iter().rev()
+    // Where the last word before a place starts.
+    let start = |name: &str, end: usize| {
+        let bytes = name.as_bytes();
+        (0..end).rev().find(|&at| match at.checked_sub(1).map(|before| bytes[before]) {
+            _ if bytes[at] == b'_' => false,
+            None | Some(b'_') => true,
+            Some(before) => bytes[at].is_ascii_uppercase() && !before.is_ascii_uppercase(),
+        })
     };
-    let start = starts(a)
-        .zip(starts(b))
-        .take_while(|&(at, other)| a[at..].eq_ignore_ascii_case(&b[other..]))
-        .last()?
-        .0;
-    camel(&a[start..]).filter(|end| end.len() > 1)
+    let (mut shared, mut at, mut other) = (None, a.len(), b.len());
+    while let (Some(one), Some(two)) = (start(a, at), start(b, other))
+        && a.as_bytes()[one..].eq_ignore_ascii_case(&b.as_bytes()[two..])
+    {
+        shared = Some(one);
+        (at, other) = (one, two);
+    }
+    shared.map(|start| &a[start..])
 }
 
 /// The words of a name: `getPlayerData` -> get, Player, Data.

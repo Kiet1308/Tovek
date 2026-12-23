@@ -777,7 +777,7 @@ impl Flow<'_, '_> {
     fn pending(&self, head: OpId, mut value: ValueId) -> bool {
         let ir = self.ir;
         for _ in 0..8 {
-            if !value.known() || ir.value(value).joined > 1 || self.operands.of[value.index()].uses != 1 {
+            if !value.known() || self.operands.of[value.index()].uses != 1 || ir.value(value).joined > 1 {
                 return false;
             }
             let reader = self.operands.of[value.index()].reader;

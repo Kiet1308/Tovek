@@ -34,7 +34,7 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side, Taken};
-use start::{Needs, Operand, Shape, Start, Starts, Walk, calls_out, mark, places, prints};
+use start::{Needs, Operand, Prints, Shape, Start, Starts, Walk, calls_out, mark, places};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -164,6 +164,7 @@ fn find<'a>(
             outer: Starts::new(lines),
             walk: Walk::default(),
             ahead: Vec::new(),
+            prints: RefCell::default(),
             pool: Pool::new(program),
             unsaid: Vec::new(),
         };
@@ -329,6 +330,8 @@ struct Finder<'r, 's, 'a, 'w> {
     walk: Walk,
     /// What the caller does from the place on that is looked at.
     ahead: Vec<start::Place>,
+    /// The prints of the caller.
+    prints: RefCell<Prints>,
     pool: Pool<'a>,
     unsaid: Vec<Unsaid>,
 }
@@ -371,7 +374,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             helpers.iter_mut().zip(seen).for_each(|(helper, seen)| *helper &= !seen);
         }
         let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
-            let mut starts = this.shape(id, side, again).starts(side, &|| this.marks(id), id);
+            let mut starts = this.shape(id, side, again).starts(side, &|| this.marks(id), id, !lines);
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
@@ -665,6 +668,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         'r: 'l,
     {
         let ir = &side.ir;
+        self.prints.get_mut().begin(side);
         let mut copies: Vec<Copy<'l>> = Vec::new();
         let vectors = ir.constants.iter().any(|of| matches!(of, Constant::Vector(..) | Constant::VectorD(..)));
         let mut op = OpId(0);
@@ -828,14 +832,25 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
         let line = side.ir.recorded(here);
-        let own = if bare { [0; 3] } else { prints(side, here, &|| self.marks(id)) };
+        let own = if bare { [0; 3] } else { self.prints.borrow_mut().of(side, here, &|| self.marks(id)) };
+        // What comes behind it.
+        let mut next = None;
         self.ahead.clear();
-        let (mut turns, mut alike) = (0, Vec::new());
+        // Of functions that do the same: those that are done, and those that fit.
+        let (mut turns, mut alike, mut fits) = (0, Vec::new(), Vec::new());
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
             if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
+            }
+            if start.next != u64::MAX {
+                let behind = || {
+                    start::next(side, here, (&|| self.marks(id), self.functions(id, again)), &mut self.prints.borrow_mut())
+                };
+                if start.next & *next.get_or_insert_with(behind) == 0 {
+                    continue;
+                }
             }
             // Of many functions that do the same the first from each scope is
             // enough: a script may have thousands.
@@ -848,19 +863,23 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 continue;
             }
             let note = |alike: &mut Vec<_>| alike.extend(like.filter(|_| alike.len() < SOME));
-            let helper =
-                match self.again[start.helper.index()].get().filter(|_| again) {
-                    Some(side) => side.as_deref(),
-                    None => self.raw(start.helper).map(|side| side as &Side<'_>),
-                };
-            let Some(helper) = helper else { continue };
             // Nearly every place on the line of a function is a copy of it. Without
             // lines nearly none is.
             let has = Needs { home, vectors, ..Needs::default() };
-            if !self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
-                note(&mut alike);
-                continue;
+            if !self.lines && !bare && !like.is_some_and(|like| fits.contains(&like)) {
+                let sure = start.sure.get_or_init(|| {
+                    let helper = self.helper(start.helper, again).expect("it has starts");
+                    self.shape_of(start.helper, again).sure_of(helper, &|| self.marks(start.helper), start)
+                });
+                if !self.prints.borrow_mut().have(sure, (side, here), &|| self.marks(id))
+                    || !self.goes_on((id, side, here), start, has, again)
+                {
+                    note(&mut alike);
+                    continue;
+                }
+                note(&mut fits);
             }
+            let Some(helper) = self.helper(start.helper, again) else { continue };
             // A function of a table that only calls another one says nothing new.
             let own = |op: OpId| {
                 !helper.alone(op) && !matches!(helper.ir.op(op).form, Form::Restored(_)) && helper.ir.op(op).code != LOP_RETURN
@@ -870,14 +889,14 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             {
                 continue;
             }
-            let last = std::mem::replace(&mut tried, start.helper);
             note(&mut alike);
+            let last = std::mem::replace(&mut tried, start.helper);
             let kind = (start.loops != 0, bare);
             let found = begin(side, here, start.loops, after)
                 .and_then(|first| self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch));
             let Some(found) = found else {
                 // It may be one that starts with another operation.
-                if self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
+                if self.lines && !bare && !self.goes_on((id, side, here), start, has, again) {
                     tried = last;
                 }
                 continue;
@@ -909,21 +928,36 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         best
     }
 
+    /// A function to compare with. `again`: with its calls, if it has any.
+    fn helper<'l>(&self, id: ProtoId, again: bool) -> Option<&'l Side<'l>>
+    where
+        'r: 'l,
+    {
+        match self.again[id.index()].get().filter(|_| again) {
+            Some(side) => side.as_deref(),
+            None => self.raw(id).map(|side| side as &Side<'_>),
+        }
+    }
+
+    /// Of one that has [`Start`]s.
+    fn shape_of(&self, id: ProtoId, again: bool) -> &Shape {
+        self.known[id.index()].shapes[usize::from(again)].get().expect("it has starts")
+    }
+
     /// See [`Shape::goes_on`].
     fn goes_on(
         &mut self,
         (id, side, here): (ProtoId, &Side<'_>, OpId),
-        helper: &Side<'_>,
         start: &start::Start,
         has: Needs,
         again: bool,
     ) -> bool {
         let (mut ahead, mut walk) = (std::mem::take(&mut self.ahead), std::mem::take(&mut self.walk));
         if ahead.is_empty() {
-            places(side, here, (&|| self.marks(id), self.functions(id, again)), &mut ahead);
+            places(side, here, (&|| self.marks(id), self.functions(id, again)), &mut self.prints.borrow_mut(), &mut ahead);
         }
-        let shape = self.known[start.helper.index()].shapes[usize::from(again)].get().expect("it has starts");
-        let goes_on = shape.goes_on((helper, &|| self.marks(start.helper)), start, has, &ahead, &mut walk);
+        let helper = self.helper(start.helper, again).expect("it has starts");
+        let goes_on = self.shape_of(start.helper, again).goes_on((helper, &|| self.marks(start.helper)), start, has, &ahead, &mut walk);
         (self.ahead, self.walk) = (ahead, walk);
         goes_on
     }
@@ -940,18 +974,22 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     {
         let places = self.places(caller, side, helper)?;
         let slots = self.slots(caller).to_vec();
-        let written = self.known[helper.index()].shapes[usize::from(again)].get().expect("it has starts").written;
+        let written = self.shape_of(helper, again).written;
         let functions = |id| self.functions(id, again).to_vec();
         let (our, their) = (functions(helper), functions(caller));
         let functions = Functions { ours: &our, theirs: &their };
+        // What the caller does first is known if somebody looked ahead for it.
+        let hopes = self.ahead.first().filter(|_| !kind.1).map_or_else(Vec::new, |first| {
+            self.shape_of(helper, again).hopes((ours, &|| self.marks(helper)), first)
+        });
         let least = self.stores_before(side, (start, after), ours, from, &places);
         let first = if self.lines { moves_before(side, (least, after), ours, from) } else { least };
         let lines = &ours.ir.lines;
         let span = (lines.iter().copied().filter(|&line| line != 0).min(), lines.iter().copied().max());
         let lines = span.0.zip(span.1).filter(|_| self.lines);
         for start in [Some(first), (first != least).then_some(least)].into_iter().flatten() {
-            let mut compare =
-                Compare::new(&mut self.pool, (ours, written, &places), (side, &slots, start), functions, kind, scratch);
+            let ours = (ours, written, places.as_slice(), hopes.as_slice());
+            let mut compare = Compare::new(&mut self.pool, ours, (side, &slots, start), functions, kind, scratch);
             let found = compare.run(|compare| compare.finish(lines));
             compare.recycle(scratch);
             if let Some((found, size)) = found {
