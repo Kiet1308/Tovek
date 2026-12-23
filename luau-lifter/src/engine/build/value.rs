@@ -316,7 +316,7 @@ impl Builder<'_, '_> {
     /// What a script was given behind its parameters: `...` is all of it.
     fn rest(&mut self, lines: Lines) -> Id {
         let name = Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32);
-        self.tree.texts.push("select".into());
+        self.tree.texts.push("select");
         let callee = self.tree.leaf(Expr::Global(name));
         let first = self.tree.leaf(Expr::Number(f64::from(self.ir.parameters) + 1.0));
         let all = self.tree.leaf(Expr::VarArg);

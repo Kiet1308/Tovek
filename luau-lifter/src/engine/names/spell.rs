@@ -16,7 +16,7 @@ use super::{
     FUNCTION, Namer, RECORDED,
     methods::Receiver,
     own::{self, Is, Values},
-    pool::{COUNTED, GENERATED, Pool, Word},
+    pool::{COUNTED, GENERATED, Pool, Sparse, Word},
     uses::Home,
     vocabulary as w, words,
 };
@@ -51,8 +51,8 @@ struct Open {
 pub(super) struct Workspace {
     /// Beside the variables of the tree: how each is spelled.
     pub spelled: Vec<Word>,
-    /// By word, as far as was asked.
-    names: Vec<Name>,
+    /// By word.
+    names: Sparse<Name>,
     /// When each name is used as a global, and when a variable that was
     /// recorded with it is declared.
     globals: Vec<u32>,
@@ -72,7 +72,6 @@ pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -
     work.spelled.clear();
     work.spelled.resize(namer.tree.locals.len(), w::v);
     work.names.clear();
-    work.names.resize(namer.pool.len(), Name::default());
     work.open.clear();
     let mut speller = Speller { namer, on: work, unique };
     speller.gather();
@@ -111,11 +110,7 @@ pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -
 
 impl Speller<'_, '_> {
     fn name(&mut self, word: Word) -> &mut Name {
-        let at = word.0 as usize;
-        if at >= self.on.names.len() {
-            self.on.names.resize(self.namer.pool.len(), Name::default());
-        }
-        &mut self.on.names[at]
+        self.on.names.of(word.0, Name::default())
     }
 
     /// Sorts the uses of globals and the recorded names by name and time.
@@ -181,11 +176,11 @@ impl Speller<'_, '_> {
     fn close(&mut self, local: Local) {
         let visible = self.namer.binding(local).visible;
         while let Some(open) = self.on.open.pop_if(|open| open.end < visible) {
-            self.on.names[open.name.0 as usize].holder = open.outer;
+            self.name(open.name).holder = open.outer;
             if let Some((base, number)) = open.counted
                 && !self.unique
             {
-                let next = &mut self.on.names[base.0 as usize].next;
+                let next = &mut self.name(base).next;
                 *next = number.min(*next);
             }
         }

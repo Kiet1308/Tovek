@@ -59,6 +59,7 @@ impl Namer<'_> {
             best.offer(w::flag, 19);
         }
         if best.rank() < 61
+            && (only == NONE || matches!(self.tree.expr(only), Expr::Call { count: 0, .. } | Expr::Method { .. } | Expr::Local(_)))
             && let Some(clock) = self.clock_in(local, 0)
         {
             // Read once and subtracted, it is when something started; read

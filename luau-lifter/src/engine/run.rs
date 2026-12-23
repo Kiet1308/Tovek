@@ -253,7 +253,8 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     };
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
-    let mut tree = Tree { texts: std::mem::take(&mut recovered.texts), ..std::mem::take(tree) };
+    let mut tree = std::mem::take(tree);
+    std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();
