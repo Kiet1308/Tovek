@@ -11,6 +11,8 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 const ROOM: usize = 200;
 /// The registers it has for them and what stands above them.
 const REGISTERS: usize = 255;
+/// Those of a loop that counts.
+const LOOP: usize = 3;
 
 /// A variable from its declaration to the end of the last statement that has
 /// to do with it.
@@ -37,7 +39,9 @@ pub(super) fn scopes(
 ) -> Result<(), Fault> {
     let flags = plan.tails.len();
     let size = usize::from(size);
-    if plan.vars.len() + flags <= ROOM.min(REGISTERS - size.min(REGISTERS)) {
+    let room = ROOM.min(REGISTERS - size.min(REGISTERS));
+    plan.full = plan.vars.len() + flags + LOOP > room;
+    if plan.vars.len() + flags <= room {
         return Ok(());
     }
     // Two variables may have had one register, one after the other. What stood
@@ -57,6 +61,7 @@ pub(super) fn scopes(
         share(&mut lives, operands, ranges.ranges.len(), plan);
         most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
     }
+    plan.full = most + LOOP > room;
     // Not all of them need a register: Luau works constants out.
     if most <= ROOM {
         return Ok(());

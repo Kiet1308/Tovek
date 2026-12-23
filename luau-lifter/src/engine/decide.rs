@@ -268,6 +268,8 @@ pub(in crate::engine) struct Plan {
     /// Beside [`Ir::blocks`]: the block whose straight line each continues:
     /// both run whenever either does.
     pub line: Vec<BlockId>,
+    /// So many variables are in scope at once that one more loop may not fit.
+    pub full: bool,
 }
 
 /// How much the plan may move. The next one is the answer when a plan of the
