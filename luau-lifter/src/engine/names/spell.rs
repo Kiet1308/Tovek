@@ -2,8 +2,9 @@
 //! printed. Scopes nest, so one walk in the order of declaration decides: a
 //! name is free for a variable if
 //!
-//! * no variable that is still in scope has it, or that one was recorded with
-//!   this name and is not used until the new one ends;
+//! * no variable that is still in scope has it, or that one is of a function
+//!   around this one, which never reads it, or it was recorded with this name
+//!   and is not used until the new one ends;
 //! * no global of that name is used while the variable is in scope, and
 //!   nothing prints one that has no node ([`Speller::block`]);
 //! * for a guess, no variable below it was recorded with it: the guess yields.
