@@ -360,21 +360,32 @@ pub(in crate::engine) struct Function {
 
 pub(in crate::engine) const RECEIVER: u32 = u32::MAX;
 
-/// Texts by number, one behind the other.
+/// Texts by number.
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Texts {
     all: String,
-    ends: Vec<u32>,
+    /// Where each starts and ends.
+    parts: Vec<(u32, u32)>,
 }
 
 impl Texts {
     pub fn len(&self) -> usize {
-        self.ends.len()
+        self.parts.len()
     }
 
     pub fn push(&mut self, text: &str) {
+        let start = self.append(text);
+        self.push_part(start, text.len() as u32);
+    }
+
+    /// Text that is there for [`Self::push_part`]; where it starts.
+    pub fn append(&mut self, text: &str) -> u32 {
         self.all.push_str(text);
-        self.ends.push(self.all.len() as u32);
+        (self.all.len() - text.len()) as u32
+    }
+
+    pub fn push_part(&mut self, start: u32, length: u32) {
+        self.parts.push((start, start + length));
     }
 
     pub fn get(&self, at: usize) -> &str {
@@ -382,7 +393,8 @@ impl Texts {
     }
 
     fn range(&self, at: usize) -> std::ops::Range<usize> {
-        self.start(at)..self.ends[at] as usize
+        let (start, end) = self.parts[at];
+        start as usize..end as usize
     }
 
     /// All of them.
@@ -390,17 +402,14 @@ impl Texts {
         self.all.as_bytes()
     }
 
+    /// Keeps the first ones, if each was pushed as a whole.
     pub fn truncate(&mut self, count: usize) {
-        self.all.truncate(self.start(count));
-        self.ends.truncate(count);
+        self.parts.truncate(count);
+        self.all.truncate(self.parts.last().map_or(0, |part| part.1 as usize));
     }
 
     pub fn clear(&mut self) {
         self.truncate(0);
-    }
-
-    fn start(&self, at: usize) -> usize {
-        at.checked_sub(1).map_or(0, |before| self.ends.get(before).map_or(self.all.len(), |&end| end as usize))
     }
 }
 

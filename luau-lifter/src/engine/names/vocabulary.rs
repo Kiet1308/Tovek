@@ -155,6 +155,7 @@ vocabulary! {
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
     playSound, assetIds, vector2, vector3, udim,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
+    udim, vector3,
 }
 
 /// Whether a word is no name.

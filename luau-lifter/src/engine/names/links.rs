@@ -424,7 +424,7 @@ impl Values for Filled<'_, '_> {
             .local(value)
             .and_then(|local| self.parameters.iter().position(|&parameter| parameter == local))
             .and_then(|at| self.arguments.get(at))
-            .and_then(|&argument| self.namer.string(argument));
+            .and_then(|&argument| self.namer.literal(argument));
         given.map_or_else(|| self.namer.is(value), Is::String)
     }
 

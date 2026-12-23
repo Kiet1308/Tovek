@@ -68,6 +68,39 @@ pub(super) trait Values {
 
     fn is(&mut self, value: Self::Value) -> Is<Self::Value>;
 
+    // Shorter ways to ask for one thing only.
+
+    /// The name of a global.
+    fn global(&mut self, value: Self::Value) -> Option<Word> {
+        match self.is(value) {
+            Is::Global(name) => Some(name),
+            _ => None,
+        }
+    }
+
+    /// The text of a string.
+    fn literal(&mut self, value: Self::Value) -> Option<Word> {
+        match self.is(value) {
+            Is::String(text) => Some(text),
+            _ => None,
+        }
+    }
+
+    fn number(&mut self, value: Self::Value) -> Option<f64> {
+        match self.is(value) {
+            Is::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn is_nil(&mut self, value: Self::Value) -> bool {
+        self.is(value) == Is::Nil
+    }
+
+    fn is_variable(&mut self, value: Self::Value) -> bool {
+        self.is(value) == Is::Variable
+    }
+
     fn argument(&self, call: Self::Value, index: usize) -> Option<Self::Value>;
 
     /// A value an [`Is::Select`] can give.
@@ -123,7 +156,7 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
         Is::Global(name) => made(of.pool().kept(name), 60),
         Is::Field { base, key } => field(of, base, key),
         Is::Index { base, key } => {
-            if of.is(base) == Is::Global(w::_G) && of.is(key) == Is::Global(w::script) {
+            if of.global(base) == Some(w::_G) && of.global(key) == Some(w::script) {
                 return own(w::TS, 75);
             }
             let collection = collection(of, base)?;
@@ -158,7 +191,7 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
                 second.or_else(|| at(of, first, depth + 1))
             }
             // Any other default may be no child at all.
-            _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is(second) == Is::Nil),
+            _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is_nil(second)),
         },
         Is::Select => {
             let mut said = None;
@@ -307,19 +340,13 @@ fn member_of<S: Values>(of: &mut S, callee: S::Value, what: Is<S::Value>) -> Opt
     };
     match what {
         Is::Global(name) => Some((w::NOTHING, name)),
-        Is::Field { base, key } => match of.is(base) {
-            Is::Global(library) => Some((library, key)),
-            _ => Some((w::UNKNOWN, key)),
-        },
+        Is::Field { base, key } => Some((of.global(base).unwrap_or(w::UNKNOWN), key)),
         _ => None,
     }
 }
 
 fn string<S: Values>(of: &mut S, value: Option<S::Value>) -> Option<Word> {
-    match of.is(value?) {
-        Is::String(text) => Some(text),
-        _ => None,
-    }
+    of.literal(value?)
 }
 
 /// The one literal string among the arguments.
@@ -338,7 +365,7 @@ fn only_string<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Wo
 
 /// `roundedSpeed` beside the variable `speed`.
 fn told_apart<S: Values>(of: &mut S, change: Word, value: S::Value) -> Option<Own> {
-    let (name, rank) = of.called(value).filter(|_| of.is(value) == Is::Variable)?;
+    let (name, rank) = of.called(value).filter(|_| of.is_variable(value))?;
     let pool = of.pool();
     let text = pool.str(name);
     let says = rank >= 40
@@ -426,7 +453,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Is::Global(name) | Is::Field { key: name, .. } => Some(name),
         // `require(x.GetSounds)()`.
         Is::Call { callee: inner, count } if count != 0 && loads(of, callee) => {
-            module(of, of.argument(callee, 0)?).filter(|_| of.is(inner) != Is::Variable)
+            module(of, of.argument(callee, 0)?).filter(|_| !of.is_variable(inner))
         }
         Is::Call { callee: inner, count } => match member(of, inner) {
             Some((_, maker)) => {
@@ -683,7 +710,7 @@ pub(super) fn only_a_type<S: Values>(of: &mut S, value: S::Value) -> bool {
         Is::Vector => true,
         Is::Call { callee, .. } => match of.is(callee) {
             Is::Field { base, key } => {
-                matches!(of.is(base), Is::Global(_))
+                of.global(base).is_some()
                     && (key == w::new || of.pool().starts(key, SMALL_FROM))
                     && string(of, of.argument(value, 0)).is_none()
             }
@@ -695,7 +722,7 @@ pub(super) fn only_a_type<S: Values>(of: &mut S, value: S::Value) -> bool {
 
 /// `TS.import(script, script.Parent, "maid")` of roblox-ts names its module.
 fn import<S: Values>(of: &mut S, value: S::Value, count: usize) -> Option<Word> {
-    if of.is(of.argument(value, 0)?) != Is::Global(w::script) {
+    if of.global(of.argument(value, 0)?) != Some(w::script) {
         return None;
     }
     let mut path = of.argument(value, count - 1)?;
@@ -907,7 +934,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         Binary::Mul if is_cframe(of, left) => {
             let point = match of.is(right) {
                 Is::Call { callee, .. } => {
-                    matches!(of.is(callee), Is::Field { base, .. } if of.is(base) == Is::Global(w::Vector3))
+                    matches!(of.is(callee), Is::Field { base, .. } if of.global(base) == Some(w::Vector3))
                 }
                 _ => false,
             };
@@ -915,19 +942,19 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         }
         Binary::Concat => own(w::text, 30),
         Binary::Mod => computed(w::remainder),
-        Binary::NotEqual if of.is(right) == Is::Nil => presence(of, left, depth),
+        Binary::NotEqual if of.is_nil(right) => presence(of, left, depth),
         Binary::Greater | Binary::NotEqual | Binary::Less
             if let (Is::Length(list), Is::Number(0.0)) | (Is::Number(0.0), Is::Length(list)) =
                 (of.is(left), of.is(right)) =>
         {
             presence(of, list, depth)
         }
-        Binary::Div if of.is(right) == Is::Number(2.0) => halved(of, left),
-        Binary::Mul if of.is(right) == Is::Number(0.5) => halved(of, left),
-        Binary::Mul if of.is(left) == Is::Number(0.5) => halved(of, right),
+        Binary::Div if of.number(right) == Some(2.0) => halved(of, left),
+        Binary::Mul if of.number(right) == Some(0.5) => halved(of, left),
+        Binary::Mul if of.number(left) == Some(0.5) => halved(of, right),
         Binary::Div if is_elapsed(of, left) => own(w::progress, 42),
-        Binary::Mul | Binary::Div if matches!(of.is(right), Is::Number(_)) => scaled(of, left),
-        Binary::Mul if matches!(of.is(left), Is::Number(_)) => scaled(of, right),
+        Binary::Mul | Binary::Div if of.number(right).is_some() => scaled(of, left),
+        Binary::Mul if of.number(left).is_some() => scaled(of, right),
         // `health / maxHealth`.
         Binary::Div => {
             let (part, whole) = (at(of, left, depth + 1)?.name, at(of, right, depth + 1)?.name);
@@ -1036,7 +1063,7 @@ fn axis_of<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Wor
                 if open + 2 > terms.len() {
                     return None;
                 }
-                let mut number = |value| matches!(of.is(value), Is::Number(_));
+                let mut number = |value| of.number(value).is_some();
                 let sure = sure && (matches!(op, Binary::Add | Binary::Sub) || number(left) || number(right));
                 (terms[open], terms[open + 1]) = ((left, sure), (right, sure));
                 open += 2;
@@ -1142,7 +1169,7 @@ fn axis<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
 fn is_item<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own> {
     let (kind, item) = match of.is(right) {
         Is::Field { base, key } => match of.is(base) {
-            Is::Field { base, key: kind } if of.is(base) == Is::Global(w::Enum) => (kind, key),
+            Is::Field { base, key: kind } if of.global(base) == Some(w::Enum) => (kind, key),
             // `state == States.Round.Over`.
             Is::Field { key: kind, .. } if of.pool().type_like(kind) && of.pool().type_like(key) => (kind, key),
             Is::Variable
@@ -1231,7 +1258,7 @@ pub(super) fn qualified(pool: &mut Pool, source: Word, name: Word) -> Option<Wor
 /// has are named with their parent at once.
 fn guarded_child<S: Values>(of: &mut S, value: S::Value) -> Option<Own> {
     let Is::Method { object, name, .. } = of.is(value) else { return None };
-    if of.is(object) != Is::Variable || !finds(of.pool(), name) {
+    if !of.is_variable(object) || !finds(of.pool(), name) {
         return None;
     }
     let child = string(of, of.argument(value, 0))?;
