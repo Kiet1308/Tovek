@@ -364,6 +364,11 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
         let starts = |edge: &Edge| ir.ops[ir.block(edge.target).ops.start as usize].pc.index();
         let jumps = |edge: &Edge, to: usize| follow(ir, starts(edge)) == follow(ir, to);
         let falls = |edge: &Edge| edge.target.index() == at + 1;
+        // A `break` may stop at the close that it jumps past.
+        let past_close = |edge: &Edge, to: usize| {
+            ir.ops[ir.block(edge.target).ops.range()].iter().find(|op| op.form != Form::Dead)
+                .is_some_and(|op| matches!(op.effect, Effect::Close(_)) && follow(ir, op.end.index()) == follow(ir, to))
+        };
         let right = match (op.form, word.code, edges) {
             (Form::Boolean(_) | Form::Dead | Form::Restored(_), _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             (Form::For { step, numeric, .. }, _, [exit, body]) => {
@@ -380,14 +385,16 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
             (Form::Plain, LOP_RETURN, []) => op.code == LOP_RETURN,
             (Form::Plain, LOP_RETURN, [jump]) => op.code == LOP_JUMP && follow(ir, starts(jump)) == follow(ir, op.pc.index()),
             (Form::Plain, LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK, [jump]) => {
-                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d()))
+                let to = target(ir, op.pc.index(), word.d());
+                jump.kind == EdgeKind::Jump && (jumps(jump, to) || past_close(jump, to))
             }
             (Form::Plain, LOP_LOADB, [jump]) if word.c != 0 => {
                 jump.kind == EdgeKind::Jump && starts(jump) == op.pc.index() + 1 + usize::from(word.c)
             }
             (Form::Plain, _, [taken, next]) => {
+                let to = target(ir, op.pc.index(), word.d());
                 taken.kind == EdgeKind::Taken && next.kind == EdgeKind::Fallthrough && falls(next)
-                    && jumps(taken, target(ir, op.pc.index(), word.d()))
+                    && (jumps(taken, to) || past_close(taken, to))
             }
             (Form::Plain, _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             // Nothing gets to the last word, which leads nowhere.
