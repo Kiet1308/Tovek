@@ -88,8 +88,7 @@ pub(in crate::engine) struct Workspace {
     /// By value: the expression that waits for its reader.
     built: Vec<Id>,
     packs: Vec<Id>,
-    /// By variable: what it is in the tree, and how many values it takes.
-    locals: Vec<Local>,
+    /// By variable: how many values it takes.
     stores: Vec<u32>,
     /// By variable: how many operations read it.
     reads: Vec<u32>,
@@ -197,6 +196,11 @@ pub(super) struct Builder<'x, 'a> {
     pub tree: &'x mut Tree,
     pub work: &'x mut Workspace,
     pub function: FnId,
+    /// The first variable of the function in the tree. The others follow in the
+    /// order of the plan.
+    first: Local,
+    /// Whether closures share any.
+    shares: bool,
     /// The word the statement being read begins at, and lines it has beside
     /// those of its words.
     since: u32,
@@ -236,6 +240,8 @@ pub(in crate::engine) fn function<'a>(
         tree,
         work,
         function,
+        first: Local(0),
+        shares: plan.vars.iter().any(|var| var.shared),
         since: 0,
         more: Lines::default(),
         op: OpId(0),
@@ -297,11 +303,11 @@ impl Builder<'_, '_> {
         if program.proto(ir.proto()).ops.has(LOP_POWK) {
             work.numbers.resize(plan.vars.len(), f64::NAN);
         }
-        work.locals.clear();
         work.folded.start(program, ir, self.tree, self.function);
         work.before.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
+        self.first = Local(self.tree.locals.len() as u32);
         for (at, var) in plan.vars.iter().enumerate() {
             let recorded = ir.ranges.get(var.range.index()).map_or(0, |range| range.name);
             let local = Local(self.tree.locals.len() as u32);
@@ -314,7 +320,6 @@ impl Builder<'_, '_> {
                 ..Variable::default()
             });
             work.holds.push(NO_FUNCTION);
-            work.locals.push(local);
             if work.reads[at] == 1 && work.stores[at] > 1 && recorded == 0 && !var.shared && !var.invented {
                 work.shape.once.push(local);
             }
@@ -328,7 +333,7 @@ impl Builder<'_, '_> {
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
             {
-                work.tables.push((self.function, pc, work.locals[var.index()]));
+                work.tables.push((self.function, pc, Local(self.first.0 + var.0)));
             }
         }
         work.kept.clear();
@@ -344,7 +349,7 @@ impl Builder<'_, '_> {
         // Every parameter has a place in the list, read or not.
         for reg in 0..ir.parameters {
             let local = match plan.variable.get(usize::from(reg)) {
-                Some(&var) if var.known() => work.locals[var.index()],
+                Some(&var) if var.known() => Local(self.first.0 + var.0),
                 _ => {
                     work.holds.push(NO_FUNCTION);
                     self.tree.locals.push(Variable { parameter: true, register: reg, ..Variable::default() });
@@ -384,7 +389,8 @@ impl Builder<'_, '_> {
             let var = self.plan.variable[at];
             if var.known() {
                 let text = (first + self.tree.texts.len()) as u32 + 1;
-                let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
+                let local = self.local_of(var);
+                let local = &mut self.tree.locals[local.index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
                     self.tree.texts.push(name.into());
@@ -425,7 +431,7 @@ impl Builder<'_, '_> {
         }
         while let Some(&(_, var)) = self.work.before.get(self.next_before).filter(|before| before.0 <= op) {
             self.next_before += 1;
-            self.declare_alone(self.work.locals[var.index()]);
+            self.declare_alone(self.local_of(var));
         }
         let scope = self.plan.scopes.get(self.next_scope).map_or(u32::MAX, |scope| scope.first.0);
         self.next_start = self.work.before.get(self.next_before).map_or(scope, |before| scope.min(before.0.0));
@@ -572,7 +578,7 @@ impl Builder<'_, '_> {
                 if op != step {
                     break;
                 }
-                self.declare_alone(self.work.locals[var.index()]);
+                self.declare_alone(self.local_of(var));
             }
             self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
         }
@@ -691,7 +697,7 @@ impl Builder<'_, '_> {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
         let (How::Flag(var) | How::Further(var)) = tail.how;
-        let flag = self.work.locals[var.index()];
+        let flag = self.local_of(var);
         self.tree.locals[flag.index()].assigned = true;
         let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
@@ -719,7 +725,7 @@ impl Builder<'_, '_> {
             && !tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var))
         {
             let value = self.push(Expr::False, Lines::default());
-            let (names, values) = (self.names(&[self.work.locals[var.index()]]), self.list(&[value]));
+            let (names, values) = (self.names(&[self.local_of(var)]), self.list(&[value]));
             let stmt = Stmt::Declare { names, values };
             self.work.drafts.push(Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false });
         }
@@ -742,12 +748,12 @@ impl Builder<'_, '_> {
     fn close_tail(&mut self, id: TailId, body: usize) {
         match self.plan.tails[id.index()].how {
             How::Flag(var) => {
-                let value = self.local(self.work.locals[var.index()]);
+                let value = self.local(self.local_of(var));
                 let test = self.negate(value);
                 self.enclose_if(test, body);
             }
             How::Further(var) => {
-                let test = self.local(self.work.locals[var.index()]);
+                let test = self.local(self.local_of(var));
                 let start = self.work.drafts.len();
                 self.draft(Stmt::Break, Lines::default(), 1, true);
                 self.enclose_if(test, start);
@@ -813,6 +819,11 @@ impl Builder<'_, '_> {
     }
 
     // ---- what the parts share
+
+    /// What a variable of the plan is in the tree.
+    pub(super) fn local_of(&self, var: VarId) -> Local {
+        Local(self.first.0 + var.0)
+    }
 
     pub(super) fn fail(&mut self, op: OpId, reason: &'static str) {
         let pc = self.ir.ops.get(op.index()).map_or(Pc(0), |op| op.pc);
