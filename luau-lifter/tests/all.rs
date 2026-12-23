@@ -101,6 +101,7 @@ mod varargs_handed_on;
 mod vector_spelling;
 mod whole_file_function;
 mod wrapped_by_another_function;
+mod written_out_or_not;
 
 /// A file that is not named above would never run.
 #[test]

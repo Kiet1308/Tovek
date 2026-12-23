@@ -272,6 +272,8 @@ pub(super) struct Census {
     /// When each counting loop starts.
     pub counters: Vec<u32>,
     pub vectors: bool,
+    /// Something names a variable where none is declared.
+    pub outside: bool,
     open: Vec<Local>,
     stack: Vec<Id>,
 }
@@ -317,6 +319,7 @@ impl Census {
         self.returns.clear();
         self.counters.clear();
         self.vectors = false;
+        self.outside = false;
         self.open.clear();
         self.stack.clear();
         if !tree.functions.is_empty() {
@@ -334,10 +337,11 @@ impl Census {
                 function: 0,
                 loops: 0,
                 top: true,
+                outside: false,
             };
             walk.function(FnId(0));
-            let Walk { noted, bindings, open, stack, .. } = walk;
-            (self.noted, self.bindings, self.open, self.stack) = (noted, bindings, open, stack);
+            let Walk { noted, bindings, open, stack, outside, .. } = walk;
+            (self.noted, self.bindings, self.open, self.stack, self.outside) = (noted, bindings, open, stack, outside);
         }
         self.sort();
     }
@@ -391,6 +395,7 @@ struct Walk<'w> {
     function: u32,
     loops: u32,
     top: bool,
+    outside: bool,
 }
 
 /// Which operand it is; those behind the 255th are not told apart.
@@ -410,6 +415,8 @@ impl Walk<'_> {
         let flags = used.flags | if self.loops != 0 { LOOP } else { 0 };
         let binding = &mut self.bindings[local.index()];
         binding.count += 1;
+        // It is over, or was never there.
+        self.outside |= binding.end != u32::MAX;
         binding.kinds |= 1 << used.kind as u32;
         self.noted.push((local, Use { at, flags, function: self.function, ..used }));
     }

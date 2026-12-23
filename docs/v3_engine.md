@@ -23,7 +23,7 @@ not the one closest to what the author may have written.
 
 | Stage | In | Out | What it settles |
 |---|---|---|---|
-| `input` | bytes | a checked chunk | What Luau never writes, and what no source says, is refused here. No later stage asks whether an index or a register exists. Once a script was refused, `layout.rs` puts blocks that somebody moved back in the order of the compiler, and it is tried again. |
+| `input` | bytes | a checked chunk | What Luau never writes, and what no source says, is refused here. No later stage asks whether an index or a register exists. |
 | `program` | chunk | `Program` | What no function tells alone: where each is made, its upvalues, its lines, which globals are the libraries. Gathered in the walk that checks the chunk. |
 | `calls` | `Program` | `Recovered` | Which code is a copy of a small function that `-O2` put in place of a call. Proven operation by operation. |
 | `ssa` | one function and its calls | `Ir` | Registers become values. One step of the program is one operation: a method call, a library call with its fast path, a call that was put back. |
@@ -38,6 +38,36 @@ then in a plain style, which is right by the way it is made; if that fails too,
 the script is refused. `request.rs` and `report.rs` are what a caller sees: options,
 limits, statistics and the sidecars. `schedule.rs` spreads files and the functions
 of large files over threads; the text does not depend on it.
+
+## What does not stand where the source had it
+
+Some of what Luau does to a program is undone in one place, so that nothing else
+has to know of it. A script without any of it pays one test for each.
+
+In `input`, before the first stage:
+
+* **Copies the VM made** (`guards.rs`). Luau 0.751 rewrites a function that keeps
+  calling the same small function while it runs: `CMPPROTO`, a copy of the function,
+  and the call as it was behind that. Copy and function are run side by side, operation
+  by operation; then the copy goes, the call stays and gets its comment. A copy that
+  does something else refuses the script. Of a function of another script there is
+  nothing to hold the copy against, so that one is believed. Loops that the VM cut
+  open in such a function are closed again.
+* **Private members** (`src/classes.rs`). They have a number and no name, and the code
+  reaches them through a hidden upvalue. Here they become fields like any others;
+  `names/private.rs` calls them something, `print/class.rs` writes the class.
+* **Moved blocks** (`layout.rs`). Only once a script was refused: blocks that somebody
+  put in another order go back to where the compiler has them, and the script is read
+  again. A loop with two entries has no such order and stays refused.
+
+In `build`, on the finished statements:
+
+* **Exports** (`exports.rs`). `export local`, `export function` and `export class` keep
+  their values in a table no source shows. It goes, and the declarations come back,
+  unless the script does anything else with that table.
+* **Loops written out** (`shape/alike.rs`). `-O2` writes a short loop as its passes, one
+  behind the other. Passes that are the same but for numbers a counter can make, bit for
+  bit, are a loop again.
 
 ## The data
 

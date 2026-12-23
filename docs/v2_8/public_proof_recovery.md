@@ -12,7 +12,7 @@ giữ input/output hashes, certificate hoặc kết luận chưa chứng minh đ
 
 ## Baseline đã khóa
 
-77 identities trong [manifest](../failure_fixtures/public_proof_gaps.json)
+77 identities trong manifest (`public_proof_gaps.json`, chỉ còn trong lịch sử Git)
 khớp source/input/output hashes của audit-7. Chạy lại checker cũ trên bytecode
 đã ghim tái hiện đủ 20 `different` + 57 `unknown`. Binary baseline SHA-256
 `b08e65c4a4521b6b99b991fbcdac22638f8e3fa8a5b8d61c539c7f88dbb46e83`;

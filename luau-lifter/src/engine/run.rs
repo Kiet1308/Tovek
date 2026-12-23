@@ -280,7 +280,7 @@ pub(in crate::engine) fn named(
     let vector3 = !tree.vectors.is_empty() && program.key == 203 && program.is_library(b"Vector3");
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
-    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
+    let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));

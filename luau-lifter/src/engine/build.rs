@@ -20,10 +20,7 @@ mod select;
 mod shape;
 mod store;
 mod table;
-#[cfg(test)]
-mod tests;
 mod value;
-
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::{deserializer::constant::Constant, op_code::OpCode::*};
