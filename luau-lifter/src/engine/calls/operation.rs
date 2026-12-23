@@ -182,10 +182,12 @@ impl<'a> Compare<'_, 'a, '_> {
                 self.undo(mark);
                 return Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)]));
             }
-            if matches && question.value.is_none() {
-                return self.part(op, spot);
-            }
             if matches {
+                self.synchronize(op, spot)?;
+                let spot = Spot { cells: self.after_noise(spot), ..spot };
+                if question.value.is_none() {
+                    return self.part(op, spot);
+                }
                 let entry = self.made(spot.next, 0);
                 self.write(op, 0, entry);
                 return self.pass(op, spot).map(Turn::On);

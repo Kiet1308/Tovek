@@ -6,7 +6,7 @@
 //! written and that Luau copied there. That code is printed already.
 
 use super::*;
-use crate::{deserializer::constant::Constant, engine::program::is_name, instruction::Instruction};
+use crate::{deserializer::constant::Constant, engine::program::is_name, instruction::Word};
 
 /// The locals of one block.
 const BLOCK: usize = 100;
@@ -87,17 +87,17 @@ fn names(program: &Program, id: ProtoId) -> Vec<usize> {
         Some(&Constant::String(name)) => Some(name),
         _ => None,
     };
-    let named = |word: &Instruction| match *word {
-        Instruction::BC { op_code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
-        Instruction::AD { op_code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
-        Instruction::AD { op_code: LOP_LOADK, d, .. } => string(d as usize),
+    let named = |word: &Word| match *word {
+        Word { code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
+        Word { code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
+        Word { code: LOP_LOADK, d, .. } => string(d as usize),
         _ => None,
     };
     let mut names = Vec::new();
     let mut words = function.instructions.iter();
     while let Some(word) = words.next() {
         names.extend(named(word));
-        if program::opcode(*word).has_aux() {
+        if (*word).code.has_aux() {
             words.next();
         }
     }

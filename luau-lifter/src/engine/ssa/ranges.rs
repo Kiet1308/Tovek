@@ -38,7 +38,7 @@ impl Builder<'_, '_> {
             // Native code counts the initializer as inside.
             if !range.native {
                 match self.regs.get(range.reg.0) {
-                    UNSET => {}
+                    SPOILT.. => {}
                     held if held >= WAITING => work.meetings[(held ^ WAITING) as usize].range = id,
                     held => ir.values[held as usize].range = id,
                 }

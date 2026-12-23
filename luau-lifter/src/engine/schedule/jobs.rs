@@ -55,7 +55,7 @@ impl<'a> Ready<'a> {
 
     fn weight(&self) -> usize {
         let expansion = match &self.input {
-            Ok(Input::Program(program)) => program.expansion(),
+            Ok(Input::Program(program)) => program.facts.expansion,
             _ => Expansion::default(),
         };
         reservation(self.request.bytecode.len(), expansion)

@@ -3,7 +3,7 @@
 //! `lab plans` shows them.
 
 use super::*;
-use crate::{deserializer::chunk::Chunk, engine::input::Input, instruction::Instruction, op_code::OpCode};
+use crate::{deserializer::chunk::Chunk, engine::input::Input, instruction::Word, op_code::OpCode};
 
 const PLANS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_plans.luaubc");
 const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc");
@@ -14,7 +14,7 @@ const COPIES: &[u8] = include_bytes!("../../../tests/fixtures/copies_of_a_copy.l
 /// it after the change.
 fn said(bytes: &[u8], name: &str, change: impl FnOnce(&Ir, &mut Plan)) -> Result<(), &'static str> {
     let Ok(Input::Program(input)) = Input::read(bytes, 1, Default::default()) else { panic!("a chunk") };
-    let chunk = input.into_chunk();
+    let chunk = input.chunk;
     let id = named(&chunk, name);
     let program = Program::new(&chunk, 1, false);
     let ir = crate::engine::ssa::build(&program, ProtoId(id as u32), &[], &mut Default::default()).expect("values");
@@ -187,9 +187,9 @@ fn a_copy_of_what_closures_share_is_a_value_of_its_own() {
 /// Bytecode no compiler makes. No plan can say it, so the fault is found in any.
 #[test]
 fn a_shared_register_is_its_own_until_it_is_closed() {
-    let changed = |name, pc: usize, change: Instruction| {
+    let changed = |name, pc: usize, change: Word| {
         let Ok(Input::Program(input)) = Input::read(PLANS, 1, Default::default()) else { panic!("a chunk") };
-        let mut chunk = input.into_chunk();
+        let mut chunk = input.chunk;
         let id = named(&chunk, name);
         chunk.functions[id].instructions[pc] = change;
         let program = Program::new(&chunk, 1, false);
@@ -197,7 +197,7 @@ fn a_shared_register_is_its_own_until_it_is_closed() {
         let plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
         check(&program, &ir, &plan, &mut Workspace::default()).map_err(|fault| fault.reason)
     };
-    let word = |op_code, a, b| Instruction::BC { op_code, a, b, c: 0, aux: 0 };
+    let word = |op_code, a, b| Word::bc(op_code, a, b, 0);
     assert_eq!(changed("shared", 12, word(LOP_NOP, 0, 0)), Err("a variable closures share that is not closed"));
     // It shares the register it is in, which is one of those of the function
     // it is handed to.

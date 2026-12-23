@@ -8,7 +8,6 @@
 //! builds cannot compile the one that the others use.
 
 mod builtins;
-mod bytecode_validate;
 mod deserializer;
 pub mod engine;
 mod instruction;
@@ -215,7 +214,7 @@ pub fn analyze_upvalues_raw(bytecode: &[u8], encode_key: u8) -> Result<upvalue_a
         Bytecode::Chunk(chunk) => {
             // It can say of a malformed graph what is wrong with it. One that
             // is right has a size, and too large a one is refused as elsewhere.
-            if let Ok(expansion) = engine::validate_graph(&chunk.functions, chunk.main, &[]) {
+            if let Ok(expansion) = engine::validate_graph(&chunk.functions, chunk.main) {
                 expansion.admit(Default::default()).map_err(|err| err.message)?;
             }
             Ok(upvalue_analysis::RawUpvalueAnalysis::build(&chunk))

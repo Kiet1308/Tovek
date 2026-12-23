@@ -1,7 +1,7 @@
 //! Which registers an operation reads, then which it writes, in the order of
 //! [`Op::reads`] and [`Op::writes`].
 
-use super::{decode::Word, *};
+use super::*;
 
 pub(super) trait Frame {
     fn read(&mut self, reg: u8);
@@ -15,8 +15,8 @@ fn run(first: u8, count: u8) -> std::ops::Range<u8> {
 
 /// `top`: behind the last register of an open list. The step of a loop and a
 /// call put back have operands of their own.
-pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl Frame) {
-    let word = Word::from(code[op.pc.index()]);
+pub(super) fn operands(code: &[Word], op: &Op, top: u8, frame: &mut impl Frame) {
+    let word = code[op.pc.index()];
     let Word { a, b, c, aux, .. } = word;
     match op.form {
         Form::Plain | Form::Boolean(_) => {}
@@ -71,7 +71,7 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
             run(a, c).for_each(|reg| frame.write(reg));
         }
         LOP_NAMECALL | LOP_NAMECALLUDATA => {
-            let Word { b: arguments, c, .. } = Word::from(code[op.pc.index() + 2]);
+            let Word { b: arguments, c, .. } = code[op.pc.index() + 2];
             frame.read(b);
             let end = if arguments == 0 { top } else { a.saturating_add(arguments) };
             (a.saturating_add(2)..end).for_each(|reg| frame.read(reg));
@@ -98,7 +98,7 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
             // It has itself before it takes what it captures.
             frame.write(a);
             for capture in &code[op.pc.index() + 1..op.end.index()] {
-                if let Instruction::BC { a: 0 | 1, b, .. } = *capture {
+                if let Word { a: 0 | 1, b, .. } = *capture {
                     frame.read(b);
                 }
             }
@@ -117,7 +117,7 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
 }
 
 /// The registers a word leaves changed, as a first one and how many.
-pub(super) fn clobbered(word: Word) -> (u8, u8) {
+pub(in crate::engine) fn clobbered(word: Word) -> (u8, u8) {
     match word.code {
         LOP_CALL | LOP_CALLFB => (word.a, word.c.saturating_sub(1)),
         LOP_GETVARARGS => (word.a, word.b.saturating_sub(1)),

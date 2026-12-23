@@ -42,26 +42,9 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
     Done { program, names, took }
 }
 
-fn prototype(types: &[u8]) -> Function {
-    Function {
-        max_stack_size: 0,
-        num_parameters: types.len() as u8,
-        num_upvalues: 0,
-        is_vararg: false,
-        flags: 0,
-        instructions: Vec::new(),
-        constants: Vec::new(),
-        functions: Vec::new(),
-        line_defined: 0,
-        function_name: 0,
-        line_gap_log2: None,
-        line_info_delta: None,
-        abs_line_info_delta: None,
-        has_debug_info: false,
-        debug_locals: Vec::new(),
-        debug_upvalue_name_indices: Vec::new(),
-        type_info: Some(FunctionTypeInfo { parameter_types: types.to_vec(), ..FunctionTypeInfo::default() }),
-    }
+fn prototype(types: &[u8]) -> Function<'static> {
+    let type_info = FunctionTypeInfo { parameter_types: types.to_vec(), ..FunctionTypeInfo::default() };
+    Function { num_parameters: types.len() as u8, type_info: Some(type_info), ..Function::default() }
 }
 
 impl Done {

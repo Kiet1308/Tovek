@@ -6,7 +6,7 @@ pub struct Chunk<'a> {
     // String bytes stay in the caller's bytecode until lifting finishes. AST
     // literals and public reports still take ownership of the bytes they need.
     pub string_table: Vec<&'a [u8]>,
-    pub functions: Vec<Function>,
+    pub functions: Vec<Function<'a>>,
     pub main: usize,
     /// Types version 3: names of the host userdata types referenced by tagged
     /// type tags (`LBC_TYPE_TAGGED_USERDATA_BASE + index`), keyed by that

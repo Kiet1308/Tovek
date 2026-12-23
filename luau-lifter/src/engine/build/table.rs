@@ -2,7 +2,7 @@
 //! is written where the last entry stands.
 
 use super::*;
-use crate::{deserializer::constant::Constant, instruction::Instruction};
+use crate::{deserializer::constant::Constant, instruction::Word};
 
 /// How many `nil` a list may have between its items before nobody can have
 /// written it.
@@ -45,7 +45,7 @@ impl Builder<'_, '_> {
     /// `{ [1] = a, [2] = b }` is the table `{ a, b }` is, if the array has room
     /// for them. The numbers say something only beside entries of many lines.
     fn number_away(&mut self, table: OpId, items: List) {
-        let Instruction::BC { op_code: LOP_NEWTABLE, b: 0, aux: room, .. } = self.ir.word(table) else { return };
+        let Word { code: LOP_NEWTABLE, b: 0, aux: room, .. } = self.ir.word(table) else { return };
         let plain = |(at, item): (usize, &Item)| {
             matches!(item.key, Key::Value(key) if self.tree.expr(key) == Expr::Number(at as f64 + 1.0))
                 && matches!(

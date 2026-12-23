@@ -1,7 +1,7 @@
 //! Ways to run parts of the core on many files, for the example `lab`. Each
 //! part has its own file of modes.
 
-use super::input::Input;
+use super::input::{Input, VerifiedChunk};
 use crate::deserializer::chunk::Chunk;
 
 mod broken;
@@ -21,12 +21,16 @@ struct Job<'a> {
 }
 
 impl Job<'_> {
-    /// `show` on the chunk; the message of a script that is one.
-    fn chunk(&self, show: impl FnOnce(&Chunk, u8) -> Result<String, String>) -> Result<String, String> {
+    fn input(&self, show: impl FnOnce(VerifiedChunk) -> Result<String, String>) -> Result<String, String> {
         match Input::read(self.bytecode, self.key, Default::default()).map_err(|failure| failure.message)? {
             Input::CompilerMessage(message) => Ok(message),
-            Input::Program(program) => show(&program.into_chunk(), self.key),
+            Input::Program(program) => show(program),
         }
+    }
+
+    /// `show` on the chunk; the message of a script that is one.
+    fn chunk(&self, show: impl FnOnce(&Chunk, u8) -> Result<String, String>) -> Result<String, String> {
+        self.input(|program| show(&program.chunk, self.key))
     }
 }
 

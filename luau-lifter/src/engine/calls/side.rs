@@ -273,7 +273,10 @@ impl<'a> Side<'a> {
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
             // Only what is in a metatable, which globals and lists have none of.
             LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => false,
-            _ => matches!(op.effect, Effect::Lookup | Effect::Store | Effect::Dynamic),
+            // Lines prove that it is a copy. There Luau itself reads a variable
+            // of the caller behind such an operation that the function reads
+            // before it.
+            _ => !self.program.lines_tell() && matches!(op.effect, Effect::Lookup | Effect::Store | Effect::Dynamic),
         }
     }
 
@@ -288,7 +291,7 @@ impl<'a> Side<'a> {
             return !matches!(builtin, 1 | 63 | PCALL | XPCALL);
         }
         let Some(maker) = self.ir.maker(self.ir.operands(id)[0]) else { return false };
-        let word = Word::from(self.ir.word(maker));
+        let word = self.ir.word(maker);
         if word.code != LOP_GETIMPORT {
             return false;
         }
@@ -498,7 +501,7 @@ impl<'a> Side<'a> {
 
     pub fn question(&self, id: OpId) -> Option<Question> {
         let op = self.ir.op(id);
-        let word = Word::from(self.ir.word(id));
+        let word = self.ir.word(id);
         let (asks, holds) = match op.code {
             LOP_JUMPIF => (Ask::Truth, true),
             LOP_JUMPIFNOT => (Ask::Truth, false),

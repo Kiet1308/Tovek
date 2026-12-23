@@ -14,20 +14,19 @@ mod graph;
 mod kinds;
 mod labels;
 pub(in crate::engine) mod oracle;
-mod operands;
+pub(in crate::engine) mod operands;
 mod ranges;
 mod restore;
 #[cfg(test)]
 mod tests;
 mod values;
 
-use super::program::{self, NOWHERE, Ops, Program, Range, Slot, comparison, opcode};
+use super::program::{self, NOWHERE, Ops, Program, Range, Slot, comparison};
 use crate::{
     deserializer::{constant::Constant, function::Function},
-    instruction::Instruction,
     op_code::OpCode::{self, *},
 };
-pub(in crate::engine) use decode::Word;
+pub(in crate::engine) use crate::instruction::Word;
 use graph::Registers;
 use labels::Jump;
 
@@ -399,7 +398,7 @@ pub(in crate::engine) enum Callee {
 #[derive(Debug, Default)]
 pub(in crate::engine) struct Ir<'a> {
     pub proto: u32,
-    pub code: &'a [Instruction],
+    pub code: &'a [Word],
     pub constants: &'a [Constant],
     /// By word, 0 if unknown; empty if the function has no lines.
     pub lines: &'a [u32],
@@ -451,7 +450,7 @@ impl Ir<'_> {
         &self.ops[id.index()]
     }
 
-    pub fn word(&self, id: OpId) -> Instruction {
+    pub fn word(&self, id: OpId) -> Word {
         self.code[self.op(id).pc.index()]
     }
 
@@ -550,8 +549,8 @@ impl<'a> Ir<'a> {
             // What loads its constants has the line of the function already.
             let mut start = call.start.index();
             let line = self.lines[start];
-            let loads = |word: Instruction| {
-                matches!(Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+            let loads = |word: Word| {
+                matches!(word.code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
             };
             while start > before && self.lines[start - 1] == line && loads(self.code[start - 1]) {
                 start -= 1;
@@ -632,7 +631,7 @@ impl<'a> Ir<'a> {
         if let Form::Restored(_) = self.op(id).form {
             return None;
         }
-        self.constants.get(constant_of(Word::from(self.word(id)))?)
+        self.constants.get(constant_of(self.word(id))?)
     }
 
     /// Whether an operand is copied into the frame of the operation, where the
@@ -643,7 +642,7 @@ impl<'a> Ir<'a> {
         match op.code {
             // The fast path of a library call reads a variable in place.
             LOP_CALL if op.builtin.is_some() && index != 0 => {
-                let base = Word::from(self.word(id)).a;
+                let base = self.word(id).a;
                 usize::from(self.value(self.operands(id)[index]).reg.0) == usize::from(base) + index
             }
             LOP_CALL | LOP_CONCAT => true,
@@ -686,12 +685,18 @@ pub(in crate::engine) struct Workspace {
     carried: Vec<Registers>,
     part: Vec<u32>,
     regs: values::Registry,
+    /// The `for` loops around: the word behind each, and [`Builder::frame`]
+    /// outside of it.
+    frames: Vec<(u32, u32)>,
     // ---- values
     meetings: Vec<values::Meeting>,
     /// Those of them something reads.
     wanted: Vec<u32>,
     /// Operations whose kind may be known once those of the joins are.
     late: Vec<OpId>,
+    /// By value: a closure may have stored something else where it was; empty
+    /// if none can have.
+    exposed: Vec<bool>,
     /// The reads of joins, and who reads.
     loose: Vec<(u32, OpId)>,
     /// By register: the recorded variable in it.
@@ -722,7 +727,7 @@ impl Workspace {
 
 struct Builder<'x, 'a> {
     program: &'a Program<'a>,
-    function: &'a Function,
+    function: &'a Function<'a>,
     ir: Ir<'a>,
     work: &'x mut Workspace,
     /// The first block only enters the loop at the first word.
@@ -732,6 +737,9 @@ struct Builder<'x, 'a> {
     op: OpId,
     pc: Pc,
     regs: values::Registry,
+    /// The registers below belong to the `for` loops around: no call has its
+    /// frame there.
+    frame: u32,
     /// The call whose copy comes next.
     next_copy: usize,
     /// The library call whose fast path came last.
@@ -789,6 +797,7 @@ pub(in crate::engine) fn build<'a>(
         op: OpId::NONE,
         pc: Pc(0),
         regs: Default::default(),
+        frame: 0,
         next_copy: 0,
         fast: None,
         open: None,
