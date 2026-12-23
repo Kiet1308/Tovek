@@ -294,7 +294,7 @@ impl Speller<'_, '_> {
                     || self.namer.called(callee).is_some_and(|(name, _)| self.namer.pool.requires(name))
             }
             Is::Method { name: w::GetService | w::WaitForChild | w::FindFirstChild | w::FindFirstAncestor, .. } => {
-                self.namer.arguments(value).first().is_some_and(|&name| self.namer.string(name).is_some())
+                self.namer.arguments(value).first().is_some_and(|&name| self.namer.literal(name).is_some())
             }
             Is::Field { .. } => true,
             _ => false,

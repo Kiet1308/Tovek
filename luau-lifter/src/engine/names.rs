@@ -684,7 +684,35 @@ impl Values for Namer<'_> {
         self.pool
     }
 
-    #[inline(always)]
+    fn global(&mut self, value: Id) -> Option<Word> {
+        match self.bare(value) {
+            Expr::Global(name) => Some(self.text(name)),
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, value: Id) -> Option<Word> {
+        match self.bare(value) {
+            Expr::String(text) => Some(self.text(text)),
+            _ => None,
+        }
+    }
+
+    fn number(&mut self, value: Id) -> Option<f64> {
+        match self.bare(value) {
+            Expr::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn is_nil(&mut self, value: Id) -> bool {
+        self.bare(value) == Expr::Nil
+    }
+
+    fn is_variable(&mut self, value: Id) -> bool {
+        self.local(value).is_some()
+    }
+
     fn is(&mut self, mut value: Id) -> Is<Id> {
         while value != NONE
             && let Expr::One(inner) = self.tree.expr(value)

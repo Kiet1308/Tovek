@@ -289,11 +289,11 @@ impl Namer<'_> {
         }
         let key = match self.is(other) {
             Is::Field { base, key } => match self.is(base) {
-                Is::Field { base, key } if self.is(base) == Is::Global(w::Enum) => key,
+                Is::Field { base, key } if self.global(base) == Some(w::Enum) => key,
                 _ if self.is_handle(base) => return None,
                 _ => key,
             },
-            Is::Method { name: w::GetAttribute, .. } => self.string(self.argument(other, 0)?)?,
+            Is::Method { name: w::GetAttribute, .. } => self.literal(self.argument(other, 0)?)?,
             _ => return None,
         };
         self.pool.of_key(key).ok()
@@ -306,13 +306,6 @@ impl Namer<'_> {
         // `cleanupTable` holds no cleanup.
         let all = words::plural(self.pool.str(one))?.to_ascii_lowercase();
         (!super::weak(one) && self.pool.str(many).to_ascii_lowercase().contains(&all)).then_some(one)
-    }
-
-    pub(super) fn string(&mut self, value: Id) -> Option<Word> {
-        match self.bare(value) {
-            Expr::String(text) => Some(self.text(text)),
-            _ => None,
-        }
     }
 
     /// Offers all names the uses of a variable give it.
@@ -433,8 +426,8 @@ impl Namer<'_> {
                     shape.string |= kinds & api::OF_STRING != 0;
                     shape.object |= kinds == 0;
                     match name {
-                        w::IsA => classes.extend(first.and_then(|first| self.string(first))),
-                        w::New if first.is_some_and(|first| self.string(first).is_some()) => best.offer(w::scope, 50),
+                        w::IsA => classes.extend(first.and_then(|first| self.literal(first))),
+                        w::New if first.is_some_and(|first| self.literal(first).is_some()) => best.offer(w::scope, 50),
                         // What takes a function or a new thing to keep cleans up.
                         w::Add
                             if first.is_some_and(|first| {
@@ -606,7 +599,7 @@ impl Namer<'_> {
         let words: &[Word] = match self.tree.expr(used.node) {
             Expr::Method { object, name, count, .. } => match self.text(name) {
                 w::SetAttribute if slot == 1 => {
-                    if let Some(key) = self.string(self.arguments(used.node)[0]) {
+                    if let Some(key) = self.literal(self.arguments(used.node)[0]) {
                         said.stored_under(self.pool, key);
                     }
                     &[]
@@ -651,7 +644,7 @@ impl Namer<'_> {
                     || global
                         && name == w::pcall
                         && slot == 1
-                        && self.is(self.arguments(used.node)[0]) == Is::Global(w::require);
+                        && self.global(self.arguments(used.node)[0]) == Some(w::require);
                 if loads && self.on.told[local.index()] {
                     best.offer(w::name, 43);
                 }
