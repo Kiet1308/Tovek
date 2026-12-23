@@ -363,7 +363,6 @@ impl Checker<'_, '_> {
             self.at = id;
             self.begin(id)?;
             if !matches!(self.plan.acts[op], Act::Nothing | Act::Place | Act::Forward) {
-                self.may_stand(id)?;
                 self.statement(id)?;
             }
             self.passes(id)?;
@@ -420,7 +419,7 @@ impl Checker<'_, '_> {
 
     /// No statement can stand in the condition of a loop. That of a `repeat`
     /// can have some above it in its block, if nothing jumps to the condition.
-    fn may_stand(&mut self, op: OpId) -> Result<(), Fault> {
+    pub(super) fn may_stand(&mut self, op: OpId) -> Result<(), Fault> {
         match self.work.rounds.last() {
             Some(
                 &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },
