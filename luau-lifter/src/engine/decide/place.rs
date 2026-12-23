@@ -41,8 +41,7 @@ impl Walk<'_, '_> {
     /// whether it is an operand in the source for certain.
     pub(super) fn stands(&mut self, start: OpId, end: OpId, from: From, value: ValueId) -> Option<bool> {
         let ir = self.ir;
-        let waits = self.top(end).copied();
-        let pending = waits.is_some_and(|waiting| waiting.pending > end);
+        let pending = self.is_pending(end);
         let long = end.0.wrapping_sub(start.0) >= u32::from(DEEP);
         // What holds for nearly all of them first.
         let told = self.operands.told[value.index()];
@@ -60,12 +59,12 @@ impl Walk<'_, '_> {
         // A copy of a variable means the variable, unless that may be stored
         // before some turn of a loop reads it.
         if forwards && self.copies_variable(maker) {
-            let steady = made == read || self.plan.straight(made, read) || {
-                self.look(OpId(end.0 + 1));
-                let seen = self.seen(from);
-                seen.expires == OpId::NONE && seen.last == 0
+            let steady = |walk: &Self| {
+                let copied = walk.plan.reads[ir.op(maker).reads.start as usize];
+                walk.plan.var(copied).is_some_and(|var| !var.shared)
+                    && !walk.variables.next_store(walk.plan.variable[copied.index()], maker).known()
             };
-            return steady.then_some(false);
+            return (made == read || self.plan.straight(made, read) || steady(self)).then_some(false);
         }
         if self.operands.seen_through(value) {
             return (ir.op(maker).code == LOP_GETUPVAL).then_some(false);
@@ -144,7 +143,7 @@ impl Walk<'_, '_> {
             let asked = Asked { maker, end, reader, value, from };
             // Whether a value says what it is takes the longest to find out.
             let named = ir.op(maker).closure.known();
-            return (self.reads_well(&asked, waits) && (named || !self.has_name(value))).then_some(false);
+            return (self.reads_well(&asked) && (named || !self.has_name(value))).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
@@ -295,7 +294,7 @@ impl Walk<'_, '_> {
     }
 
     /// P2: whether what may well be a variable reads better in place.
-    fn reads_well(&mut self, asked: &Asked, waits: Option<Waiting>) -> bool {
+    fn reads_well(&mut self, asked: &Asked) -> bool {
         let ir = self.ir;
         let &Asked { maker, end, reader, value, from } = asked;
         if ir.op(maker).closure.known() {
@@ -324,15 +323,24 @@ impl Walk<'_, '_> {
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
         }
-        let mut nodes = seen.nodes;
-        let mut at = waits;
-        while let Some(waiting) = at {
-            if waiting.reader == reader && self.unfinished(&waiting).is_none() {
-                nodes = nodes.saturating_add(self.seen(waiting.from).nodes);
-            }
-            at = self.waiting(waiting.below).copied();
-        }
-        nodes <= STATEMENT
+        self.beside(reader, value, end).fold(seen.nodes, |nodes, other| nodes.saturating_add(other.nodes)) <= STATEMENT
+    }
+
+    /// The other operands of a reader that are there already and stand in place.
+    fn beside(&self, reader: OpId, value: ValueId, end: OpId) -> impl Iterator<Item = Seen> + '_ {
+        let operands = self.ir.operands(reader);
+        operands.iter().enumerate().filter_map(move |(at, &read)| {
+            let last = self.operands.reader[read.index()] == reader && read != value && !operands[..at].contains(&read);
+            let from = self.operand(read).1.filter(|_| last)?;
+            let whole = match from {
+                From::Op(maker) => match self.plan.acts[maker.index()] {
+                    Act::Literal(literal) => self.plan.literals[literal.index()].last,
+                    _ => maker,
+                },
+                From::Choice(choice) => self.ir.end(self.plan.choices[choice.index()].last),
+            };
+            (whole < end).then(|| self.seen(from))
+        })
     }
 
     /// Whether a copy is one of several variables with new tables a call takes:
