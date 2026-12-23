@@ -1,4 +1,4 @@
-use super::*;
+use super::{oracle::regions, *};
 use crate::{deserializer::chunk::Chunk, engine::input::Input};
 
 /// `tests/fixtures/ssa_shapes.luau` at -O1 -g1.
@@ -79,10 +79,10 @@ fn all_fixtures_agree_with_the_oracle() {
                 oracle::check(&ir, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 for at in (0..ir.ops.len() as u32).step_by(7) {
                     let end = OpId((at + 9).min(ir.ops.len() as u32 - 1));
-                    let Some(call) = oracle::region(&ir, OpId(at), end) else { continue };
+                    let Some(call) = regions::region(&ir, OpId(at), end) else { continue };
                     let calls = [call];
                     let cut = build(&program, id, &calls, &mut Workspace::default()).unwrap();
-                    oracle::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
+                    regions::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 }
                 work.recycle(ir);
                 functions += 1;
@@ -286,7 +286,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Own, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Outer { home: ProtoId(0), pc: Pc(0) }, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
 }
 
 #[test]

@@ -1,7 +1,5 @@
-use num_enum::TryFromPrimitive;
-
 #[repr(u8)]
-#[derive(Debug, TryFromPrimitive, Eq, PartialEq, Copy, Clone)]
+#[derive(Debug, Eq, PartialEq, Copy, Clone)]
 #[allow(non_camel_case_types)]
 pub enum OpCode {
     // NOP: noop

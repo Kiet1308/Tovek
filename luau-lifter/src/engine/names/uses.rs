@@ -8,8 +8,7 @@
 
 use super::{
     api,
-    pool::{Pool, Source, Word},
-    vocabulary as w,
+    pool::{Pool, Source},
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Key, List, Local, NONE, Stmt, Text, Tree, Unary};
 
@@ -20,9 +19,9 @@ pub(super) enum Kind {
     Set,
     /// `x op= node`, `slot` the operator.
     Update,
-    /// `x.word`, `node` the expression.
+    /// `x.name`, `node` the expression.
     Field,
-    /// `node = other` where `node` is `x.word`.
+    /// `node = other` where `node` is `x.name`.
     FieldSet,
     /// `x[key]`, `node` the expression.
     Index,
@@ -32,7 +31,7 @@ pub(super) enum Kind {
     Key,
     /// `x(...)`, `node` the call.
     Callee,
-    /// `x:word(...)`, `node` the call.
+    /// `x:name(...)`, `node` the call.
     Receiver,
     /// Argument `slot` of the call `node`; [`THROUGH`] if that is all a
     /// `return` gives.
@@ -41,7 +40,7 @@ pub(super) enum Kind {
     Operand,
     /// `#x`.
     Length,
-    /// Stored under the name `word` in the field or the table `other`;
+    /// Stored under `name` in the field or the table `other`;
     /// [`THROUGH`] a default or a conversion.
     Stored,
     /// An entry without a name of the table `node`, or stored under a computed key.
@@ -58,13 +57,13 @@ pub(super) enum Kind {
     Iterated,
     /// Start, limit or step (`slot`) of the counting loop `node`.
     Limit,
-    /// `type(x) == word`.
+    /// `type(x) == name`.
     TypeTest,
-    /// The one variable in the condition of `assert(..., word)`.
+    /// The one variable in the condition of `assert(..., name)`.
     Checked,
     /// `require(x.a.b)`.
     Imports,
-    /// `y.word += x`, `slot` the operator.
+    /// `y.name += x`, `slot` the operator.
     Added,
     /// What is done with a field of it: `slot` one of [`SCREEN`],
     /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`].
@@ -74,8 +73,12 @@ pub(super) enum Kind {
 
 /// Some [`Kind`]s as bits.
 pub(super) type Kinds = u32;
-/// Stored into after its declaration, beside the bits of the kinds.
+/// Beside the bits of the kinds: stored into after its declaration, and a call
+/// or a function is stored in it.
 pub(super) const LATER: Kinds = 1 << 31;
+pub(super) const CALLED: Kinds = 1 << 30;
+pub(super) const FUNCTION: Kinds = 1 << 29;
+const STORED: Kinds = LATER | CALLED | FUNCTION;
 
 pub(super) const fn any(kinds: &[Kind]) -> Kinds {
     let (mut all, mut at) = (0, 0);
@@ -106,13 +109,15 @@ pub(super) const GIVEN: u8 = 8;
 /// `x.a or 5`.
 pub(super) const OPTIONAL: u8 = 4;
 
+const NO_NAME: Text = Text(u32::MAX);
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Use {
     pub at: u32,
     pub node: Id,
     pub other: Id,
-    /// [`w::NOTHING`] where the kind has none.
-    pub word: Word,
+    /// [`NO_NAME`] where the kind has none.
+    pub name: Text,
     /// The function it stands in, by its place among [`Tree::functions`].
     pub function: u32,
     pub kind: Kind,
@@ -176,7 +181,12 @@ impl Binding {
     /// Whether nothing reads it. A second store counts: its value goes
     /// somewhere.
     pub fn unread(&self) -> bool {
-        self.kinds & !any(&[Kind::Set]) == 0
+        self.kinds & !(any(&[Kind::Set]) | CALLED | FUNCTION) == 0
+    }
+
+    /// Whether some use is of a kind that is none of these.
+    pub fn has_other_than(&self, kinds: Kinds) -> bool {
+        self.kinds & !(kinds | STORED) != 0
     }
 }
 
@@ -333,28 +343,24 @@ struct Walk<'w> {
 }
 
 impl Walk<'_> {
-    fn word(&mut self, text: Text) -> Word {
-        self.pool.read(self.source, text)
-    }
-
     fn tick(&mut self) -> u32 {
         self.clock += 1;
         self.clock
     }
 
     fn note(&mut self, local: Local, kind: Kind, node: Id, slot: usize, flags: u8) {
-        self.note_all(local, kind, node, NONE, w::NOTHING, slot, flags);
+        self.note_all(local, kind, node, NONE, NO_NAME, slot, flags);
     }
 
     #[allow(clippy::too_many_arguments)]
-    fn note_all(&mut self, local: Local, kind: Kind, node: Id, other: Id, word: Word, slot: usize, flags: u8) {
+    fn note_all(&mut self, local: Local, kind: Kind, node: Id, other: Id, name: Text, slot: usize, flags: u8) {
         let at = self.tick();
         let slot = slot.min(255) as u8;
         let flags = flags | if self.loops != 0 { LOOP } else { 0 };
         let binding = &mut self.out.bindings[local.index()];
         binding.count += 1;
         binding.kinds |= 1 << kind as u32;
-        self.out.noted.push((local, Use { at, node, other, word, function: self.function, kind, slot, flags }));
+        self.out.noted.push((local, Use { at, node, other, name, function: self.function, kind, slot, flags }));
     }
 
     fn declare(&mut self, local: Local, home: Home, visible: u32) {
@@ -449,7 +455,7 @@ impl Walk<'_> {
                             if let Expr::Table { .. } = tree.expr(value) {
                                 self.out.tables.push((value, targets[index]));
                             }
-                            if self.word(name) == w::__index {
+                            if self.source.bytes(name) == b"__index" {
                                 self.out.indexed.extend([base, value]);
                             }
                             self.stored(value, name, targets[index], Place::Field(base, name));
@@ -481,10 +487,7 @@ impl Walk<'_> {
             Stmt::Compound { op, target, value } => {
                 let added = tree.expr(target);
                 match added {
-                    Expr::Field { name, .. } => {
-                        let word = self.word(name);
-                        self.operand_all(value, Kind::Added, NONE, NONE, word, op as usize, 0);
-                    }
+                    Expr::Field { name, .. } => self.operand_all(value, Kind::Added, NONE, NONE, name, op as usize, 0),
                     _ => self.operand(value, Kind::Other, NONE, 0, 0),
                 }
                 match added {
@@ -552,9 +555,9 @@ impl Walk<'_> {
                     if let Expr::Or(list) = tree.expr(value)
                         && let Expr::Local(local) = tree.expr(tree.list(list)[0])
                     {
-                        self.note_all(local, Kind::Returned, node, count, w::NOTHING, slot, THROUGH);
+                        self.note_all(local, Kind::Returned, node, count, NO_NAME, slot, THROUGH);
                     }
-                    self.operand_all(value, Kind::Returned, node, count, w::NOTHING, slot, 0);
+                    self.operand_all(value, Kind::Returned, node, count, NO_NAME, slot, 0);
                 }
                 self.drain(base);
                 return false;
@@ -592,12 +595,19 @@ impl Walk<'_> {
     }
 
     fn set(&mut self, local: Local, value: Id, node: Id, slot: usize, flags: u8) {
-        self.note_all(local, Kind::Set, value, node, w::NOTHING, slot, flags);
+        self.note_all(local, Kind::Set, value, node, NO_NAME, slot, flags);
         let binding = &mut self.out.bindings[local.index()];
         if flags & DECLARED == 0 {
             binding.kinds |= LATER;
         }
-        if value != NONE && self.tree.expr(value) != Expr::Nil {
+        let stored = if value == NONE { Expr::Nil } else { self.tree.expr(value) };
+        if stored != Expr::Nil {
+            binding.kinds |= match stored {
+                Expr::Function(_) => FUNCTION,
+                Expr::Call { .. } | Expr::Method { .. } => CALLED,
+                Expr::One(_) => CALLED | FUNCTION,
+                _ => 0,
+            };
             binding.stores += 1;
             binding.only = if binding.stores == 1 && flags & RESULT == 0 { bare(self.tree, value) } else { NONE };
         }
@@ -608,11 +618,10 @@ impl Walk<'_> {
         match self.tree.expr(target) {
             Expr::Field { base, name } => {
                 self.inner(base, name);
-                let word = self.word(name);
-                self.operand_all(base, Kind::FieldSet, target, value, word, 0, 0);
+                self.operand_all(base, Kind::FieldSet, target, value, name, 0, 0);
             }
             Expr::Index { base, key } => {
-                self.operand_all(base, Kind::IndexSet, target, value, w::NOTHING, 0, 0);
+                self.operand_all(base, Kind::IndexSet, target, value, NO_NAME, 0, 0);
                 self.operand(key, Kind::Key, target, 1, 0);
             }
             Expr::Global(name) => self.global(name),
@@ -631,10 +640,7 @@ impl Walk<'_> {
         let value = bare(tree, value);
         match tree.expr(value) {
             Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => {}
-            Expr::Local(local) => {
-                let word = self.word(name);
-                self.note_all(local, Kind::Stored, NONE, within, word, 0, 0);
-            }
+            Expr::Local(local) => self.note_all(local, Kind::Stored, NONE, within, name, 0, 0),
             Expr::Function(function) => {
                 self.out.functions[function.index()].place = place;
                 self.out.stack.push(value);
@@ -650,8 +656,7 @@ impl Walk<'_> {
             }
             _ => {
                 if let Some(local) = self.kept(value) {
-                    let word = self.word(name);
-                    self.note_all(local, Kind::Stored, NONE, within, word, 0, THROUGH);
+                    self.note_all(local, Kind::Stored, NONE, within, name, 0, THROUGH);
                 }
                 self.out.stack.push(value);
             }
@@ -660,7 +665,7 @@ impl Walk<'_> {
 
     /// What a store under a name keeps, but for a default, a check or a change
     /// of its form: `x` of `tonumber(x)`, `x or 5`, `if x == nil then 5 else x`.
-    fn kept(&mut self, value: Id) -> Option<Local> {
+    fn kept(&self, value: Id) -> Option<Local> {
         let tree = self.tree;
         let local = |id| match tree.expr(bare(tree, id)) {
             Expr::Local(local) => Some(local),
@@ -682,13 +687,13 @@ impl Walk<'_> {
             Expr::Call { callee, args, count, .. } if count != 0 => {
                 let kept = local(tree.args[args as usize])?;
                 let known = match tree.expr(callee) {
-                    Expr::Global(name) => matches!(self.word(name), w::assert | w::tonumber | w::tostring),
+                    Expr::Global(name) => matches!(self.source.bytes(name), b"assert" | b"tonumber" | b"tostring"),
                     Expr::Field { base, name } => match tree.expr(base) {
                         Expr::Global(library) => matches!(
-                            (self.word(library), self.word(name)),
-                            (w::table, w::clone | w::freeze)
-                                | (w::string, w::lower | w::upper)
-                                | (w::math, w::max | w::min | w::clamp | w::floor | w::abs | w::round)
+                            (self.source.bytes(library), self.source.bytes(name)),
+                            (b"table", b"clone" | b"freeze")
+                                | (b"string", b"lower" | b"upper")
+                                | (b"math", b"max" | b"min" | b"clamp" | b"floor" | b"abs" | b"round")
                         ),
                         _ => false,
                     },
@@ -724,15 +729,15 @@ impl Walk<'_> {
     }
 
     fn operand(&mut self, id: Id, kind: Kind, node: Id, slot: usize, flags: u8) {
-        self.operand_all(id, kind, node, NONE, w::NOTHING, slot, flags);
+        self.operand_all(id, kind, node, NONE, NO_NAME, slot, flags);
     }
 
     /// Notes the use of a variable, or leaves an expression for [`Self::drain`].
     #[allow(clippy::too_many_arguments)]
-    fn operand_all(&mut self, mut id: Id, kind: Kind, node: Id, other: Id, word: Word, slot: usize, flags: u8) {
+    fn operand_all(&mut self, mut id: Id, kind: Kind, node: Id, other: Id, name: Text, slot: usize, flags: u8) {
         loop {
             match self.tree.expr(id) {
-                Expr::Local(local) => return self.note_all(local, kind, node, other, word, slot, flags),
+                Expr::Local(local) => return self.note_all(local, kind, node, other, name, slot, flags),
                 Expr::Nil | Expr::True | Expr::False | Expr::VarArg | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) => {
                     return;
                 }
@@ -769,7 +774,7 @@ impl Walk<'_> {
             Expr::Global(name) => self.global(name),
             Expr::Field { base, name } => {
                 self.inner(base, name);
-                self.member(base, name, id);
+                self.operand_all(base, Kind::Field, id, NONE, name, 0, 0);
             }
             Expr::Index { base, key } => {
                 self.operand(base, Kind::Index, id, 0, 0);
@@ -783,18 +788,17 @@ impl Walk<'_> {
             }
             Expr::Method { object, name, args, count, .. } => {
                 self.out.calls.push((id, self.function));
-                let method = self.word(name);
-                match method {
-                    w::Connect | w::Once | w::ConnectParallel | w::connect if count != 0 => self.out.connections.push(id),
-                    w::extend => self.out.extends = true,
+                match self.source.bytes(name) {
+                    b"Connect" | b"Once" | b"ConnectParallel" | b"connect" if count != 0 => self.out.connections.push(id),
+                    b"extend" => self.out.extends = true,
                     _ => {}
                 }
                 if let Some(local) = self.field_of(object)
-                    && api::of_instance(method)
+                    && api::of_instance(self.pool.read(self.source, name))
                 {
                     self.note(local, Kind::Inner, NONE, INSTANCE.into(), 0);
                 }
-                self.operand_all(object, Kind::Receiver, id, NONE, method, 0, 0);
+                self.operand_all(object, Kind::Receiver, id, NONE, name, 0, 0);
                 self.arguments(id, args, count);
             }
             Expr::Function(function) => self.function(function),
@@ -862,21 +866,10 @@ impl Walk<'_> {
         if matches!(self.tree.expr(value), Expr::Number(_) | Expr::String(_) | Expr::True | Expr::False) {
             return;
         }
-        if self.word(name) == w::__index {
+        if self.source.bytes(name) == b"__index" {
             self.out.indexed.push(value);
         }
         self.stored(value, name, table, Place::Entry(table, name));
-    }
-
-    /// `base.name`, which is `field`.
-    fn member(&mut self, base: Id, name: Text, field: Id) {
-        match self.tree.expr(base) {
-            Expr::Local(_) | Expr::One(_) => {
-                let word = self.word(name);
-                self.operand_all(base, Kind::Field, field, NONE, word, 0, 0);
-            }
-            _ => self.operand(base, Kind::Field, field, 0, 0),
-        }
     }
 
     fn arguments(&mut self, call: Id, args: u32, count: u16) {
@@ -904,7 +897,7 @@ impl Walk<'_> {
     /// Notes a field of a field, if it says what has it.
     fn inner(&mut self, base: Id, name: Text) {
         if let Some(local) = self.field_of(base)
-            && api::on_screen(self.word(name))
+            && api::on_screen(self.pool.read(self.source, name))
         {
             self.note(local, Kind::Inner, NONE, SCREEN.into(), 0);
         }
@@ -913,15 +906,15 @@ impl Walk<'_> {
     /// Notes what is said by the function a call calls.
     fn called(&mut self, call: Id, callee: Id, args: u32, count: u16) {
         match self.tree.expr(callee) {
-            Expr::Global(name) => match self.word(name) {
-                w::require if count == 1 => self.imports(self.tree.args[args as usize]),
-                w::assert if count == 2 => self.asserted(self.tree.args[args as usize], self.tree.args[args as usize + 1]),
-                w::setmetatable if count == 2 => self.out.metatables.push(call),
+            Expr::Global(name) => match self.source.bytes(name) {
+                b"require" if count == 1 => self.imports(self.tree.args[args as usize]),
+                b"assert" if count == 2 => self.asserted(self.tree.args[args as usize], self.tree.args[args as usize + 1]),
+                b"setmetatable" if count == 2 => self.out.metatables.push(call),
                 _ => {}
             },
-            Expr::Field { name, .. } => match self.word(name) {
-                w::createElement => self.out.functions[self.function as usize].renders = true,
-                w::extend => self.out.extends = true,
+            Expr::Field { name, .. } => match self.source.bytes(name) {
+                b"createElement" => self.out.functions[self.function as usize].renders = true,
+                b"extend" => self.out.extends = true,
                 _ => {}
             },
             // A variable that only stands for `React.createElement`.
@@ -929,7 +922,7 @@ impl Walk<'_> {
                 let only = self.out.bindings[local.index()].only;
                 if only != NONE
                     && let Expr::Field { name, .. } = self.tree.expr(only)
-                    && self.word(name) == w::createElement
+                    && self.source.bytes(name) == b"createElement"
                 {
                     self.out.functions[self.function as usize].renders = true;
                 }
@@ -943,10 +936,9 @@ impl Walk<'_> {
             (self.tree.expr(call), self.tree.expr(name))
             && let Expr::Local(local) = self.tree.expr(self.tree.args[args as usize])
             && let Expr::Global(function) = self.tree.expr(callee)
-            && matches!(self.word(function), w::r#typeof | w::r#type)
+            && matches!(self.source.bytes(function), b"typeof" | b"type")
         {
-            let word = self.word(name);
-            self.note_all(local, Kind::TypeTest, NONE, NONE, word, 0, 0);
+            self.note_all(local, Kind::TypeTest, NONE, NONE, name, 0, 0);
         }
     }
 
@@ -980,8 +972,7 @@ impl Walk<'_> {
             }
         }
         if let Some(local) = found {
-            let word = self.word(message);
-            self.note_all(local, Kind::Checked, NONE, NONE, word, 0, 0);
+            self.note_all(local, Kind::Checked, NONE, NONE, message, 0, 0);
         }
     }
 }

@@ -84,7 +84,7 @@ pub(super) struct Round {
 }
 
 impl Checker<'_, '_> {
-    pub(super) fn walk(&mut self) -> Result<(), Fault> {
+    pub(super) fn walk(&mut self) -> Proof {
         let count = self.ir.blocks.len() as u32;
         self.turns = 1;
         self.open_list(Kind::Function, count, count);
@@ -154,7 +154,7 @@ impl Checker<'_, '_> {
     }
 
     /// The program goes to `to` where the bytecode takes an edge.
-    fn go(&mut self, edge: EdgeId, to: u32, given: ValueId) -> Result<(), Fault> {
+    fn go(&mut self, edge: EdgeId, to: u32, given: ValueId) -> Proof {
         let Edge { source, target, .. } = self.ir.edges[edge.index()];
         self.led += 1;
         let to = if self.work.guards.is_empty() { to } else { self.past_guards(to, self.ir.end(source))? };
@@ -185,7 +185,7 @@ impl Checker<'_, '_> {
 
     /// An empty block that only ways to other empty ones were led through: what
     /// is written for it has to go on to the same place.
-    fn empty(&mut self, at: u32) -> Result<(), Fault> {
+    fn empty(&mut self, at: u32) -> Proof {
         let last = self.ir.end(BlockId(at));
         let &[Edge { target, .. }] = self.ir.successors(BlockId(at)) else {
             return if self.plan.ends[at as usize] == End::Return {
@@ -203,7 +203,7 @@ impl Checker<'_, '_> {
     }
 
     /// Where `break` or `continue` goes.
-    fn target(&mut self, how: Leave, at: OpId) -> Result<u32, Fault> {
+    fn target(&mut self, how: Leave, at: OpId) -> Proof<u32> {
         let Some(round) = self.work.rounds.last_mut() else {
             return self.fault(at, "a jump out of no loop");
         };
@@ -212,7 +212,7 @@ impl Checker<'_, '_> {
     }
 
     /// Ends the statements that do not reach into a block.
-    fn leave(&mut self, block: u32) -> Result<(), Fault> {
+    fn leave(&mut self, block: u32) -> Proof {
         loop {
             let frame = *self.top();
             match frame.kind {
@@ -312,7 +312,7 @@ impl Checker<'_, '_> {
     }
 
     /// The statements of a block. Gives where the next ones begin.
-    fn block(&mut self, at: u32) -> Result<u32, Fault> {
+    fn block(&mut self, at: u32) -> Proof<u32> {
         let block = *self.ir.block(BlockId(at));
         if !self.work.guards.is_empty() {
             self.begin_guard(at)?;
@@ -360,8 +360,10 @@ impl Checker<'_, '_> {
         let last = OpId(block.ops.end - 1);
         for op in block.ops.range() {
             let id = OpId(op as u32);
-            self.at = id;
-            self.begin(id)?;
+            if id >= self.next_begin {
+                self.at = id;
+                self.begin(id)?;
+            }
             let says = match self.plan.acts[op] {
                 Act::Nothing | Act::Place | Act::Forward => false,
                 // One without a variable stands where it is read.
@@ -371,11 +373,15 @@ impl Checker<'_, '_> {
                 _ => true,
             };
             if says {
+                self.at = id;
                 self.may_stand(id)?;
                 self.statement(id)?;
             }
-            self.passes(id)?;
-            if id != last {
+            if self.shares {
+                self.passes(id)?;
+            }
+            if id != last && !self.plan.scopes.is_empty() {
+                self.at = id;
                 self.end_scopes();
             }
         }
@@ -386,7 +392,7 @@ impl Checker<'_, '_> {
     }
 
     /// The `do` blocks and lone declarations above the statement at `op`.
-    fn begin(&mut self, op: OpId) -> Result<(), Fault> {
+    fn begin(&mut self, op: OpId) -> Proof {
         // One that ends in the blocks of a choice is over where that is read.
         while let Frame { kind: Kind::Scope(last), .. } = *self.top()
             && last < op
@@ -403,11 +409,17 @@ impl Checker<'_, '_> {
             let top = *self.top();
             self.work.frames.push(Frame { kind: Kind::Scope(last), scope, ..top });
         }
-        self.declare_before(op)
+        self.declare_before(op)?;
+        self.next_begin = match self.work.before.get(self.next_before) {
+            _ if !self.plan.scopes.is_empty() => op,
+            Some(&(next, _)) => next,
+            None => OpId::NONE,
+        };
+        Ok(())
     }
 
     /// `local x` for all that is declared above the statement at `op`.
-    fn declare_before(&mut self, op: OpId) -> Result<(), Fault> {
+    fn declare_before(&mut self, op: OpId) -> Proof {
         while let Some(&(at, var)) = self.work.before.get(self.next_before).filter(|before| before.0 <= op) {
             self.next_before += 1;
             // Those above a loop are there already.
@@ -428,7 +440,7 @@ impl Checker<'_, '_> {
 
     /// No statement can stand in the condition of a loop. That of a `repeat`
     /// can have some above it in its block, if nothing jumps to the condition.
-    fn may_stand(&mut self, op: OpId) -> Result<(), Fault> {
+    fn may_stand(&mut self, op: OpId) -> Proof {
         match self.work.rounds.last() {
             Some(
                 &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },
@@ -439,7 +451,7 @@ impl Checker<'_, '_> {
 
     // ---- loops
 
-    fn open_loop(&mut self, at: Loop) -> Result<(), Fault> {
+    fn open_loop(&mut self, at: Loop) -> Proof {
         let Loop { head, latch, kind } = at;
         let step = self.ir.blocks.get(latch.index()).map_or(OpId::NONE, |_| self.ir.end(latch));
         self.may_stand(step)?;
@@ -501,7 +513,7 @@ impl Checker<'_, '_> {
     }
 
     /// The first turn begins.
-    fn begin_loop(&mut self, Loop { head, latch, .. }: Loop) -> Result<(), Fault> {
+    fn begin_loop(&mut self, Loop { head, latch, .. }: Loop) -> Proof {
         let carried = self.work.carried.len() as u32;
         let slots = self.round().slots;
         if self.ir.block(latch).live {
@@ -515,7 +527,7 @@ impl Checker<'_, '_> {
 
     /// `for`: the header is the last operation of its block, the body begins
     /// with the next.
-    fn header(&mut self, at: u32, header: OpId) -> Result<u32, Fault> {
+    fn header(&mut self, at: u32, header: OpId) -> Proof<u32> {
         let bad = "a header without its loop";
         let (Form::For { step, .. }, Some(&lasting)) = (self.ir.op(header).form, self.plan.loops.get(self.next_loop))
         else {
@@ -557,7 +569,7 @@ impl Checker<'_, '_> {
     }
 
     /// The end of a turn.
-    fn step(&mut self, at: u32, step: OpId) -> Result<u32, Fault> {
+    fn step(&mut self, at: u32, step: OpId) -> Proof<u32> {
         let Some(&round) = self.work.rounds.last().filter(|round| round.step == step) else {
             return self.fault(step, "a jump back without its loop");
         };
@@ -582,7 +594,7 @@ impl Checker<'_, '_> {
 
     /// What the last operation of a block does to control. Gives where the walk
     /// goes on.
-    fn end(&mut self, at: u32, last: OpId) -> Result<u32, Fault> {
+    fn end(&mut self, at: u32, last: OpId) -> Proof<u32> {
         self.settled_cells(last)?;
         let out = self.ir.block(BlockId(at)).out;
         match self.plan.ends[at as usize] {
@@ -674,7 +686,7 @@ impl Checker<'_, '_> {
 
     /// Runs the condition of a statement. Gives the last block of it, and the
     /// join of the value that is stored on the way, if there is one.
-    fn condition(&mut self, test: NodeId, at: u32) -> Result<(u32, ValueId), Fault> {
+    fn condition(&mut self, test: NodeId, at: u32) -> Proof<(u32, ValueId)> {
         self.work.exits.clear();
         self.depth = 0;
         let id = self.choice_at(at);
@@ -708,8 +720,8 @@ impl Checker<'_, '_> {
     fn split(
         &mut self,
         kept: ValueId,
-        mut lead: impl FnMut(&mut Self, EdgeId, bool, ValueId) -> Result<(), Fault>,
-    ) -> Result<(), Fault> {
+        mut lead: impl FnMut(&mut Self, EdgeId, bool, ValueId) -> Proof,
+    ) -> Proof {
         let join = |checker: &Self, edge: EdgeId| {
             matches!(checker.ir.value(kept).definition, Definition::Join { block, .. }
                 if block == checker.ir.edges[edge.index()].target)
@@ -735,7 +747,7 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
-    fn arms(&mut self, at: u32, test: NodeId, arm: u32, split: u32, after: u32) -> Result<u32, Fault> {
+    fn arms(&mut self, at: u32, test: NodeId, arm: u32, split: u32, after: u32) -> Proof<u32> {
         let (end, kept) = self.condition(test, at)?;
         let begins = self.work.alive[end as usize + 1];
         let top = *self.top();
@@ -753,7 +765,7 @@ impl Checker<'_, '_> {
     }
 
     /// The condition of the innermost loop.
-    fn condition_of_loop(&mut self, at: u32) -> Result<u32, Fault> {
+    fn condition_of_loop(&mut self, at: u32) -> Proof<u32> {
         let last = self.ir.end(BlockId(at));
         let inside = self.top_loop();
         let Some(&round) = self.work.rounds.last().filter(|_| inside) else {
@@ -803,7 +815,7 @@ impl Checker<'_, '_> {
 
     /// `break`, `continue` or `return` where the bytecode takes an edge. `next`:
     /// the block behind the statement.
-    fn way_out(&mut self, how: Leave, edge: EdgeId, next: u32, given: ValueId) -> Result<(), Fault> {
+    fn way_out(&mut self, how: Leave, edge: EdgeId, next: u32, given: ValueId) -> Proof {
         let source = self.ir.end(self.ir.edges[edge.index()].source);
         match how {
             Leave::Break | Leave::Continue => {
@@ -827,7 +839,7 @@ impl Checker<'_, '_> {
 
     /// A `return` written where the bytecode jumps to one: it gives what the
     /// shared one gives when control comes over this edge.
-    fn returns(&mut self, id: OpId, edge: EdgeId, given: ValueId) -> Result<(), Fault> {
+    fn returns(&mut self, id: OpId, edge: EdgeId, given: ValueId) -> Proof {
         let source = self.ir.end(self.ir.edges[edge.index()].source);
         let shared = self.ir.ops.get(id.index()).filter(|op| op.code == LOP_RETURN && !op.consumes.known());
         let Some(&Op { block, reads, .. }) = shared.filter(|op| self.ir.lands(op.block) != op.block.0) else {
@@ -858,7 +870,7 @@ impl Checker<'_, '_> {
     }
 
     /// Control goes on behind a chosen value that was stored.
-    fn after_choice(&mut self, id: ChoiceId, first: u32, last: u32) -> Result<u32, Fault> {
+    fn after_choice(&mut self, id: ChoiceId, first: u32, last: u32) -> Proof<u32> {
         let Choice { output, .. } = self.plan.choices[id.index()];
         let Definition::Join { block, .. } = self.ir.value(output).definition else { unreachable!("a join") };
         let source = self.ir.end(BlockId(last));

@@ -6,12 +6,14 @@ mod admission;
 mod jobs;
 pub(crate) use jobs::requests;
 
-use parking_lot::Mutex;
 use rayon::prelude::*;
 use std::{
     cell::Cell,
     cmp::Reverse,
-    sync::atomic::{AtomicBool, AtomicUsize, Ordering},
+    sync::{
+        Mutex, MutexGuard, PoisonError,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+    },
 };
 
 /// Concurrency limits are independent of the limits on any one request.
@@ -158,8 +160,7 @@ pub(super) fn functions<T: Send, R: Send>(
         .map(|input| Mutex::new(Some(input)))
         .collect();
     scatter(&order, workers, &mut results, |index, _| {
-        let task = inputs[index]
-            .lock()
+        let task = locked(&inputs[index])
             .take()
             .expect("one owner per occurrence");
         run((index, task))
@@ -192,6 +193,11 @@ fn scatter<R: Send>(
     for (index, result) in lanes.into_iter().flatten() {
         results[index] = Some(result);
     }
+}
+
+/// What a lock guards here is whole at any time, also if somebody panicked.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 fn finish<R>(results: Vec<Option<R>>) -> Vec<R> {
