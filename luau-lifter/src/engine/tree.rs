@@ -232,17 +232,24 @@ pub(in crate::engine) struct Reach {
     last: u32,
     /// Has brackets or a body that may close further below.
     pub asks: bool,
+    /// A call with lines of its own in [`Tree::parts`].
+    pub parts: bool,
 }
 
 impl Reach {
-    pub const NONE: Self = Self { first: u32::MAX, last: 0, asks: false };
+    pub const NONE: Self = Self { first: u32::MAX, last: 0, asks: false, parts: false };
 
     pub fn of(lines: Lines) -> Self {
-        Self { first: if lines.known() { lines.first } else { u32::MAX }, last: lines.last, asks: false }
+        Self { first: if lines.known() { lines.first } else { u32::MAX }, last: lines.last, ..Self::NONE }
     }
 
     pub fn with(self, other: Self) -> Self {
-        Self { first: self.first.min(other.first), last: self.last.max(other.last), asks: self.asks | other.asks }
+        Self {
+            first: self.first.min(other.first),
+            last: self.last.max(other.last),
+            asks: self.asks | other.asks,
+            parts: self.parts,
+        }
     }
 
     pub fn lines(self) -> Lines {
@@ -417,7 +424,7 @@ impl Tree {
     pub fn part(&mut self, argument: u32, line: u32) {
         self.parts.push((Id(self.exprs.len() as u32 - 1), argument, line));
         let reach = self.reach.last_mut().expect("the call");
-        *reach = reach.with(Reach { asks: true, ..Reach::of(Lines::at(line)) });
+        *reach = Reach { asks: true, parts: true, ..reach.with(Reach::of(Lines::at(line))) };
     }
 
     /// Finds [`Self::reach`] anew, for trees whose lines are filled in later.
@@ -427,7 +434,7 @@ impl Tree {
         for at in 0..self.expr_lines.len() {
             let mut all = self.reach_of(self.exprs[at], self.expr_lines[at]);
             for part in self.parts.iter().filter(|part| part.0.index() == at) {
-                all = all.with(Reach { asks: true, ..Reach::of(Lines::at(part.2)) });
+                all = Reach { asks: true, parts: true, ..all.with(Reach::of(Lines::at(part.2))) };
             }
             self.reach.push(all);
         }

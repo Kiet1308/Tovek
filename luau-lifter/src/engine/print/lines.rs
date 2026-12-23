@@ -18,12 +18,15 @@ pub(super) struct Source<'a> {
     tree: &'a Tree,
     /// Beside the expressions: one above the line a table ends on whose entries
     /// tell it, once that is asked for. Empty if no line is known.
-    ends: Vec<Cell<u32>>,
+    pub ends: Vec<Cell<u32>>,
 }
 
 impl<'a> Source<'a> {
-    pub fn new(tree: &'a Tree) -> Self {
-        Self { tree, ends: vec![Cell::new(0); tree.reach.len()] }
+    /// `ends`: storage for them.
+    pub fn new(tree: &'a Tree, mut ends: Vec<Cell<u32>>) -> Self {
+        ends.clear();
+        ends.resize(tree.reach.len(), Cell::new(0));
+        Self { tree, ends }
     }
 
     pub fn known(&self) -> bool {
@@ -305,7 +308,7 @@ impl<'a> Source<'a> {
     /// The lines of the arguments of a call that start one.
     pub fn parts(&self, call: Id) -> &'a [(Id, u32, u32)] {
         let parts = &self.tree.parts;
-        if parts.is_empty() || self.tree.reach.get(call.index()).is_none_or(|reach| !reach.asks) {
+        if self.tree.reach.get(call.index()).is_none_or(|reach| !reach.parts) {
             return &[];
         }
         let start = parts.partition_point(|part| part.0 < call);
