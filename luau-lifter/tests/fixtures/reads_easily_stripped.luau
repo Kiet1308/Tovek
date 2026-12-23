@@ -26,4 +26,19 @@ function Savings.new(owner, rate)
 	return setmetatable(Account.new(owner, rate), Savings)
 end
 
-return { Account = Account, Savings = Savings }
+local function put(buf, at, value)
+	buffer.writeu32(buf, at, bit32.byteswap(value))
+end
+
+local function digest(state, extra)
+	local buf = buffer.create(32)
+	for i = 1, 8 do
+		put(buf, (i - 1) * 4, state[i])
+	end
+	for i = 0, 3 do
+		extra[12 - i] = bit32.extract(state[9], i * 8, 8)
+	end
+	return buf
+end
+
+return { Account = Account, Savings = Savings, digest = digest }

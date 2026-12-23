@@ -5,7 +5,7 @@ use super::*;
 
 /// Compares two pieces of the tree. Nothing with a function in it is like
 /// anything else: every closure is an object of its own. Nor is a call put
-/// back, which counts where it stands.
+/// back, which counts where it stands, unless the second piece is given up.
 pub(super) struct Alike<'t> {
     tree: &'t Tree,
     values: Vec<(Id, Id)>,
@@ -16,11 +16,13 @@ pub(super) struct Alike<'t> {
     /// Numbers may differ: those of the first piece in order, and those of the
     /// second beside them.
     numbers: Option<Vec<(Id, f64, f64)>>,
+    /// The calls put back in the second piece.
+    calls: Vec<Id>,
 }
 
 impl<'t> Alike<'t> {
     pub fn new(tree: &'t Tree) -> Self {
-        Self { tree, values: Vec::new(), blocks: Vec::new(), locals: Vec::new(), numbers: None }
+        Self { tree, values: Vec::new(), blocks: Vec::new(), locals: Vec::new(), numbers: None, calls: Vec::new() }
     }
 
     pub fn values(&mut self, a: Id, b: Id) -> bool {
@@ -132,7 +134,10 @@ impl<'t> Alike<'t> {
             (Expr::Function(_), _) => false,
             (Expr::Field { name: x, .. }, Expr::Field { name: y, .. }) => x == y,
             (Expr::Call { count: x, marks, .. }, Expr::Call { count: y, marks: others, .. }) => {
-                x == y && marks == others && !marks.restored
+                if marks.restored {
+                    self.calls.push(b);
+                }
+                x == y && marks == others && !(marks.restored && self.numbers.is_none())
             }
             (Expr::Method { name: x, count, .. }, Expr::Method { name: y, count: other, .. }) => x == y && count == other,
             (Expr::Table { items: x }, Expr::Table { items: y }) => {
@@ -166,17 +171,31 @@ impl<'t> Alike<'t> {
 /// How many statements a pass of a loop may have.
 const PASS: usize = 8;
 const PASSES: usize = 32;
+/// Where no line tells: as many statements in a row that count on are a loop,
+/// up to as many passes as Luau writes out.
+pub(super) const LONE: usize = 4;
+const WRITTEN_OUT: usize = 25;
 
 /// `f(1) f(2) f(3)` from one line, as Luau writes out a short loop: a block
 /// with `for i = 1, 3 do f(i) end` in its place. `above` is the line above it.
 pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: List, above: u32) -> Option<List> {
-    let (mut at, first) = block.range().find_map(|at| Some((at, passes(tree, closed, block, above, at)?)))?;
+    // Without lines nearly no statement looks like one of the next.
+    let alone = tree.expr_lines.is_empty();
+    let looks: Vec<u64> = if alone { block.range().map(|at| look(tree, at)).collect() } else { Vec::new() };
+    let start = block.range().start;
+    let passes = |tree: &Tree, closed: &[Closed], at: usize| match alone {
+        true => passes_alone(tree, &looks[at - start..], at),
+        false => passes(tree, closed, block, above, at),
+    };
+    let (mut at, first) = block.range().find_map(|at| Some((at, passes(tree, closed, at)?)))?;
     let known = |tree: &Tree, closed: &[Closed], at: usize| (tree.stmts[at], tree.lines_at(at), closed[at]);
     let mut made: Vec<_> = (block.start as usize..at).map(|at| known(tree, closed, at)).collect();
     let mut found = Some(first);
+    let mut calls = Vec::new();
     let end = block.range().end;
     while at < end {
-        if let Some((length, passes, counter)) = found.take().or_else(|| passes(tree, closed, block, above, at)) {
+        if let Some(Passes { length, passes, counter, calls: given_up }) = found.take().or_else(|| passes(tree, closed, at)) {
+            calls.extend(given_up);
             let body = List { start: at as u32, len: length as u32 };
             let stmt = write_loop(tree, body, passes, counter);
             let mut inside = Closed { size: 1, ..Closed::default() };
@@ -191,6 +210,10 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
             at += 1;
         }
     }
+    if !calls.is_empty() {
+        calls.sort_unstable();
+        tree.restored.retain(|call| calls.binary_search(&call.0).is_err());
+    }
     let list = List { start: tree.stmts.len() as u32, len: made.len() as u32 };
     for (stmt, lines, known) in made {
         tree.say(stmt, lines);
@@ -199,23 +222,88 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
     Some(list)
 }
 
-/// The numbers of the first pass that count, from where and by how much.
+/// The passes of a loop: how many statements one has, how many there are, and
+/// the calls put back in all but the first.
+struct Passes {
+    length: usize,
+    passes: usize,
+    counter: Option<Counter>,
+    calls: Vec<Id>,
+}
+
+/// What a loop counts, and the numbers of the first pass that are made of it.
 struct Counter {
-    places: Vec<Id>,
+    places: Vec<(Id, Made)>,
     from: f64,
     step: f64,
 }
 
-/// The passes that begin at a statement: how long one is and how many.
-fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, at: usize) -> Option<(usize, usize, Option<Counter>)> {
+/// `(i + before) * times + behind`
+#[derive(Clone, Copy)]
+struct Made {
+    before: f64,
+    times: f64,
+    behind: f64,
+}
+
+impl Made {
+    /// A number that begins at `first` and gets `more` every time, made of a
+    /// counter.
+    fn of(from: f64, step: f64, first: f64, more: f64) -> Option<Self> {
+        let times = more / step;
+        let behind = first - times * from;
+        if times.fract() != 0.0 {
+            return None;
+        }
+        // `(i - 1) * 4` reads better than `i * 4 - 4`.
+        let whole = times.abs() != 1.0 && behind % times == 0.0;
+        Some(if whole { Self { before: behind / times, times, behind: 0.0 } } else { Self { before: 0.0, times, behind } })
+    }
+
+    fn cost(self) -> u32 {
+        let falls = 2 * u32::from(self.times < 0.0);
+        falls + 2 * u32::from(self.before != 0.0) + u32::from(self.times != 1.0) + u32::from(self.behind != 0.0)
+    }
+
+    fn write(self, tree: &mut Tree, place: Id, local: Local) {
+        let mut value = Expr::Local(local);
+        let mut then = |tree: &mut Tree, op: Binary, with: f64| {
+            let left = tree.add(value);
+            let right = tree.add(Expr::Number(with));
+            value = Expr::Binary { op, left, right };
+        };
+        let sign = |by: f64| if by < 0.0 { Binary::Sub } else { Binary::Add };
+        if self.before != 0.0 {
+            then(tree, sign(self.before), self.before.abs());
+        }
+        // `12 - i`
+        let falls = self.times < 0.0 && self.behind > 0.0;
+        if self.times != 1.0 && !(falls && self.times == -1.0) {
+            then(tree, Binary::Mul, if falls { -self.times } else { self.times });
+        }
+        if falls {
+            let right = tree.add(value);
+            let left = tree.add(Expr::Number(self.behind));
+            value = Expr::Binary { op: Binary::Sub, left, right };
+        } else if self.behind != 0.0 {
+            then(tree, sign(self.behind), self.behind.abs());
+        }
+        tree.exprs[place.index()] = value;
+    }
+}
+
+/// The passes that begin at a statement.
+fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, at: usize) -> Option<Passes> {
     let end = block.range().end;
     let line = closed[at].span.first;
     if line == 0 {
         return None;
     }
     for length in 1..=PASS.min((end - at) / 2) {
-        let on_lines_of = |copy: usize| (0..length).all(|part| closed[copy + part].span == closed[at + part].span);
-        if closed[at + length].span.first != line || !on_lines_of(at + length) {
+        // The lines of a call put back are those that were free around it.
+        let same = |a: Lines, b: Lines| a == b || !tree.restored.is_empty() && a.first <= b.last && b.first <= a.last;
+        let on_lines_of = |copy: usize| (copy..copy + length).all(|at| same(closed[at].span, closed[at - length].span));
+        if !on_lines_of(at + length) {
             continue;
         }
         let mut count = 2;
@@ -230,32 +318,107 @@ fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, at: usize) ->
         let above = if at > block.start as usize { closed[at - 1].span.last } else { above };
         let below = closed[at + count * length..end].first().map_or(0, |next| next.span.first);
         let apart = above.saturating_add(2) <= line && (below == 0 || below >= pass.last + 2);
-        if count > PASSES || pass.first == pass.last && !apart {
+        if count > PASSES {
             continue;
         }
-        if let Some(counter) = counts(tree, at, length, count) {
+        // The last one has all lines up to the next statement.
+        let one_more = !tree.restored.is_empty() && at + (count + 1) * length <= end;
+        let more = if one_more { counts(tree, at, length, count + 1) } else { None };
+        count += usize::from(more.is_some());
+        if let Some((counter, calls)) = more.or_else(|| counts(tree, at, length, count)) {
             let last = at + count * length;
-            if !escapes(tree, at..last, last..end) {
-                return Some((length, count, counter));
+            // But nobody writes `a[1] = 0 a[2] = 0 a[3] = 0` in one line.
+            let counted = count > 2 && counter.is_some();
+            if (pass.first != pass.last || apart || counted) && !escapes(tree, at..last, last..end) {
+                return Some(Passes { length, passes: count, counter, calls });
             }
         }
     }
     None
 }
 
-/// Whether the passes are the same but for numbers that all count alike.
-fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<Option<Counter>> {
+/// What a statement looks like from far: two that are alike look the same.
+fn look(tree: &Tree, at: usize) -> u64 {
+    fn mixed(all: u64, with: u64) -> u64 {
+        (all.rotate_left(17) ^ with).wrapping_mul(0x9e37_79b9_7f4a_7c15)
+    }
+    fn value(tree: &Tree, id: Id) -> u64 {
+        match tree.expr(id) {
+            Expr::Local(_) => 1,
+            Expr::Number(_) => 2,
+            Expr::Index { .. } => 3,
+            Expr::Global(name) => mixed(4, name.0.into()),
+            Expr::String(text) => mixed(5, text.0.into()),
+            Expr::Field { name, .. } => mixed(6, name.0.into()),
+            Expr::Method { name, count, .. } => mixed(mixed(7, count.into()), name.0.into()),
+            Expr::Call { callee, count, .. } => {
+                let called = match tree.expr(callee) {
+                    Expr::Local(local) => local.0.into(),
+                    Expr::Field { name, .. } | Expr::Global(name) => name.0.into(),
+                    _ => 0,
+                };
+                mixed(mixed(8, count.into()), called)
+            }
+            Expr::Binary { op, .. } => mixed(9, op as u64),
+            _ => 0,
+        }
+    }
+    let list = |kind: u64, list: List| tree.list(list).iter().fold(kind, |all, &id| mixed(all, value(tree, id)));
+    match tree.stmts[at] {
+        Stmt::Declare { names, values } => list(mixed(11, names.len.into()), values),
+        Stmt::Assign { targets, values } => list(list(12, targets), values),
+        Stmt::Compound { op, target, value: by } => {
+            mixed(mixed(mixed(13, op as u64), value(tree, target)), value(tree, by))
+        }
+        Stmt::Call(call) => mixed(14, value(tree, call)),
+        Stmt::If { arms, .. } => mixed(15, arms.len.into()),
+        Stmt::Do(_) => 16,
+        // Like nothing else.
+        _ => at as u64,
+    }
+}
+
+/// The same without lines. `looks`: of this statement and of those behind it.
+fn passes_alone(tree: &Tree, looks: &[u64], at: usize) -> Option<Passes> {
+    let end = at + looks.len();
+    for length in 1..=PASS.min((end - at) / 3) {
+        if looks[0] != looks[length] || looks[..2 * length] != looks[length..3 * length] {
+            continue;
+        }
+        let same = |pass: usize| {
+            let mut alike = Alike { numbers: Some(Vec::new()), ..Alike::new(tree) };
+            (0..length).all(|part| alike.statements(at + part, at + pass * length + part))
+        };
+        let count = 1 + (1..(end - at) / length).take(WRITTEN_OUT + 1).take_while(|&pass| same(pass)).count();
+        if count > WRITTEN_OUT || count * length < LONE || count < 3 {
+            continue;
+        }
+        if let Some((counter, calls)) = counts(tree, at, length, count) {
+            let last = at + count * length;
+            if !escapes(tree, at..last, last..end) {
+                return Some(Passes { length, passes: count, counter, calls });
+            }
+        }
+    }
+    None
+}
+
+/// Whether the passes are the same but for numbers that can all be made of one
+/// that counts; and the calls put back in all but the first.
+fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<(Option<Counter>, Vec<Id>)> {
     let only_declares = tree.stmts[at..at + length].iter().all(|stmt| matches!(stmt, Stmt::Declare { .. }));
     if only_declares {
         return None;
     }
     // By place: the number of the first pass, and what the second adds to it.
     let mut places: Vec<(Id, f64, f64)> = Vec::new();
+    let mut calls = Vec::new();
     for pass in 1..passes {
         let mut alike = Alike { numbers: Some(Vec::new()), ..Alike::new(tree) };
         if !(0..length).all(|part| alike.statements(at + part, at + pass * length + part)) {
             return None;
         }
+        calls.append(&mut alike.calls);
         let numbers = alike.numbers.expect("asked for");
         if pass == 1 {
             places = numbers.into_iter().map(|(id, first, second)| (id, first, second - first)).collect();
@@ -264,14 +427,36 @@ fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<Option
         }
     }
     places.retain(|place| place.2 != 0.0);
-    let Some(&(_, from, step)) = places.first() else { return Some(None) };
-    let whole = |number: f64| number.fract() == 0.0 && number.abs() < 2f64.powi(31) && !(number == 0.0 && number.is_sign_negative());
+    if places.is_empty() {
+        return Some((None, calls));
+    }
+    // Small enough to be exact whatever is done to them.
+    let whole = |number: f64| {
+        number.fract() == 0.0 && number.abs() < 2f64.powi(24) && !(number == 0.0 && number.is_sign_negative())
+    };
+    if !places.iter().all(|&(_, first, more)| whole(first) && whole(more)) {
+        return None;
+    }
+    // What the counter may be, in the order of what is liked best.
+    let mut best: Option<(u32, Counter)> = None;
+    let mut look = |from: f64, step: f64| {
+        let made = |&(place, first, more): &(Id, f64, f64)| Some((place, Made::of(from, step, first, more)?));
+        let Some(places) = places.iter().map(made).collect::<Option<Vec<_>>>() else { return };
+        let cost = places.iter().map(|place| place.1.cost()).sum::<u32>() + u32::from(step != 1.0);
+        if best.as_ref().is_none_or(|best| cost < best.0) {
+            best = Some((cost, Counter { places, from, step }));
+        }
+    };
+    for step in [1.0, places[0].2] {
+        let firsts = places.iter().filter(|place| place.2 % step == 0.0).map(|&(_, first, more)| first / (more / step));
+        for from in [1.0, 0.0].into_iter().filter(|_| step == 1.0).chain(firsts.filter(|first| whole(*first)).take(8)) {
+            look(from, step);
+        }
+    }
+    let (_, counter) = best?;
     // Two numbers always make a progression.
-    let counts = whole(from)
-        && whole(step)
-        && places.iter().all(|place| place.1.to_bits() == from.to_bits() && place.2 == step)
-        && (passes > 2 || step.abs() == 1.0);
-    counts.then(|| Some(Counter { places: places.iter().map(|place| place.0).collect(), from, step }))
+    let sure = passes > 2 || counter.places.iter().any(|(_, made)| made.cost() == 0) && counter.step.abs() == 1.0;
+    sure.then_some((Some(counter), calls))
 }
 
 /// Whether something behind the passes reads a variable declared in them.
@@ -345,8 +530,8 @@ fn write_loop(tree: &mut Tree, body: List, passes: usize, counter: Option<Counte
         Some(counter) => (counter.from, counter.step),
         None => (1.0, 1.0),
     };
-    for place in counter.iter().flat_map(|counter| &counter.places) {
-        tree.exprs[place.index()] = Expr::Local(local);
+    for &(place, made) in counter.iter().flat_map(|counter| &counter.places) {
+        made.write(tree, place, local);
     }
     let to = add(tree, Expr::Number(from + step * (passes - 1) as f64));
     let from = add(tree, Expr::Number(from));
