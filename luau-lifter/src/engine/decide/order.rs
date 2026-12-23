@@ -778,7 +778,8 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.order.seen[store.index()] = self.evaluate(store, op, Act::Store)?;
                 all.include(&self.after(&all, From::Op(store))?);
             } else {
-                self.take(store, op.reads.len() - 1, true, &mut all, &mut { nobody })?;
+                // A field gets a variable when it is stored.
+                self.take(store, op.reads.len() - 1, !op.writes.is_empty(), &mut all, &mut { nobody })?;
             }
         }
         for at in stores.range() {
@@ -786,7 +787,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let op = ir.op(store);
             if op.writes.is_empty() {
                 let mut late = nobody;
-                for index in 0..op.reads.len() - 1 {
+                for index in 0..op.reads.len() - usize::from(call.known()) {
                     let (value, made) = self.operand(ir.operands(store)[index]);
                     let first = made.map_or_else(|| self.variable(value, store), |made| self.seen(made)).first;
                     if self.plan.variable[value.index()].known() && first < late.0 {
