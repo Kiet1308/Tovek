@@ -50,3 +50,12 @@ fn a_swap_of_shared_variables_is_one_statement() {
 fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
     has("\tfirst = {\n\t\tinvoke = function(p, p2) return { \"first-\" .. tostring(p2.name), p2.price, p.count } end,\n\t},\n");
 }
+
+/// `a > b` is `b < a` for Luau, whichever was written: what is tested stands
+/// first, what bounds it second.
+#[test]
+fn a_comparison_begins_with_what_is_tested() {
+    has("\t\tif distance >= data.near and distance < minDistance then\n");
+    has("\tif v > data.MaxAge or data.now() - v >= p2 then\n");
+    has("\t\treturn data.weight(a) > data.weight(b)\n");
+}

@@ -43,7 +43,7 @@ fn joined_strings_and_fields_of_a_template_are_taken_apart() {
     assert_eq!(
         function(&decompile(), "checks"),
         "function v.checks(p, x)\n\
-         \tcheck(x < p, \"order\") -- inferred equivalent call\n\
+         \tcheck(p > x, \"order\") -- inferred equivalent call\n\
          \tcheck(p ~= 0, \"divisor\") -- inferred equivalent call\n\
          \treturn vector(0, 1), vector(p, 0), vector(x, p) -- inferred equivalent call\n\
          end\n"

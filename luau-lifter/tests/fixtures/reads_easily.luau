@@ -71,4 +71,23 @@ M.kinds = {
 	second = { count = 1 },
 }
 
+function M.nearest(list, from, limit, rules)
+	local best, nearest = nil, math.huge
+	for _, part in list do
+		local distance = (part.Position - from).Magnitude
+		if distance >= rules.near and distance < nearest then
+			best, nearest = part, distance
+		end
+	end
+	local age = rules.now() - rules.start
+	if age > rules.MaxAge or rules.now() - age >= limit then
+		return nil
+	end
+	table.sort(list, function(a, b)
+		local one, other = rules.weight(a), rules.weight(b)
+		return one > other
+	end)
+	return best
+end
+
 return M

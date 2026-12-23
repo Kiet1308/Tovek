@@ -570,7 +570,7 @@ fn a_guarded_tail_table_arguments_and_a_kept_result_are_calls() {
     // the word Invoke in an ordinary helper name.
     assert!(source.contains("local function invokeAction(p, p2, p3, text)"), "{source}");
     assert!(source.contains("p.invoke(p2, p3)"), "{source}");
-    for call in ["\tsetStatusWithSummary(p, text, v) -- inferred equivalent call\n",
+    for call in ["\tsetStatusWithSummary(p, text, result) -- inferred equivalent call\n",
         "\t\tinvokeAction(v, \"fetch\", {}, \"Fetched\") -- inferred equivalent call\n",
         "invokeAction(v, \"set\", { minutes = minutes }, string.format(",
         "print(invokeAction(v, \"fail\", {}, \"Failed\")) -- inferred equivalent call\n"]
@@ -619,7 +619,7 @@ fn a_specialized_copy_of_the_returned_value_alone_is_a_call_in_place() {
 #[test]
 fn an_and_or_chain_testing_its_value_reads_as_that_value() {
     let source = decompile(VALUE_CHAIN);
-    for line in ["\treturn low < high and low or high < value and value or high\n",
+    for line in ["\treturn low < high and low or value > high and value or high\n",
         "\t\tv = clamp(-v2, v2, v) -- inferred equivalent call\n",
         "\treturn clamp(0, 1, math.floor(sum * 100 + 0.5) / 100) -- inferred equivalent call\n",
         "\tlocal v2 = clamp(v + -1.4, v + 1.4, vector.y) -- inferred equivalent call\n",
