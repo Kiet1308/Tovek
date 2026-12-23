@@ -503,6 +503,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::NOTHING, w::next)) => return own(w::key, 40),
         Some((w::NOTHING, w::r#typeof | w::r#type)) if count == 1 => return own(w::typeName, 60),
         Some((w::NOTHING, w::getmetatable)) => return own(w::metatable, 60),
+        Some((w::NOTHING, w::select)) if string(of, first).is_some() => return own(w::count, 40),
         // One letter of a text.
         Some((w::string, w::sub)) if count == 3 && is_one_place(of, value, 1) => return own(w::char, 40),
         Some((w::NOTHING, w::pcall | w::xpcall)) => return own(w::success, 85),

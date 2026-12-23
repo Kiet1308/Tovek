@@ -29,4 +29,5 @@ fn every_step_of_a_variable_is_a_statement() {
 #[test]
 fn a_comparison_without_an_opposite_is_a_guard() {
     has("\t\tif item.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
+    has("\t\tif not tool:IsA(\"Tool\") or tool.price <= 0 then\n\t\t\tcontinue\n\t\tend\n");
 }

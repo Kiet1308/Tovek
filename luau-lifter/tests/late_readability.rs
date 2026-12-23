@@ -172,7 +172,7 @@ fn a_call_tail_stays_one_return_after_the_if() {
     assert_eq!(source.matches("return self.Hooks:After(self) or self.Response").count(), 1, "{source}");
     assert!(source.contains("	if self.Response == nil then
 "), "{source}");
-    assert!(source.contains("	return tonumber(value:match(\"(%d+)$\")) or math.huge
+    assert!(source.contains("	return tonumber(text:match(\"(%d+)$\")) or math.huge
 "), "{source}");
 }
 

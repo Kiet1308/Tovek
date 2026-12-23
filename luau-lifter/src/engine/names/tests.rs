@@ -107,6 +107,9 @@ fn a_letter_a_time_and_a_place_say_what_they_are() {
         ("local a = CollectionService:GetTagged(\"Door\") print(a)", "doors"),
         ("local a = CollectionService:GetTagged(\"Door\")[1] print(a)", "door"),
         ("local a = settings.get(\"BOTTLE_SPEED\") print(a)", "bottleSpeed"),
+        ("local a = select(\"#\", ...) print(a)", "count"),
+        ("local a = x.Amount if type(a) == \"function\" then a = a(y) end print(a)", "amount"),
+        ("local a = {} for b, c in x() do a[y:gsub(\"a\", \"b\")] = c.Part end return a", "parts _ v"),
     ]);
 }
 
