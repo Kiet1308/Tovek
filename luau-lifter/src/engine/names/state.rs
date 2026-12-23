@@ -1055,7 +1055,8 @@ impl Namer<'_> {
                 None => best.offer(w::set, 32),
             }
         } else if let Some(name) = values.word().and_then(|value| self.pool.many_by(value, key)) {
-            best.offer(name, 47);
+            // Of what, something else may say.
+            best.offer(name, if name == w::keys { 33 } else { 47 });
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer(w::values, 30);
         }

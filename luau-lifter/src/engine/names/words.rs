@@ -684,7 +684,7 @@ pub(super) fn write_element(collection: &str, one: &mut String) -> bool {
         return camel_case(&uncapitalized(&base[at + 2..]), one);
     }
     // `local seedData = SeedData[seed]`
-    if bytes.first().is_some_and(u8::is_ascii_uppercase) && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
+    if base.starts_with(upper) && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
         return camel_case(base, one);
     }
     let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table", "Stack", "Queue", "Pool"].iter()

@@ -533,7 +533,11 @@ impl Namer<'_> {
             best.offer(name, 48);
         }
         if let Some(name) = one_of.on().flatten() {
-            best.offer(name, 35);
+            // `partsByModel[model] = parts` with a table that is filled.
+            let filled = matches!(self.bare(binding.only), Expr::Table { items } if items.is_empty())
+                && !binding.has(any(&[Kind::Field, Kind::FieldSet]));
+            let many = if filled { self.pool.many(name) } else { None };
+            best.offer(many.unwrap_or(name), 35);
         }
         // `label.Image = images[kind]`
         if let Some(name) = given.on()
