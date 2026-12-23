@@ -308,6 +308,15 @@ impl Namer<'_> {
         (!super::weak(one) && self.pool.str(many).to_ascii_lowercase().contains(&all)).then_some(one)
     }
 
+    /// How far one thing is from another.
+    fn is_distance(&mut self, value: Id) -> bool {
+        match self.is(value) {
+            Is::Field { key, .. } => matches!(key, w::Magnitude | w::magnitude),
+            Is::Variable => self.called(value).is_some_and(|(name, _)| name == w::distance),
+            _ => false,
+        }
+    }
+
     /// Offers all names the uses of a variable give it.
     pub(super) fn used(&mut self, local: Local, best: &mut Best) {
         let binding = self.binding(local);
@@ -408,6 +417,12 @@ impl Namer<'_> {
                             if self.is_time_gone(other) =>
                         {
                             best.offer(w::duration, 42)
+                        }
+                        // `(a - b).Magnitude > x`
+                        Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual
+                            if self.is_distance(other) =>
+                        {
+                            best.offer(w::maxDistance, 32)
                         }
                         _ => {}
                     }
@@ -1112,7 +1127,13 @@ impl Namer<'_> {
                 Expr::Binary { op, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Concat))
             }) || self.callee(first) == Some((w::NOTHING, w::ipairs))
                 || self.children(statement).is_some();
-            best.offer(if counts { w::i } else { w::k }, 30);
+            // `for word in string.gmatch(text, "%a+")`
+            let matches = match self.is(first) {
+                Is::Method { name, .. } => name == w::gmatch,
+                Is::Call { .. } => self.callee(first) == Some((w::string, w::gmatch)),
+                _ => false,
+            };
+            best.offer(if matches { w::r#match } else if counts { w::i } else { w::k }, 30);
         }
         if index != 1 {
             return;
