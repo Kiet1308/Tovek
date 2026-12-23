@@ -113,7 +113,7 @@ impl Builder<'_, '_> {
             let Open::For { header, values, .. } = *open else { return false };
             let own = self.plan.variable[self.ir.op(header).writes.start as usize];
             own.known()
-                && self.work.locals[own.index()] == counter
+                && self.local_of(own) == counter
                 && matches!(*self.tree.list(values), [from, to, NONE]
                     if self.tree.expr(from) == Expr::Number(1.0)
                         && matches!(self.tree.expr(to), Expr::Number(turns) if (1.0..=TURNS).contains(&turns)))

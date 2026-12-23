@@ -101,7 +101,7 @@ impl Builder<'_, '_> {
 
     /// A key of a template. The loader puts a zero where a store has to come.
     fn field(&mut self, table: OpId, key: usize, value: Option<&Constant>) {
-        let name = self.text(table, self.ir.constants.get(key));
+        let name = self.name(table, key);
         let value = if value.is_some() { self.constant(table, value) } else { Expr::Number(0.0) };
         let value = self.push(value, Lines::default());
         self.tree.items.push(Item { key: Key::Name(name), value, line: 0 });
@@ -111,7 +111,7 @@ impl Builder<'_, '_> {
     fn key(&mut self, store: OpId) -> Key {
         let ir = self.ir;
         match ir.op(store).code {
-            LOP_SETTABLEKS => Key::Name(self.text(store, ir.constant(store))),
+            LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(Word::from(ir.word(store))))),
             LOP_SETTABLEN => {
                 let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
                 Key::Value(self.push(Expr::Number(index), Lines::default()))

@@ -3,6 +3,7 @@
 //! computes to the same bits, and is folded into them again, so it stands for
 //! the constant wherever that stands.
 
+use super::literal::is_whole;
 use crate::engine::tree::Binary;
 use rustc_hash::FxHashMap;
 use std::f64::consts::PI;
@@ -84,7 +85,7 @@ impl Spelling {
     }
 
     pub(super) fn of(&self, number: f64, place: Place) -> Spelled {
-        if number.fract() == 0.0 {
+        if is_whole(number) {
             let mask = self.masks && place == Place::Mask && (15.0..=4294967295.0).contains(&number);
             return if mask && ((number as u64 + 1).is_power_of_two() || number >= 65536.0) {
                 Spelled::Hexadecimal
@@ -240,7 +241,13 @@ fn fractions(numbers: impl IntoIterator<Item = f64>) -> FxHashMap<u64, (u64, u64
 
 fn lowest(number: f64) -> Option<Fraction> {
     let range = 1.0 / MAX_DENOMINATOR as f64..MAX_NUMERATOR as f64;
-    if !range.contains(&number) || number.fract() == 0.0 {
+    if !range.contains(&number) || is_whole(number) {
+        return None;
+    }
+    // Most have few digits, which a division tells: it gives the number next
+    // to the decimal, as reading that does.
+    let millionths = (number * 1e6 + 0.5) as i64 as f64;
+    if millionths < 1e9 && millionths / 1e6 == number {
         return None;
     }
     let mut buffer = ryu::Buffer::new();

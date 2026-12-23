@@ -120,6 +120,14 @@ impl Walk<'_, '_> {
         if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
             evidence = Frame::Variable;
         }
+        // An argument is copied at once, also for a call Luau copies.
+        if self.is_snapshot(maker, reader)
+            && ir.op(reader).code != LOP_RETURN
+            && !matches!(ir.op(reader).form, Form::Restored(_))
+            && !framed(ir, reader, value)
+        {
+            return None;
+        }
         if evidence == Frame::Operand || pending {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
@@ -134,7 +142,9 @@ impl Walk<'_, '_> {
                 return None;
             }
             let asked = Asked { maker, end, reader, value, from };
-            return self.reads_well(&asked, waits).then_some(false);
+            // Whether a value says what it is takes the longest to find out.
+            let named = ir.op(maker).closure.known();
+            return (self.reads_well(&asked, waits) && (named || !self.has_name(value))).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
@@ -142,10 +152,10 @@ impl Walk<'_, '_> {
 
     /// Where Luau copies this function again, an upvalue is a variable that its
     /// reader takes behind the calls in between: they may have stored into it.
+    /// The copies it made before tell whether the source held the value.
     fn is_snapshot(&self, maker: OpId, reader: OpId) -> bool {
         let ir = self.ir;
-        ir.copied
-            && matches!(ir.op(maker).effect, Effect::ReadUpvalue(_))
+        matches!(ir.op(maker).effect, Effect::ReadUpvalue(slot) if ir.held.iter().any(|held| held.1 == slot))
             && ir.ops[maker.index()..reader.index()].iter().any(|op| op.effect == Effect::Call)
     }
 
@@ -292,8 +302,7 @@ impl Walk<'_, '_> {
             return self.named_by_reader(maker, reader);
         }
         // `return (f())` makes the reader stop.
-        if self.has_name(value)
-            || self.takes_parentheses(maker, reader)
+        if self.takes_parentheses(maker, reader)
             || ir.op(reader).code == LOP_RETURN && self.gives_many(From::Op(maker))
         {
             return false;

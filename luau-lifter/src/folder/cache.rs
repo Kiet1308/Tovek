@@ -1,7 +1,7 @@
 //! Optional folder cache. The executable, decoded bytes, key, every option,
 //! output naming context and analysis mode are part of the key. Output paths
-//! and export identities are applied afresh by decompile_core after each hit.
-use crate::decompile_core::{atomic_write_contained, publish_contained_guarded, sha256_hex};
+//! and export identities are applied afresh after each hit.
+use super::publish::{atomic_write_contained, publish_contained_guarded, sha256_hex};
 use luau_lifter::{DecompileArtifact, EngineOptions};
 #[cfg(test)]
 use luau_lifter::DecompileOptions;
@@ -65,7 +65,7 @@ struct Counters {
     raced_hits: AtomicU64,
 }
 
-pub(crate) struct Cache {
+pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
     executable_sha256: String,
@@ -77,7 +77,7 @@ pub(crate) struct Cache {
     counters: Counters,
 }
 
-pub(crate) fn diagnostic_environment() -> bool {
+pub(super) fn diagnostic_environment() -> bool {
     luau_lifter::requires_fresh_decompilation()
 }
 
@@ -784,7 +784,7 @@ mod tests {
     fn analysis_roundtrip_preserves_serialization_and_owned_diagnostics() {
         let scratch = Scratch::new();
         let cache = scratch.cache(1024 * 1024);
-        let bytes = include_bytes!("../tests/fixtures/upvalue_analysis_nested_g0.luaubc");
+        let bytes = include_bytes!("../../tests/fixtures/upvalue_analysis_nested_g0.luaubc");
         let mut fresh = luau_lifter::try_decompile_bytecode_artifact_with_options(
             bytes,
             1,
@@ -817,7 +817,7 @@ mod tests {
         use base64::Engine;
         let scratch = Scratch::new();
         let input = scratch.0.join("input");
-        let bytes = include_bytes!("../tests/fixtures/cache_context.luaubc");
+        let bytes = include_bytes!("../../tests/fixtures/cache_context.luaubc");
         let encoded = base64::prelude::BASE64_STANDARD.encode(bytes);
         for name in ["A/Widget.lua", "B/Widget/init.lua", "C/Gadget.lua"] {
             let path = input.join(name);
@@ -845,7 +845,7 @@ mod tests {
                 }
             }
             assert_eq!(
-                crate::batch::run_with_cache(
+                super::super::run_with_cache(
                     &input,
                     &output,
                     1,

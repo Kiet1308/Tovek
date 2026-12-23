@@ -19,7 +19,7 @@ pub(super) struct Folded {
     /// No literal of this function has a name yet, and one has to.
     anew: bool,
     /// The variables of the script are the first ones.
-    top: usize,
+    pub top: usize,
     /// Its outermost loops, by word.
     loops: Vec<(usize, usize)>,
 }
@@ -31,17 +31,7 @@ impl Folded {
         if !program.exact {
             return;
         }
-        for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
-            let back = match *word {
-                Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, d, .. } => d,
-                _ => continue,
-            };
-            let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
-            while self.loops.last().is_some_and(|inner| inner.0 >= head) {
-                self.loops.pop();
-            }
-            self.loops.push((head, pc));
-        }
+        self.loops = loops(program);
     }
 
     /// The script itself is built.
@@ -88,11 +78,33 @@ impl Folded {
         }
     }
 
+    /// No literal of this function was a variable.
+    pub fn is_done(&self) -> bool {
+        self.unread.is_empty()
+    }
+
     /// The one variable a literal can have been.
     pub fn name(&self, value: Expr) -> Option<Local> {
         let mut same = self.unread.iter().filter(|unread| unread.0 == value);
         same.next().filter(|_| same.next().is_none()).map(|unread| unread.1)
     }
+}
+
+/// The outermost loops of the script, by word.
+pub(super) fn loops(program: &Program) -> Vec<(usize, usize)> {
+    let mut loops: Vec<(usize, usize)> = Vec::new();
+    for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
+        let back = match *word {
+            Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, d, .. } => d,
+            _ => continue,
+        };
+        let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };
+        while loops.last().is_some_and(|inner| inner.0 >= head) {
+            loops.pop();
+        }
+        loops.push((head, pc));
+    }
+    loops
 }
 
 /// Whether a constant is one of its own, unlike a small number.
@@ -108,7 +120,7 @@ impl Builder<'_, '_> {
     /// The variable a constant was in the source, where it stands as a value.
     pub(super) fn unfolded(&mut self, op: OpId, value: Expr) -> Expr {
         let anew = self.work.folded.anew;
-        if self.work.folded.unread.is_empty() || !anew && !tells(value) {
+        if !anew && !tells(value) {
             return value;
         }
         let of = self.ir.op(op);

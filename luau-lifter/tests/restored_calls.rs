@@ -316,3 +316,13 @@ fn functions_of_one_constructor_do_not_call_each_other() {
     assert_eq!(source.matches("clean(true) -- inferred").count(), 2, "{source}");
     assert!(!source.contains("finish()"), "{source}");
 }
+
+/// `x + t.SomeField` does what `sum(x)` does, but reads `x` behind the lookup,
+/// and a metamethod may have stored in it by then.
+#[test]
+fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
+    let bytecode = include_bytes!("fixtures/read_behind_a_metamethod.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("print(fn(1), fn(2)) -- inferred equivalent call\n"), "{source}");
+    assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
+}
