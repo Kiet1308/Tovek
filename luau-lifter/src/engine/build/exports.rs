@@ -208,8 +208,9 @@ impl Exports {
             !is_name(name) || IMPLIED.contains(&name) || globals.contains(name)
         };
         let this = Self { table: made, end, uses, held, entries, first };
-        let clashes = this.names().any(clash);
-        (!clashes).then_some(this)
+        // `export type` alone leaves an empty table, and no names.
+        let right = this.names().next().is_some() && !this.names().any(clash);
+        right.then_some(this)
     }
 
     fn names(&self) -> impl Iterator<Item = Text> {
