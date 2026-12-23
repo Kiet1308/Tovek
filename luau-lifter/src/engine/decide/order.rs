@@ -427,7 +427,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         let ir = self.ir;
         let reads = op.reads.range();
         let mut start = id;
-        if self.shares && (reads.len() > 1 || op.consumes.known()) && self.reads_shared(op) {
+        if self.shares && (reads.len() > 1 || op.consumes.known()) && self.minds_shared(id, op) {
             return None;
         }
         if op.consumes.known() {
@@ -494,11 +494,21 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
     }
 
-    fn reads_shared(&self, op: &Op) -> bool {
-        self.ir.reads[op.reads.range()].iter().any(|&read| {
-            let variable = self.operand(read).0;
-            self.plan.var(variable).is_some_and(|var| var.shared)
+    /// Whether an operation reads a shared variable at another time than its
+    /// position tells: with all operands there what the source copies in between,
+    /// or by a copy from before the others what the source reads in place.
+    fn minds_shared(&self, id: OpId, op: &Op) -> bool {
+        let framed = self.has_frame(id, op);
+        self.ir.reads[op.reads.range()].iter().enumerate().any(|(index, &read)| {
+            let (value, copy) = self.operand(read);
+            self.plan.var(value).is_some_and(|var| var.shared)
+                && copy.is_none() == (framed && self.ir.copies_operand(id, index))
         })
+    }
+
+    /// Whether an operation has operands copied before it runs.
+    fn has_frame(&self, id: OpId, op: &Op) -> bool {
+        frame(self.ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN
     }
 
     /// Take an operand that is a variable, or was made before all that is
@@ -583,8 +593,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         let turned = self.plan.reversed[id.index()];
         // The function of a library call is read behind the arguments.
         let behind = usize::from(op.code == LOP_CALL && op.builtin.is_some());
-        let in_frame =
-            frame(ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN;
+        let in_frame = self.has_frame(id, op);
         // The first variable the operation reads in its register: it does that
         // itself, behind all the operands.
         let mut late = (u32::MAX, From::Op(id));
