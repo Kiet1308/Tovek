@@ -109,6 +109,23 @@ class Controls(unittest.TestCase):
         text, tree = two("print", "limit")  # `print` is also the global the program calls
         self.assertEqual(dix.shuffled(text.encode(), tree), text.encode())
 
+    def test_the_control_rows(self):
+        text, tree = two("speed", "limit")
+        tree["body"][0]["location"] = "0,0 - 0,15"
+        with tempfile.TemporaryDirectory() as folder, mock.patch.object(dix, "parse_ast", return_value=tree):
+            out, sha = Path(folder), "a" * 64
+            dix.put(out / "source.luau", text.encode())
+            dix.put(out / "tools/mine" / f"{sha}.luau", text.encode())
+            dix.save(out / "tools/mine" / f"{sha}.json", dict(status="output"))
+            dix.controls(argparse.Namespace(out=out, junk="Mine", index="2", workers=1),
+                         dict(tools=dict(ast=dict(path="")), cases=[dict(id="a", input=sha)]),
+                         dict(left_out={}, texts={sha: "source.luau"}))
+            made = {path.parent.name: path.read_text() for path in out.glob(f"tools/*/{sha}.luau")}
+        self.assertEqual(made, {"mine": text, "source": text, "return-nil": "return nil\n",
+                                "source-names-v1": "local v1 = 1 local v2 = 2 print(v1) warn(v2, v2)",
+                                "source-names-shuffled": "local limit = 1 local speed = 2 print(limit) warn(speed, speed)",
+                                "mine-junk-names": f"do local {', '.join(dix.JUNK)} end {text}"})
+
     def test_a_source_below_full_marks_stops_the_scoring(self):
         dix.demand(True, {})
         with self.assertRaisesRegex(SystemExit, "source itself"):

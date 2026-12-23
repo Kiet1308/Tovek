@@ -852,11 +852,11 @@ def controls(args, plan, facts):
             "Source, names shuffled": lambda sha: shuffled(source(sha), parsed(sha)),
             "return nil": lambda sha: b"return nil\n"}
     if args.junk:
-        folder = out / "tools" / slug(args.junk)
+        collected = out / "tools" / slug(args.junk)
 
         def junk(sha):
-            path = folder / (sha + ".luau")
-            if read(folder / (sha + ".json"))["status"] != "output":
+            path = collected / (sha + ".luau")
+            if read(collected / (sha + ".json"))["status"] != "output":
                 return b""
             text = path.read_bytes()
             try:
@@ -1166,14 +1166,13 @@ def board(args):
         return board_1(args)
     scores = read(args.out / "scores.json")
     rows = sorted(scores["results"].values(), key=lambda r: -r["scores"]["index"])
-    keys = ("index", "correct", "real", "generated", "struct", "names")
+    keys = [key for key in ("index", "correct", "real", "generated", "struct", "names") if key in rows[0]["scores"]]
     table = [["rank", "decompiler", *(name for key in keys for name in (key, f"{key} low", f"{key} high")),
               *(f"{kind} {outcome}" for kind in ("real", "generated") for outcome in OUTCOMES), "inline", "ms a file"]]
     number = lambda value: "" if value is None else f"{value:.1f}"
     for row in rows:
         ranks = "-".join(str(rank) for rank in sorted(set(row.get("ranks", []))))
-        table.append([ranks, row["label"], *(number(value) for key in keys if key in row["scores"]
-                                             for value in (row["scores"][key], *row["interval"][key])),
+        table.append([ranks, row["label"], *(number(value) for key in keys for value in (row["scores"][key], *row["interval"][key])),
                       *(row["counts"].get(kind, {}).get(outcome, 0) for kind in ("real", "generated") for outcome in OUTCOMES),
                       number(row["inline"]), number(row["median_ms"])])
     with (args.out / "dix-scores.csv").open("w", encoding="utf-8", newline="") as file:
