@@ -941,7 +941,10 @@ impl Builder<'_, '_> {
         }
         for join in &mut work.meetings {
             if join.value.known() {
-                join.value = ValueId(ir.values.len() as u32);
+                let at = ir.values.len();
+                join.value = ValueId(at as u32);
+                let joins = &mut ir.blocks[join.block.index()].joins;
+                *joins = Span::between(if joins.is_empty() { at } else { joins.start as usize }, at + 1);
                 ir.values.push(Value {
                     reg: join.reg,
                     kind: Kind::Unknown,

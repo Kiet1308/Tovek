@@ -232,6 +232,8 @@ pub(in crate::engine) struct Block {
     pub out: Span,
     /// A run of [`Ir::into`]: the edges of live blocks alone.
     pub into: Span,
+    /// A run of [`Ir::values`]: the joins at its start, by register.
+    pub joins: Span,
     /// Whether control gets here. A dead block has edges but no values, and its
     /// operations read and write none.
     pub live: bool,
@@ -613,14 +615,8 @@ impl<'a> Ir<'a> {
 
     /// The joins at the start of a block, by register.
     pub fn joins(&self, block: BlockId) -> impl Iterator<Item = ValueId> + '_ {
-        let of = |value: &Value| match value.definition {
-            Definition::Join { block, .. } => block,
-            _ => unreachable!("joins stand behind the rest"),
-        };
-        let joins = &self.values[self.joins as usize..];
-        let start = joins.partition_point(|join| of(join) < block);
-        (joins[start..].iter().take_while(move |join| of(join) == block).enumerate())
-            .map(move |(at, _)| ValueId(self.joins + (start + at) as u32))
+        let joins = self.blocks.get(block.index()).map_or(Span::default(), |block| block.joins);
+        joins.range().map(|at| ValueId(at as u32))
     }
 
     /// What a join is, by the edges into its block.
