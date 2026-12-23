@@ -202,4 +202,8 @@ impl<'a> Values<'a> for Registers<'_, 'a> {
     fn behind(&self, _: Part) -> Option<Part> {
         None
     }
+
+    fn same(&self, one: Part, other: Part) -> bool {
+        one == other
+    }
 }

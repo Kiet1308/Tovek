@@ -28,7 +28,7 @@ fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
 #[test]
 fn a_table_of_computed_keys_stands_in_its_call() {
     outputs(include_bytes!("fixtures/tables_in_calls.luaubc"), |source| {
-        assert!(source.contains("\treturn setmetatable({\n\t\t[Kinds] = Kinds.Binding,\n\t\t[named] = v2,\n\t}, v), v2.get\n"), "{source}");
+        assert!(source.contains("\treturn setmetatable({\n\t\t[Kinds] = Kinds.Binding,\n\t\t[Impl] = v2,\n\t}, v), v2.get\n"), "{source}");
         assert!(source.contains("\treturn render({\n\t\t[Kinds] = { name = \"a\", size = Kinds.measure(p) },\n"), "{source}");
     });
 }
@@ -116,12 +116,12 @@ fn a_shared_table_takes_the_entries_between_its_items() {
 fn an_if_with_nothing_in_it_is_still_one() {
     outputs(include_bytes!("fixtures/branches_without_a_body.luaubc"), |source| {
         assert!(!source.contains("local _ = "), "{source}");
-        assert!(source.contains("\tif p == Enum.AssetFetchStatus.Failure then\n\tend\n"), "{source}");
+        assert!(source.contains("\tif assetFetchStatus == Enum.AssetFetchStatus.Failure then\n\tend\n"), "{source}");
         assert!(source.contains("\t\tif v < 3 then\n\t\tend\n"), "{source}");
         assert!(source.contains(" = value.open == nil or value.open\n"), "{source}");
         // `not not flag` is a boolean, `flag` need not be one.
-        assert!(source.contains("if p2 then true else false"), "{source}");
-        assert!(source.contains("if p2 then value.other else false"), "{source}");
+        assert!(source.contains("if p then true else false"), "{source}");
+        assert!(source.contains("if p then value.other else false"), "{source}");
     });
 }
 
