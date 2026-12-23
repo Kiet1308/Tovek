@@ -465,8 +465,13 @@ impl Namer<'_> {
                 Kind::Item if let Expr::Index { base, .. } = self.tree.expr(used.node) => one_of.note(self.one_of(base)),
                 Kind::Argument => {
                     let known = self.callee(used.node);
-                    if used.slot != 0 && known == Some((w::table, w::insert)) {
-                        one_of.note(self.one_of(self.arguments(used.node)[0]));
+                    // `table.insert(parts, part)`, `table.find(parts, part)`.
+                    if used.slot != 0
+                        && matches!(known, Some((w::table, w::insert | w::find)))
+                        && let arguments = self.arguments(used.node)
+                        && usize::from(used.slot) == if known == Some((w::table, w::find)) { 1 } else { arguments.len() - 1 }
+                    {
+                        one_of.note(self.one_of(arguments[0]));
                     }
                     shape.more |= parameter && !matches!(known, Some((w::math, _)));
                     let word = self.passed(local, used, known, &mut shape, &mut said, best);

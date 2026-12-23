@@ -842,5 +842,5 @@ fn a_value_the_helper_captures_stays_a_local() {
     const CAPTURED: &[u8] = include_bytes!("fixtures/captured_argument.luaubc");
     let source = decompile(CAPTURED);
     assert!(!source.contains("UNNAMED"), "{source}");
-    assert!(source.contains("\tlocal v2 = 1 - v.a or 2\n"), "{source}");
+    assert!(source.contains("\tlocal v = 1 - config.a or 2\n"), "{source}");
 }

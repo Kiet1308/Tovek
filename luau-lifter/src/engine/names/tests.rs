@@ -335,6 +335,20 @@ fn a_tween_needs_its_service() {
     check("local a = Effects:Create(x, y, z) print(a)", "result");
 }
 
+/// What a function calls itself with: a part of what it has, or a step further.
+#[test]
+fn a_parameter_a_function_passes_on_to_itself() {
+    check_all(&[
+        ("local function f(a, b) if a.left and b ~= 0 then f(a.left, b - 1) end end f()", "f node depth"),
+        ("local function f(a) for _, b in a.children do f(b) end end f()", "f node _ child"),
+        ("local function f(a) return a == 0 and 1 or f(a - 1) * 2 end f()", "f n"),
+        ("local function f(a, b) print(a[b]) f(a, b + 1) end f()", "f list index"),
+        // The way up, and what a caller knows better.
+        ("local function f(a) return a:IsA(\"Tool\") or f(a.Parent) end f()", "f tool"),
+        ("local function f(a) f(a.next) end f(x.Entry)", "f entry"),
+    ]);
+}
+
 #[test]
 fn several_results() {
     check_all(&[
@@ -442,6 +456,14 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
         ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
         ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "list k"),
+        // Only read, or only passed on: what is written there is all of it.
+        ("local a = { Speed = 5, Color = Color3.new(1, 0, 0) } print(a.Speed)", "config"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.play(y, a)", "options"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.merge(a, y)", "v"),
+        ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
+        ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
+        // Where it goes in is no thing, and what is looked for in it is one.
+        ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),

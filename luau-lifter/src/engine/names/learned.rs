@@ -460,6 +460,8 @@ impl Namer<'_> {
                 Some((w::bit32, _)) => w::bits,
                 Some((w::NOTHING, w::tonumber)) => w::number,
                 Some((w::math | w::buffer | w::table, _)) => return None,
+                // Of a class nobody knows the name of.
+                Some((_, w::new)) => w::object,
                 _ => w::result,
             },
             _ => return None,
