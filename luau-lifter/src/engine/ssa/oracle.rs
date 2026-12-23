@@ -357,7 +357,16 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
             }
         }
         let starts = |edge: &Edge| ir.ops[ir.block(edge.target).ops.start as usize].pc.index();
-        let jumps = |edge: &Edge, to: usize| follow(ir, starts(edge)) == follow(ir, to);
+        // A `break` in front of what the last turn of a `repeat` closes behind
+        // the loop goes past that.
+        let past_close = |from: usize, to: usize| {
+            let (close, _) = follow(ir, from);
+            let close = close as usize;
+            ir.code[close].code == LOP_CLOSEUPVALS && close > 0 && ir.code[close - 1].code == LOP_JUMPBACK
+                && target(ir, close - 1, ir.code[close - 1].d()) <= op.pc.index()
+                && follow(ir, close + 1) == follow(ir, to)
+        };
+        let jumps = |edge: &Edge, to: usize| follow(ir, starts(edge)) == follow(ir, to) || past_close(starts(edge), to);
         let falls = |edge: &Edge| edge.target.index() == at + 1;
         let right = match (op.form, word.code, edges) {
             (Form::Boolean(_) | Form::Dead | Form::Restored(_), _, [next]) => falls(next) && next.kind == EdgeKind::Next,

@@ -1,5 +1,5 @@
 use super::{oracle::regions, *};
-use crate::{deserializer::chunk::Chunk, engine::input::Input};
+use crate::{deserializer::chunk::Chunk, engine::input::{Input, mend}};
 
 /// `tests/fixtures/ssa_shapes.luau` at -O1 -g1.
 const SHAPES: &[u8] = include_bytes!("../../../tests/fixtures/ssa_shapes.luaubc");
@@ -72,7 +72,12 @@ fn all_fixtures_agree_with_the_oracle() {
         let bytes = std::fs::read(&path).unwrap();
         for key in [1, 203] {
             let Ok(Input::Program(program)) = Input::read(&bytes, key, Default::default()) else { continue };
-            let chunk = program.chunk;
+            let mut chunk = program.chunk;
+            // Blocks in another order are for the core only once they are put back.
+            let name = path.file_name().unwrap().to_string_lossy();
+            if name.starts_with("moved_blocks") || name.starts_with("moved_loops") {
+                mend(&mut chunk);
+            }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {
                 // One workspace for all: nothing may stay behind in it.
