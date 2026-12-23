@@ -7,6 +7,7 @@ use super::Job;
 use crate::{
     deserializer::chunk::Chunk,
     engine::{
+        input::VerifiedChunk,
         names,
         program::Program,
         run::{self, Workspace},
@@ -17,14 +18,17 @@ use crate::{
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let guess = mode == "guess";
     let settings = super::build::settings(if guess { "misread" } else { mode }, "misread", job)?;
-    Some(job.chunk(|chunk, _| {
-        let program = Program::new(chunk, settings.key, false);
-        let (tree, names) = run::named(&program, &settings, &mut Workspace::default(), None).map_err(super::build::refusal)?;
-        if guess {
-            return Ok(guesses(tree, chunk));
-        }
-        let found = names::misread(&tree, &names, &chunk.string_table);
-        if found.is_empty() { Ok(String::new()) } else { Err(found.join("; ")) }
+    Some(job.input(|VerifiedChunk { mut chunk, facts }| {
+        let found = run::in_order(&mut chunk, facts, |chunk, facts| {
+            let program = Program::with(chunk, facts, settings.key, false);
+            let (tree, names) = run::named(&program, &settings, &mut Workspace::default(), None)?;
+            if guess {
+                return Ok(Ok(guesses(tree, chunk)));
+            }
+            let found = names::misread(&tree, &names, &chunk.string_table);
+            Ok(if found.is_empty() { Ok(String::new()) } else { Err(found.join("; ")) })
+        });
+        found.map_err(super::build::refusal)?
     }))
 }
 

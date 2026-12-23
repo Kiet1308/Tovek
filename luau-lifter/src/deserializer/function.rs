@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::{Read, Reader, bytecode::CLASSES, constant::Constant};
 use crate::{instruction::Word, op_code::OpCode::LOP_CONSTRUCT};
 
@@ -124,13 +126,42 @@ impl FunctionTypeInfo {
 /// Where each word stands in the source, as the bytecode has it: the line of a
 /// word is the sum of the steps up to its run of `1 << gap` words, and of the
 /// offsets up to it, which wrap at a byte.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone)]
 pub struct Lines<'a> {
     pub gap: u8,
     /// By word.
-    pub offsets: &'a [u8],
+    pub offsets: Cow<'a, [u8]>,
     /// By run; little endian.
-    pub steps: &'a [[u8; 4]],
+    pub steps: Cow<'a, [[u8; 4]]>,
+}
+
+impl Lines<'_> {
+    /// By word.
+    pub fn each(&self) -> Vec<Option<u32>> {
+        let (mut offset, mut base) = (0u8, 0i32);
+        let runs = self.offsets.chunks(1 << self.gap).zip(&*self.steps);
+        runs.flat_map(|(words, step)| {
+            base = base.wrapping_add(i32::from_le_bytes(*step));
+            let base = base;
+            words.iter().map(move |&delta| (base, delta))
+        })
+        .map(|(base, delta)| {
+            offset = offset.wrapping_add(delta);
+            u32::try_from(base.checked_add(i32::from(offset))?).ok()
+        })
+        .collect()
+    }
+
+    /// The lines of some of the words; 0 for none.
+    pub fn of(&self, words: &[u32]) -> Self {
+        let all = self.each();
+        let mut last = 0;
+        let steps = words.iter().map(|&word| {
+            let line = all[word as usize].map_or(0, |line| line as i32);
+            line.wrapping_sub(std::mem::replace(&mut last, line)).to_le_bytes()
+        });
+        Self { gap: 0, steps: steps.collect(), offsets: vec![0; words.len()].into() }
+    }
 }
 
 #[derive(Debug, Default)]
@@ -157,6 +188,9 @@ pub struct Function<'a> {
     /// The words were put in the order of the compiler, and what is known by
     /// word is gone.
     pub moved: bool,
+    /// What it would have done in code that never runs and was taken out, for a
+    /// person to read.
+    pub left_out: String,
 }
 
 /// Kinds of [slots](Function::parse) for what a running program learns.
@@ -195,7 +229,8 @@ impl<'a> Function<'a> {
                 return Err(&"lines too far apart");
             }
             let offsets = reader.take(words)?;
-            lines = Some(Lines { gap, offsets, steps: reader.take((((words - 1) >> gap) + 1) * 4)?.as_chunks().0 });
+            let steps = reader.take((((words - 1) >> gap) + 1) * 4)?.as_chunks().0;
+            lines = Some(Lines { gap, offsets: offsets.into(), steps: steps.into() });
         }
         let has_debug_info = reader.byte()? != 0;
         let (mut debug_locals, mut debug_upvalue_name_indices) = (Vec::new(), Vec::new());
@@ -247,6 +282,7 @@ impl<'a> Function<'a> {
             debug_upvalue_name_indices,
             type_info,
             moved: false,
+            left_out: String::new(),
         })
     }
 }

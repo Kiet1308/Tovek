@@ -1,10 +1,7 @@
 //! Whether a copy does what the function does: both run side by side, operation
 //! by operation, on what is known of the values in their registers.
 
-use super::{
-    act::{Act, Operand, Value},
-    *,
-};
+use super::*;
 use crate::engine::ssa::operands::clobbered;
 
 /// What both sides know at one place.
@@ -400,33 +397,11 @@ impl<'a> Sides<'_, 'a> {
             return Some(act.ways[usize::from(!holds)]);
         }
         let second = second?;
-        if first.is_known() && second.is_known() {
-            let compare = |numbers: fn(f64, f64) -> bool, texts: fn(&[u8], &[u8]) -> bool| match (first, second) {
-                (Value::Number(a), Value::Number(b)) => Some(numbers(f64::from_bits(a), f64::from_bits(b))),
-                (Value::Text(a), Value::Text(b)) => Some(texts(a, b)),
-                _ => None,
-            };
-            let holds = match act.code {
-                LOP_JUMPIFEQ => Some(first.equals(second)),
-                LOP_JUMPIFLT => compare(|a, b| a < b, |a, b| a < b),
-                LOP_JUMPIFLE => compare(|a, b| a <= b, |a, b| a <= b),
-                _ => None,
-            };
-            if let Some(holds) = holds {
-                return Some(act.ways[usize::from(!holds)]);
-            }
+        if let Some(holds) = first.compared(act.code, second).filter(|_| first.is_known() && second.is_known()) {
+            return Some(act.ways[usize::from(!holds)]);
         }
         let value = match (first.number(), second.number()) {
-            (Some(a), Some(b)) => Value::Number(match act.code {
-                LOP_ADD => a + b,
-                LOP_SUB => a - b,
-                LOP_MUL => a * b,
-                LOP_DIV => a / b,
-                LOP_MOD => a - (a / b).floor() * b,
-                LOP_POW => a.powf(b),
-                LOP_IDIV => (a / b).floor(),
-                _ => return None,
-            }.to_bits()),
+            (Some(_), Some(_)) => first.worked_out(act.code, second)?,
             // The VM takes the other operand for a number.
             (None, Some(0.0)) if matches!(act.code, LOP_ADD | LOP_SUB) => first,
             (Some(0.0), None) if act.code == LOP_ADD => second,

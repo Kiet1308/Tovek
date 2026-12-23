@@ -1353,19 +1353,7 @@ fn resolve_string(string_table: &[&[u8]], index: usize) -> Option<String> {
 }
 
 pub(crate) fn decode_source_lines(function: &Function) -> Vec<Option<u32>> {
-    let Some(lines) = &function.lines else { return Vec::new() };
-    let (mut offset, mut base) = (0u8, 0i32);
-    let runs = lines.offsets.chunks(1 << lines.gap).zip(lines.steps);
-    runs.flat_map(|(words, step)| {
-        base = base.wrapping_add(i32::from_le_bytes(*step));
-        let base = base;
-        words.iter().map(move |&delta| (base, delta))
-    })
-    .map(|(base, delta)| {
-        offset = offset.wrapping_add(delta);
-        u32::try_from(base.checked_add(i32::from(offset))?).ok()
-    })
-    .collect()
+    function.lines.as_ref().map_or_else(Vec::new, |lines| lines.each())
 }
 
 #[cfg(test)]
@@ -1382,7 +1370,7 @@ mod tests {
                     .map(|index| [0, 1, i32::MAX, 1, -1, i32::MIN, 100][(index + words) % 7].to_le_bytes())
                     .collect();
                 let mut proto = function(0, 1, vec![Word::NOP; words]);
-                proto.lines = Some(Lines { gap, offsets: &offsets, steps: &steps });
+                proto.lines = Some(Lines { gap, offsets: offsets.clone().into(), steps: steps.clone().into() });
                 let expected: Vec<_> = (0..words).map(|pc| {
                     let offset = offsets[..=pc].iter().fold(0u8, |sum, &delta| sum.wrapping_add(delta));
                     let base = steps[..=pc >> gap].iter().fold(0i32, |sum, &step| sum.wrapping_add(i32::from_le_bytes(step)));
@@ -1425,7 +1413,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1470,7 +1458,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1517,7 +1505,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let raw = RawUpvalueAnalysis::build(&chunk);
@@ -1554,7 +1542,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
         let raw = RawUpvalueAnalysis::build(&chunk);
         let position = |byte_offset, line_one_based| DecompiledPosition {
@@ -1591,7 +1579,7 @@ mod tests {
             1,
             vec![Word::bc(OpCode::LOP_RETURN, 0, 1, 0)],
         );
-        proto.lines = Some(Lines { gap: 0, offsets: &[u8::MAX], steps: &[[0xff, 0xff, 0xff, 0x7f]] });
+        proto.lines = Some(Lines { gap: 0, offsets: vec![u8::MAX].into(), steps: vec![[0xff, 0xff, 0xff, 0x7f]].into() });
 
         assert_eq!(decode_source_lines(&proto), vec![None]);
     }
@@ -1621,7 +1609,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1657,7 +1645,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let prototype = &RawUpvalueAnalysis::build(&chunk).prototypes[0];
@@ -1695,7 +1683,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         assert_eq!(

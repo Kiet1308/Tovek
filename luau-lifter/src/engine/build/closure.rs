@@ -26,6 +26,12 @@ pub(super) fn declare(
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
     let &program::Proto { reach: lines, ends, .. } = program.proto(proto);
+    let left_out = if function.left_out.is_empty() {
+        0
+    } else {
+        tree.texts.push(&function.left_out);
+        (program.chunk.string_table.len() + tree.texts.len()) as u32
+    };
     tree.functions.push(Function {
         proto: proto.0,
         parent,
@@ -42,6 +48,7 @@ pub(super) fn declare(
         lines,
         ends,
         restored: 0,
+        left_out,
     });
     work.holder.push(NO_LOCAL);
     id

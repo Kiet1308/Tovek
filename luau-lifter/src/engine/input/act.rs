@@ -1,7 +1,26 @@
-//! The operations of a function and of a copy in one form: what each reads,
-//! writes and where it goes on.
+//! The operations of a function in one form: what each reads, writes and where
+//! it goes on. For those who run two pieces of code side by side.
 
-use super::*;
+use crate::{
+    deserializer::{chunk::Chunk, constant::Constant, function::Function},
+    engine::program::is_trampoline,
+    instruction::Word,
+    op_code::OpCode::{self, *},
+};
+
+/// How many registers a function can have.
+pub(super) const REGISTERS: usize = 256;
+
+/// Where the jump of an operation goes, over the longer jump before it: never into
+/// another operation.
+pub(super) fn target(code: &[Word], pc: usize) -> Option<usize> {
+    let offset = match code[pc] {
+        word if word.code == LOP_LOADB => i32::from(word.c),
+        word if word.d() == -2 && pc > 0 && is_trampoline(code, pc - 1) => code[pc - 1].d() - 1,
+        word => word.d(),
+    };
+    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len() && (to == 0 || !code[to - 1].code.has_aux()))
+}
 
 /// What a register holds. Two registers with equal ones hold the same.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -43,6 +62,36 @@ impl<'a> Value<'a> {
     /// Whether two constants are equal for the VM.
     pub fn equals(self, other: Self) -> bool {
         self.number().zip(other.number()).map_or(self == other, |(a, b)| a == b)
+    }
+
+    /// What a comparison of two constants says; none if it raises.
+    pub fn compared(self, code: OpCode, other: Self) -> Option<bool> {
+        let compare = |numbers: fn(f64, f64) -> bool, texts: fn(&[u8], &[u8]) -> bool| match (self, other) {
+            (Self::Number(a), Self::Number(b)) => Some(numbers(f64::from_bits(a), f64::from_bits(b))),
+            (Self::Text(a), Self::Text(b)) => Some(texts(a, b)),
+            _ => None,
+        };
+        match code {
+            LOP_JUMPIFEQ => Some(self.equals(other)),
+            LOP_JUMPIFLT => compare(|a, b| a < b, |a, b| a < b),
+            LOP_JUMPIFLE => compare(|a, b| a <= b, |a, b| a <= b),
+            _ => None,
+        }
+    }
+
+    /// Two numbers in an arithmetic operation, as the VM does it.
+    pub fn worked_out(self, code: OpCode, other: Self) -> Option<Self> {
+        let (a, b) = self.number().zip(other.number())?;
+        Some(Self::Number(match code {
+            LOP_ADD => a + b,
+            LOP_SUB => a - b,
+            LOP_MUL => a * b,
+            LOP_DIV => a / b,
+            LOP_MOD => a - (a / b).floor() * b,
+            LOP_POW => a.powf(b),
+            LOP_IDIV => (a / b).floor(),
+            _ => return None,
+        }.to_bits()))
     }
 }
 

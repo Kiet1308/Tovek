@@ -1,6 +1,6 @@
 local count = Next()
 repeat
-	if { a = Next() } then
+	if #{ a = Next() } == count then
 		break
 	end
 	Next()

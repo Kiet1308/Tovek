@@ -5,11 +5,11 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, input, names, print,
+    CallFrames, build, calls, check, decide, input::{self, Guarded}, names, print,
     program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    ssa::{self, Asks, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     stages::{Stage, timed},
     tree::{FnId, Local, Tree},
 };
@@ -36,10 +36,12 @@ pub(in crate::engine) struct Settings<'a> {
 /// So many blocks one in the other are the most Luau's parser takes.
 const DEEPEST: u32 = 1000;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug)]
 pub(in crate::engine) enum Stop {
     /// A function that has no source form, or none that is proven right.
     Refused(ProtoId, Fault),
+    /// A function has tests that it answers itself. These words are calls.
+    Asks(Vec<input::Kept>),
     TooLong,
 }
 
@@ -77,6 +79,13 @@ impl Planner {
             Some(built) => Ok(built.with(program, proto, restored)),
             None => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
         };
+        if let Ok(ir) = &ir
+            && ir.asks != Asks::Nothing
+            && !program.chunk.settled
+            && (ir.asks == Asks::Given || self.settles(program, proto, calls))
+        {
+            return Err(Pc(0).fault(ssa::ASKS));
+        }
         let planned = ir.and_then(|ir| self.planned(program, calls, ir));
         let planned = if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) };
         planned.or_else(|fault| {
@@ -85,6 +94,13 @@ impl Planner {
             self.values.copies = false;
             planned
         })
+    }
+
+    /// Whether a test has an answer indeed.
+    #[cold]
+    fn settles(&self, program: &Program, proto: ProtoId, calls: &Calls) -> bool {
+        let stores = |child: usize, slot: usize| program.slots(ProtoId(child as u32))[slot].written;
+        input::settles(program.chunk, proto.index(), &kept(program, calls), &stores)
     }
 
     /// A function as Luau left it: with the code it copied.
@@ -230,13 +246,34 @@ pub(in crate::engine) fn in_order<T>(
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
     let mut guarded = facts.guarded.clone();
-    match write(chunk, facts) {
-        Err(Stop::Refused(proto, fault)) if input::mend(chunk, &mut guarded) => {
-            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, Facts { guarded, ..facts }).ok());
-            again.ok_or(Stop::Refused(proto, fault))
-        }
-        done => done,
+    // What the VM rewrote is told by word.
+    chunk.settled = !guarded.is_empty();
+    let done = settled(chunk, write(chunk, facts), &mut write);
+    if !matches!(done, Err(Stop::Refused(..))) || !input::mend(chunk, &mut guarded) {
+        return done;
     }
+    chunk.settled = !guarded.is_empty();
+    let again = again(chunk, guarded, &mut write);
+    settled(chunk, again, &mut write).or(done)
+}
+
+/// What `write` has `done` with a chunk, or if it asks what the code itself
+/// answers, does without these questions, as far as it gets on then.
+fn settled<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+    let Err(Stop::Asks(kept)) = &done else { return done };
+    let mut before = input::settle(chunk, kept);
+    chunk.settled = true;
+    let done = again(chunk, Vec::new(), write);
+    if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
+        return done;
+    }
+    input::exchange(chunk, &mut before);
+    again(chunk, Vec::new(), write)
+}
+
+fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+    let facts = program::facts(chunk).map_err(|_| Stop::Refused(ProtoId(chunk.main as u32), Pc(0).fault("code that was put in order")))?;
+    write(chunk, Facts { guarded, ..facts })
 }
 
 /// The source of a chunk.
@@ -320,7 +357,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut at = 0;
     while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
-        let refused = |fault| Stop::Refused(proto, fault);
+        let refused = |fault: Fault| if fault.reason == ssa::ASKS { Stop::Asks(kept(program, &calls)) } else { Stop::Refused(proto, fault) };
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
@@ -350,6 +387,17 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         return Err(Stop::Refused(program.main(), Pc(0).fault("statements nested deeper than Luau reads")));
     }
     Ok(tree)
+}
+
+/// The copies that are calls again, and the functions they are of.
+fn kept(program: &Program, calls: &Calls) -> Vec<input::Kept> {
+    let of = |id: ProtoId| {
+        calls.recovered.calls(id).iter().flat_map(move |call| {
+            let (copy, helper) = (id.index(), call.helper.index());
+            [input::Kept { id: copy, start: call.start.0, end: call.end.0 }, input::Kept { id: helper, start: 0, end: u32::MAX }]
+        })
+    };
+    (0..program.protos.len() as u32).map(ProtoId).flat_map(of).collect()
 }
 
 /// Notes where the variables of a function come from. In the tree they stand as
