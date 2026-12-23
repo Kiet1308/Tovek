@@ -41,7 +41,9 @@ impl Cut {
         while more {
             more = false;
             for at in 0..count {
-                let goes = |to: u32| to == NONE || kept[to as usize] || ends[to as usize];
+                // No turn ends, and what the loop began with is no question any more.
+                let ended = |to: u32| to as usize <= at && nodes[to as usize].is_some_and(|node| node.is_settled(blocks));
+                let goes = |to: u32| to == NONE || kept[to as usize] && !ended(to) || ends[to as usize];
                 let stays = nodes[at].is_some() || kept[at] && kept[at - 1] && leads(blocks.all[at].exit).into_iter().all(goes);
                 more |= std::mem::replace(&mut kept[at], stays) != stays;
             }
