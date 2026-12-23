@@ -29,8 +29,8 @@ pub(in crate::engine) struct Scratch {
     /// The arms of the `if`s among the drafts. Those of one are a run, the last
     /// one first: a chain of `elseif` grows at its front.
     arms: Vec<Arm>,
-    /// The statements of the block that closes: still to look at, the next one
-    /// last; and done.
+    /// The statements of the block that closes: those that came out of a block
+    /// inside, still to look at, the next one last; and done.
     todo: Vec<Draft>,
     done: Vec<Draft>,
     /// Blocks still to walk.
@@ -72,6 +72,7 @@ impl Builder<'_, '_> {
             closed,
             arms: &mut shape.arms,
             todo: &mut shape.todo,
+            rest: 0..0,
             done: &mut shape.done,
             lists: &mut shape.lists,
             once: &shape.once,
@@ -178,6 +179,8 @@ struct Shaper<'x> {
     closed: &'x mut Vec<Closed>,
     arms: &'x mut Vec<Arm>,
     todo: &'x mut Vec<Draft>,
+    /// The drafts of the block that are still to look at, behind those.
+    rest: std::ops::Range<usize>,
     done: &'x mut Vec<Draft>,
     lists: &'x mut Vec<List>,
     once: &'x [Local],
@@ -499,21 +502,26 @@ impl Shaper<'_> {
     /// Moves `drafts[start..end]` into the tree; they stay on the stack for the
     /// caller to take off.
     fn close(&mut self, start: usize, end: usize, around: Around) -> Body {
-        let mut drafts = &self.drafts[start..end];
-        // Nothing runs behind a statement that leaves.
-        if let Some(last) = drafts.iter().position(|draft| draft.leaves) {
-            drafts = &drafts[..=last];
+        let (mut last, mut branches) = (start, false);
+        for draft in &self.drafts[start..end] {
+            last += 1;
+            branches |= matches!(draft.stmt, Stmt::If { .. });
+            // Nothing runs behind a statement that leaves.
+            if draft.leaves {
+                break;
+            }
         }
-        if around == Around::Function
-            && let [before @ .., Draft { stmt: Stmt::Return(List::EMPTY), .. }] = drafts
-        {
-            drafts = before;
+        if around == Around::Function && last > start && self.drafts[last - 1].stmt == Stmt::Return(List::EMPTY) {
+            last -= 1;
+        }
+        if !branches {
+            return self.write(start..last, false);
         }
         let arms = self.arms.len();
         self.done.clear();
-        if drafts.iter().any(|draft| matches!(draft.stmt, Stmt::If { .. })) {
+        {
             self.todo.clear();
-            self.todo.extend(drafts.iter().rev());
+            self.rest = start..last;
             self.settle(around);
             self.arms.truncate(arms);
             if around == Around::Function
@@ -522,10 +530,8 @@ impl Shaper<'_> {
                 self.ends_anyway(arms, &mut other, TAIL_DEPTH);
                 self.done.last_mut().expect("the `if`").stmt = Stmt::If { arms, other };
             }
-        } else {
-            self.done.extend_from_slice(drafts);
         }
-        self.write()
+        self.write(0..self.done.len(), true)
     }
 
     /// Takes the `return` off the arms of an `if` nothing stands behind; one
@@ -552,11 +558,11 @@ impl Shaper<'_> {
         }
     }
 
-    /// Writes down what is done.
-    fn write(&mut self) -> Body {
-        let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: self.done.len() as u32 }, ..Body::default() };
+    /// Writes down statements that are done, or drafts nothing had to be done to.
+    fn write(&mut self, range: std::ops::Range<usize>, done: bool) -> Body {
+        let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
         let mut again = false;
-        for &Draft { stmt, lines, span, size, leaves } in &*self.done {
+        for &Draft { stmt, lines, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
             again |= span.known() && span.first <= body.span.last;
             body.span.include(span);
@@ -573,13 +579,23 @@ impl Shaper<'_> {
         body
     }
 
-    /// Looks at every statement of [`Self::todo`] in order. The arms of those
+    /// The next statement to look at.
+    fn next(&mut self) -> Option<Draft> {
+        self.todo.pop().or_else(|| self.rest.next().map(|at| self.drafts[at]))
+    }
+
+    /// Whether there are no more of them.
+    fn is_last(&self) -> bool {
+        self.todo.is_empty() && self.rest.is_empty()
+    }
+
+    /// Looks at every statement of the block in order. The arms of those
     /// that are done lie in the tree, the way the printer reads them.
     fn settle(&mut self, around: Around) {
         // The last one done is an `if` without `else`, all arms of which leave.
         let mut open = false;
         let mut deep = false;
-        while let Some(draft) = self.todo.pop() {
+        while let Some(draft) = self.next() {
             let Stmt::If { mut arms, other } = draft.stmt else {
                 let arms_return = !open && self.returns_in_arms(draft);
                 if !arms_return && !(open && self.returns_test(draft)) {
@@ -606,7 +622,7 @@ impl Shaper<'_> {
                     open = false;
                     continue;
                 }
-                if around == Around::Loop && self.todo.is_empty() {
+                if around == Around::Loop && self.is_last() {
                     deep = deep || self.nests(arms);
                     if self.guards_rest(draft, arms, deep) {
                         continue;
@@ -847,7 +863,7 @@ impl Shaper<'_> {
             return false;
         }
         let way = self.tree.stmts[other.start as usize];
-        let last = self.todo.is_empty();
+        let last = self.is_last();
         // Control goes there anyway.
         if last && (around == Around::Function && way == Stmt::Return(List::EMPTY) || around == Around::Loop && way == Stmt::Continue) {
             self.todo.push(Draft { stmt: Stmt::If { arms, other: List::EMPTY }, size: draft.size - 1, leaves: false, ..draft });
@@ -988,7 +1004,7 @@ impl Shaper<'_> {
         }
         let mut row = above.len + arms.len;
         let mut last = draft;
-        for &next in self.todo.iter().rev() {
+        for &next in self.todo.iter().rev().chain(&self.drafts[self.rest.clone()]) {
             let (Stmt::If { arms: own, .. }, Stmt::If { arms, .. }) = (last.stmt, next.stmt) else { break };
             let body = self.arms[own.start as usize].body;
             if row >= ROW || !self.arms_leave(own) || between(last.span, body, next.span) > 1 || !alike(self.tree, tested, first(arms)) {

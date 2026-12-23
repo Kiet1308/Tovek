@@ -13,6 +13,7 @@ pub(super) fn again(tree: &mut Tree, no_nan: bool) {
             closed: &mut work.closed,
             arms: &mut work.shape.arms,
             todo: &mut work.shape.todo,
+            rest: 0..0,
             done: &mut work.shape.done,
             lists: &mut work.shape.lists,
             once: &[],

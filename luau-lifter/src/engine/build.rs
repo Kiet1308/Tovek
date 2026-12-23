@@ -895,7 +895,7 @@ impl Builder<'_, '_> {
         let mut lines = self.more;
         if self.since >= end || self.ir.lines.is_empty() {
         } else if self.plain {
-            lines.include(Lines::of(&self.ir.lines[self.since as usize..end as usize]));
+            lines.include(Lines::of(self.ir.lines, self.since as usize..end as usize));
         } else {
             for op in (self.ir.by_pc[self.since as usize].0..=self.op.0).map(OpId) {
                 if self.ir.block(self.ir.op(op).block).live {
@@ -919,6 +919,8 @@ impl Builder<'_, '_> {
         // the first and the last of several lies between them.
         let op = self.ir.op(op);
         let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
-        if first == last { Lines::at(first) } else { Lines::of(&[first, last]) }
+        let mut lines = Lines::at(first);
+        lines.include(Lines::at(last));
+        lines
     }
 }
