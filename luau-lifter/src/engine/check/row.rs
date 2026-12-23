@@ -60,6 +60,60 @@ impl Checker<'_, '_> {
         self.work.stack.clear();
     }
 
+    /// Goes on over operations that are no statements, up to the first of which
+    /// [`Self::gather`] has more to ask. Most operations are such, so all the
+    /// loop needs is at hand.
+    pub(super) fn along(&mut self, from: usize, to: usize) -> usize {
+        let (ops, acts, plan) = (&self.ir.ops[..to], &self.plan.acts[..to], self.plan);
+        let Workspace { stack, vars, now, .. } = &mut *self.work;
+        let Row { mut broken, mut acting, mut clock, .. } = self.row;
+        let mut at = from;
+        while at < to {
+            match acts[at] {
+                Act::Place if !broken => {}
+                Act::Place | Act::Nothing | Act::Forward => {
+                    at += 1;
+                    continue;
+                }
+                _ => break,
+            }
+            let op = &ops[at];
+            let library = op.code == LOP_CALL && op.builtin.is_some();
+            let more = op.closure.known() | op.consumes.known() | library | matches!(op.code, LOP_AND | LOP_OR);
+            if more || plan.reversed[at] || op.writes.len() != 1 || op.form == Form::Dead {
+                break;
+            }
+            let mut below = Waiting { what: op.writes.start, depth: 0, acts: false };
+            let right = plan.reads[op.reads.range()].iter().rev().all(|value| {
+                let var = plan.variable[value.index()];
+                if var.known() {
+                    let known = &vars[var.index()];
+                    let holds = known.plain || now.get(known.slot as usize).is_some_and(|slot| slot.holds == value.0);
+                    return known.declared && holds;
+                }
+                let Some(top) = stack.pop() else { return false };
+                below.depth = below.depth.max(top.depth);
+                below.acts |= top.acts;
+                top.what == value.0
+            });
+            if !right || u32::from(below.depth) >= DEEPEST {
+                broken = true;
+                continue;
+            }
+            let (time, acts) = (values::when(OpId(at as u32)) + values::DONE, values::acts(op));
+            acting += u32::from(acts);
+            match op.effect {
+                Effect::Pure | Effect::Allocate => {}
+                Effect::ReadUpvalue(_) => clock.read = time,
+                _ => clock.done = time,
+            }
+            stack.push(Waiting { depth: below.depth + 1, acts: below.acts || acts, ..below });
+            at += 1;
+        }
+        self.row = Row { broken, acting, clock, ..self.row };
+        at
+    }
+
     /// The walk is at an operation that is no statement by itself.
     pub(super) fn gather(&mut self, id: OpId) {
         if !self.row.broken {

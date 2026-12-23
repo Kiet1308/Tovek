@@ -189,6 +189,7 @@ pub(in crate::engine) fn check(
         && plan.variable.len() == ir.values.len()
         && plan.chosen.len() == ir.values.len()
         && plan.acts.len() == ir.ops.len()
+        && plan.reversed.len() == ir.ops.len()
         && plan.ends.len() == ir.blocks.len();
     if !fits {
         return Err(Pc(0).fault("the plan of another function"));
