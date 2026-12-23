@@ -11,7 +11,7 @@ mod tests;
 use super::*;
 use crate::{
     deserializer::chunk::Chunk,
-    engine::{budget::Expansion, input::validate_graph},
+    engine::{budget::Expansion, input::{Guarded, validate_graph}},
 };
 
 /// Why a chunk is refused: the kind of it, and the text for a person.
@@ -20,6 +20,9 @@ pub(in crate::engine) struct Refused {
     pub code: &'static str,
     pub message: String,
 }
+
+/// The chunk holds copies the VM made, which [`crate::engine::input`] takes out.
+pub(in crate::engine) const GUARDED: &str = "guarded";
 
 /// In a box, so that an answer fits the registers.
 type Checked<T> = Result<T, Box<Refused>>;
@@ -43,6 +46,8 @@ pub(in crate::engine) struct Facts {
     pub longest: usize,
     /// What the main function takes with all it makes.
     pub expansion: Expansion,
+    /// The calls the VM had put copies beside, in the order of the code.
+    pub guarded: Vec<Guarded>,
 }
 
 /// What is looked at in every operation: which of its fields are registers, as
@@ -544,11 +549,8 @@ impl<'c> Walk<'c> {
             LOP_NEWCLASSMEMBER => drop(self.string(pc, aux)?),
             LOP_PREPVARARGS if pc != 0 => return Err(self.error(pc, "PREPVARARGS")),
             LOP_BREAK => return Err(self.error(pc, "debugger BREAK (original instruction unavailable)")),
-            // Which prototype a function has is nothing a source can ask.
-            LOP_CMPPROTO | LOP_NATIVECALL => {
-                let name = format!("{:?}", word.code);
-                return Err(self.error(pc, &format!("operation: unsupported runtime opcode {}", &name["LOP_".len()..])));
-            }
+            LOP_CMPPROTO => return Err(Box::new(Refused { code: GUARDED, message: String::new() })),
+            LOP_NATIVECALL => return Err(self.error(pc, "operation: unsupported runtime opcode NATIVECALL")),
             _ => {}
         }
         Ok(next)
