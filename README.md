@@ -144,14 +144,19 @@ for scope, methodology and remaining regressions.
   function-heavy returned tables recover a named module shape. Oversized truthy-selection
   chains return to `if`/`elseif`, while long left-associated concatenations become a named
   accumulator with `..=` updates instead of a parenthesized one-line wall.
-- **Modern bytecode coverage.** Reads Luau serialization **v4–v14**, including v12
+- **Modern bytecode coverage.** Reads Luau serialization **v4–v14** and **v100** (classes), including v12
   size-delimited prototypes, 64-bit cost metadata, call feedback and `CALLFB`, and the
   v14 `FASTPCALL` fast path for `pcall`/`xpcall`, which decompiles to the same source as
   v9 (`pcall(require, script.Parent.Config)`, not a hoisted `local require2 = require`).
   v12 and v14 are each covered by 252 compiler/runtime profiles and the 513 public
   recompile profiles; v12 also has malformed-input checks and executed wasm32 reader
-  tests. v13 double-vector serialization has targeted coverage; v15 and the experimental
-  class opcodes (`NEWCLASS`) are unsupported. Runtime-mutated `CMPPROTO` guards are explicitly rejected because their
+  tests. v13 double-vector serialization has targeted coverage; v15 is unsupported.
+  Luau classes, still behind a flag in Luau (`DebugLuauUserDefinedClasses`), come back as
+  `class` declarations: fields and methods, `open`, `extends`, private members, and
+  `Point { x = 1 }` where the source made an object so. The bytecode has no names for private
+  members; they are named after what the class does with them (`getBalance` returns
+  `self._balance`). Both the form of Luau 0.751 and the first one (0.736) are read.
+  Runtime-mutated `CMPPROTO` guards are explicitly rejected because their
   prototype-identity predicate cannot be faithfully reconstructed in source. See the
   [v12 validation and limits](https://kiet1308.github.io/Tovek/changelog/v2/#bytecode-v12).
 - **Literal and runtime fidelity.** Integer constants retain their signed 64-bit value

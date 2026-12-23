@@ -9,7 +9,7 @@ use crate::{
     bytecode_validate::{Seen, set, starts},
     deserializer::{chunk::Chunk, constant::Constant},
     engine::program::is_name,
-    instruction::Instruction,
+    instruction::{Instruction, Word},
     op_code::OpCode::*,
 };
 
@@ -91,6 +91,11 @@ pub(super) fn validate(chunk: &Chunk, seen: &[Seen]) -> Result<(), String> {
                     c,
                     ..
                 } => {
+                    if reads_others(&function.instructions, &function.constants, pc) {
+                        return Err(format!(
+                            "a builtin call that is given other arguments than its fast path at prototype {prototype}, pc {pc}"
+                        ));
+                    }
                     let paths = if op_code == LOP_FASTPCALL {
                         [&["pcall"][..], &["xpcall"][..]].get(usize::from(a)).copied()
                     } else {
@@ -242,7 +247,7 @@ fn track_generators(generators: &mut [Generator], instruction: &Instruction) {
             let a = usize::from(a);
             forget(a, if b == 0 { 256 } else { a + usize::from(b) - 1 });
         }
-        Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA, a, .. } => forget(usize::from(a), usize::from(a) + 2),
+        Instruction::BC { op_code: LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETPRIVATEFIELD, a, .. } => forget(usize::from(a), usize::from(a) + 2),
         Instruction::AD { op_code: LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT, a, .. } => {
             forget(usize::from(a), usize::from(a) + 3)
         }
@@ -269,6 +274,60 @@ fn track_generators(generators: &mut [Generator], instruction: &Instruction) {
         | Instruction::AD { op_code: LOP_CMPPROTO, .. } => forget(0, 256),
         // Every other instruction writes its A register only.
         Instruction::BC { a, .. } | Instruction::AD { a, .. } => forget(usize::from(a), usize::from(a) + 1),
+    }
+}
+
+/// The number of `bit32.extract` with two constants among the builtins.
+const EXTRACT_BOTH: u8 = 59;
+
+/// Whether the fast path of a builtin takes registers or a constant that the
+/// call behind it does not pass. The VM runs the first, and source the second.
+fn reads_others(code: &[Instruction], constants: &[Constant], pc: usize) -> bool {
+    let word = Word::from(code[pc]);
+    let (registers, constant) = match word.code {
+        LOP_FASTCALL1 => (&[word.b][..], None),
+        LOP_FASTCALL2 => (&[word.b, word.aux as u8][..], None),
+        LOP_FASTCALL2K => (&[word.b][..], Some(word.aux as usize)),
+        LOP_FASTCALL3 => (&[word.b, word.aux as u8, (word.aux >> 8) as u8][..], None),
+        _ => return false,
+    };
+    let call = pc + 1 + usize::from(word.c);
+    let Some(plain) = code.get(call).map(|&call| Word::from(call)) else { return false };
+    let first = plain.a.wrapping_add(1);
+    // What each argument was copied from; none if it is made there.
+    let mut passed = [0, 1, 2].map(|at: u8| Some(first.wrapping_add(at)));
+    let mut numbers = [None; 3];
+    let mut at = pc + 1 + usize::from(word.code.has_aux());
+    while at < call {
+        let next = Word::from(code[at]);
+        let index = usize::from(next.a.wrapping_sub(first));
+        if let Some(passed) = passed.get_mut(index) {
+            *passed = (next.code == LOP_MOVE).then_some(next.b);
+            numbers[index] = match next.code {
+                LOP_LOADN => Some(f64::from(next.d)),
+                LOP_LOADK => constants.get(next.d as usize).and_then(as_number),
+                LOP_LOADKX => constants.get(next.aux as usize).and_then(as_number),
+                _ => None,
+            };
+        }
+        at += 1 + usize::from(next.code.has_aux());
+    }
+    let given = if plain.b == 0 { 3 } else { usize::from(plain.b) - 1 };
+    let other = passed[..given.min(3)].iter().zip(registers).any(|(passed, register)| passed.is_some_and(|passed| passed != *register));
+    let folded = constant.and_then(|constant| constants.get(constant)).and_then(as_number);
+    let number = match (word.a, numbers) {
+        // `bit32.extract(x, 8, 4)` has both in one.
+        (EXTRACT_BOTH, [_, Some(field), Some(width)]) => Some(field + (width - 1.0) * 32.0),
+        (EXTRACT_BOTH, _) => None,
+        (_, [_, number, _]) => number,
+    };
+    other || matches!((folded, number), (Some(folded), Some(number)) if folded.to_bits() != number.to_bits())
+}
+
+fn as_number(constant: &Constant) -> Option<f64> {
+    match *constant {
+        Constant::Number(number) => Some(number),
+        _ => None,
     }
 }
 

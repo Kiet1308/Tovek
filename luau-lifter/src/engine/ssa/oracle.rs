@@ -32,6 +32,15 @@ fn merge(into: &mut Writes, from: &Writes) -> bool {
 fn words(ir: &Ir<'_>, op: &Op, top: Option<u8>) -> Result<Vec<Result<u8, u8>>, String> {
     let mut all = Vec::new();
     let mut pc = op.pc.index();
+    if op.code == LOP_NEWCLASS {
+        // The closures of its methods stand in a register nothing else sees.
+        let Word { a, b, .. } = Word::from(ir.code[pc]);
+        all.extend((b != u8::MAX).then_some(Ok(b)));
+        all.push(Err(a));
+        let captures = ir.code[pc..op.end.index()].iter().map(|&word| Word::from(word)).filter(|word| word.code == LOP_CAPTURE && word.a < 2);
+        all.extend(captures.map(|word| Ok(word.b)));
+        return Ok(all);
+    }
     while pc < op.end.index() {
         let known = accesses(ir.code, pc, top, &mut |access, reg| {
             all.push(if access == Access::Write { Err(reg) } else { Ok(reg) });
@@ -82,9 +91,11 @@ fn accesses(
     match instructions[pc] {
         Instruction::BC { op_code, a, b, c, .. } => match op_code {
             LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
-            | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS => {}
+            | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_FINCONSTRUCT => {}
             LOP_CAPTURE => if a < 2 { visit(Read, b) },
-            LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE => visit(Write, a),
+            LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE | LOP_CONSTRUCT | LOP_NEWCLASS => {
+                visit(Write, a);
+            }
             LOP_SETGLOBAL | LOP_SETUPVAL => visit(Read, a),
             LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
                 visit(Read, b);
@@ -346,6 +357,15 @@ pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<R
         let group = op.pc.0 + 1..=op.pc.0 + 1 + u32::from(word.c);
         if fast && (group.contains(&first.0) || group.contains(&last.0)) {
             return None;
+        }
+        // Nor is `f { ... }` from the table it makes.
+        if word.code == LOP_FINCONSTRUCT && ir.block(op.block).live {
+            let call = ir.by_pc[op.pc.index() + 1];
+            let made = ir.maker(ir.operands(call)[1]).map_or(op.pc, |table| ir.op(table).pc);
+            let group = made.0 + 1..=op.pc.0 + 1;
+            if group.contains(&first.0) || group.contains(&last.0) {
+                return None;
+            }
         }
         // A pack belongs to one side.
         if op.produces.known() && here && !ir.packs[op.produces.index()].consumer.index().lt(&end.index()) && ir.packs[op.produces.index()].consumer.known() {

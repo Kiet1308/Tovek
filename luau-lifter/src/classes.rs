@@ -79,7 +79,8 @@ pub(crate) fn declaration(chunk: &Chunk, function: &Function, pc: usize) -> Resu
     let code = &function.instructions[..];
     let Word { a, b, c, aux, .. } = Word::from(code[pc]);
     let register = |reg: u8| reg < function.max_stack_size;
-    if !register(a) || b != NO_BASE && !register(b) || c > 1 {
+    // The VM writes the class before it reads the superclass.
+    if !register(a) || b != NO_BASE && !register(b) || a == b || c > 1 {
         return Err("a class of no form Luau has");
     }
     let Some(Constant::ClassShape(shape)) = function.constants.get(aux as usize) else {
