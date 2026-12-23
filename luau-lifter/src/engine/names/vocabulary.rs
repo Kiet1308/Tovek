@@ -148,7 +148,7 @@ vocabulary! {
     DateTime, has, midpoint, half, midpointX, midpointY, midpointZ, modules, packages, library, common,
     replicatedStorage, src, client, server, main, frame, container, holder, wrapper, folder, root, ui, useState,
     setState, flag, lastTime, startTime, METATABLE, Package, hours, minutes, days, deltaTime, pos, found, debounce, j,
-    previous, prev, class, createElement, children, connections, values, entries, valuesByKey, v, p, __call, __tostring,
+    previous, prev, keys, class, createElement, children, connections, values, entries, valuesByKey, v, p, __call, __tostring,
     __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, Module,
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
