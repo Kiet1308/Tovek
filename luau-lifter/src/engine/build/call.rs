@@ -30,14 +30,13 @@ impl Builder<'_, '_> {
             self.tree.args[list.range()][list.len as usize - 1] = one;
         }
         let guarded = self.guarded(id, first);
-        let expr = if op.code == LOP_NAMECALL {
+        let call = if op.code == LOP_NAMECALL {
             let name = self.name(id, value::key_of(Word::from(ir.word(id))));
-            Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }
+            self.push(Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }, lines)
         } else {
             let marks = CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), single: false };
-            Expr::Call { callee: first, args: list.start, count, marks }
+            self.push(Expr::Call { callee: first, args: list.start, count, marks }, lines)
         };
-        let call = self.push(expr, lines);
         self.tree.restored.extend(guarded.map(|function| (call, function)));
         // Any other call takes it as it was.
         if let Some(last) = shown

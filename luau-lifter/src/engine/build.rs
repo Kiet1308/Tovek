@@ -861,6 +861,7 @@ impl Builder<'_, '_> {
         self.work.drafts.push(Draft { stmt, row, span, size, leaves });
     }
 
+    #[inline(always)]
     pub(super) fn push(&mut self, expr: Expr, lines: Lines) -> Id {
         self.tree.push(expr, lines)
     }
