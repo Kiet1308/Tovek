@@ -35,6 +35,9 @@ HERE = Path(__file__).resolve().parent
 # An executor compiles at -O1, whatever the input was compiled at.
 PROFILES = "000 010 020 101 111 121 202 212 222 201 211 202 212".split()
 NAMES = ["a", "b", "c", "x", "y", "i", "v", "item", "count", "list", "result", "self", "state", "_"]
+# `{ [key] = 1, <what is no expression>, f() }` where the key may raise: the table is
+# there before the rest, and no source puts all results of `f` into one that is.
+OPEN_LIST = "an operation that is no statement"
 PLACES = ["Alpha", "Beta.Item", "Gamma.Data.Size", "Delta", "get", "Workspace.Part"]
 
 
@@ -680,7 +683,8 @@ class Checker:
         chunk.write_bytes(ran.stdout)
         ran = self.run(self.args.lifter, chunk)
         if ran.returncode:
-            return "refused", ran.stderr.decode("utf-8", "replace")[-2000:]
+            said = ran.stderr.decode("utf-8", "replace")[-2000:]
+            return "panicked" if "panicked" in said else "open list" if OPEN_LIST in said else "refused", said
         output.write_bytes(ran.stdout)
         kind, report = self.mock(chunk, output, profile[2])
         if kind and self.mock(chunk, source, profile[2])[0] is None:
@@ -753,7 +757,7 @@ def case(checker, seed):
             kind, report = checker.check(text, profile, directory)
         except subprocess.TimeoutExpired:
             return seed, profile, "timeout", ""
-        if kind in (None, "unusable"):
+        if kind in (None, "unusable", "open list"):
             return seed, profile, kind, report
         keep = args.work / "failures" / f"{seed}-{profile}"
         keep.mkdir(parents=True, exist_ok=True)
@@ -790,7 +794,7 @@ def main():
     with concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         for seed, profile, kind, report in pool.map(lambda seed: case(checker, seed), range(args.seed_start, args.seed_start + args.seeds)):
             counts[kind or ("cut" if "CUT" in report else "agreed")] += 1
-            if kind not in (None, "unusable", "timeout"):
+            if kind not in (None, "unusable", "open list", "timeout"):
                 failures.append({"seed": seed, "profile": profile, "kind": kind})
                 print(kind, seed, profile, flush=True)
             elif kind == "unusable" and counts[kind] <= 3:

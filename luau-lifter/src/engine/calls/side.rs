@@ -131,6 +131,15 @@ struct Cell {
     written: Last,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Taken {
+    Never,
+    Copied,
+    /// With its variable, which something stores in: Luau copies no function
+    /// that is in one, and the name may mean another function by then.
+    Shared,
+}
+
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
@@ -145,7 +154,7 @@ pub(super) struct Side<'a> {
     /// passes it for stand right behind it, and the end of those.
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
-    captured: OnceCell<Vec<bool>>,
+    captured: OnceCell<Vec<Taken>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
 }
@@ -413,13 +422,15 @@ impl<'a> Side<'a> {
         (start..end).contains(&below[then_block.index()].0)
     }
 
-    /// Whether some closure of the function has a value.
-    pub fn captured(&self, value: ValueId) -> bool {
+    /// How the closures of the function have a value.
+    pub fn captured(&self, value: ValueId) -> Taken {
         self.captured.get_or_init(|| {
-            let mut captured = vec![false; self.ir.values.len()];
+            let mut captured = vec![Taken::Never; self.ir.values.len()];
             for capture in &self.ir.captures {
-                if let Capture::Value(value) | Capture::Shared(value) = *capture {
-                    captured[value.index()] = true;
+                match *capture {
+                    Capture::Value(value) => captured[value.index()] = Taken::Copied,
+                    Capture::Shared(value) => captured[value.index()] = Taken::Shared,
+                    Capture::Parent(_) => {}
                 }
             }
             captured

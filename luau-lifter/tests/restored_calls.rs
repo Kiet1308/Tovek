@@ -326,3 +326,19 @@ fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
     assert!(source.contains("print(fn(1), fn(2)) -- inferred equivalent call\n"), "{source}");
     assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
 }
+
+/// Luau copies no function that is in a variable something stores in, and by the
+/// time code like it runs that name means another one.
+#[test]
+fn code_like_a_function_whose_name_changes_is_no_call() {
+    let bytecode = include_bytes!("fixtures/helper_stored_again.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(!source.contains("inferred"), "{source}");
+}
+
+#[test]
+fn a_result_nothing_reads_stands_before_one_that_is_an_argument() {
+    let bytecode = include_bytes!("fixtures/result_nothing_reads.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.ends_with("fn(nil, nil, v) -- inferred equivalent call"), "{source}");
+}

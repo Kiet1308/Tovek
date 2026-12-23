@@ -33,7 +33,7 @@ use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
-use side::{Held, Side};
+use side::{Held, Side, Taken};
 use start::{Needs, Operand, Shape, Starts, Walk, calls_out, mark, places, prints};
 use std::cell::{OnceCell, RefCell};
 
@@ -517,7 +517,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let Some(home) = self.raw(creation.home) else { return false };
             let ir = &home.ir;
             let made = ir.by_pc[creation.pc.index()];
-            ir.op(made).closure.known() && self.stays(home, ValueId(ir.op(made).writes.start), made)
+            let value = ValueId(ir.op(made).writes.start);
+            ir.op(made).closure.known() && home.captured(value) != Taken::Shared && self.stays(home, value, made)
         })
     }
 
@@ -549,7 +550,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 None => {}
             }
         }
-        (ir.op(reader).code == LOP_SETTABLEKS && stored == value && self.stays(home, table, last))
+        let kept = home.captured(table) != Taken::Shared && self.stays(home, table, last);
+        (ir.op(reader).code == LOP_SETTABLEKS && stored == value && kept)
             .then(|| (ir.op(maker).pc, name as u32 - 1, ir.op(last).pc))
     }
 
@@ -557,7 +559,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn stays(&self, home: &Side<'_>, value: ValueId, behind: OpId) -> bool {
         let ir = &home.ir;
         // Closures capture variables, and what nothing reads was one.
-        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) {
+        if ir.value(value).reads == 0 || ir.value(value).reader <= behind || home.captured(value) != Taken::Never {
             return true;
         }
         let reg = ir.value(value).reg.0;
@@ -1144,7 +1146,7 @@ fn place(side: &Side<'_>, copies: &[Copy<'_>], mut value: ValueId, reader: OpId)
         };
         // It may have been moved to where the caller wants it.
         let landed = |of: ValueId| {
-            of == value || ir.maker(of).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && ir.operands(maker)[0] == value)
+            of == value || of.known() && ir.maker(of).is_some_and(|maker| ir.op(maker).code == LOP_MOVE && ir.operands(maker)[0] == value)
         };
         if let Some(&(reg, _)) = found.results.iter().find(|result| landed(result.1)) {
             return Some(ssa::Place::Made { pc: ir.op(found.start).pc, reg });
