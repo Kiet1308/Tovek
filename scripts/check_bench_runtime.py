@@ -4,8 +4,9 @@
 Each program is compiled at O0, O1 and O2, decompiled, and compiled again at the
 same level. The isolated VM then runs both chunks with a seeded RNG, a counted
 clock and recording wrappers around the standard libraries, so the comparison
-covers the order, arguments and results of library calls as well as printed
-output, returned values and errors. Recording stops after CALL_LIMIT calls; a
+covers the order, arguments and results of library calls (but not of those the
+compiler may work out itself) as well as printed output, returned values and
+errors. Recording stops after CALL_LIMIT calls; a
 program cut short there also runs to completion without the wrappers, where its
 own checks, output and results are compared.
 """
@@ -26,10 +27,18 @@ import time
 CALL_LIMIT = 200_000
 TIMEOUT = "benchmark runtime timeout"
 
+# Roblox's name for a vector: a decompiler may write one so.
+VECTOR3 = """Vector3 = {
+    new = function(x, y, z) return vector.create(x or 0, y or 0, z or 0) end,
+    zero = vector.create(0, 0, 0), one = vector.create(1, 1, 1),
+    xAxis = vector.create(1, 0, 0), yAxis = vector.create(0, 1, 0), zAxis = vector.create(0, 0, 1),
+}"""
+
 DRIVER = r"""
 local program = ...
 local names, modules = { MODULES }, { select(2, ...) }
 getfenv() -- drop cached imports and fastcalls, so the replacements below are used
+VECTOR3
 local rawprint, rawerror, rawpcall, rawtype, rawselect = print, error, pcall, type, select
 local pack, unpack, byte = string.pack, string.unpack, string.byte
 local bxor, rotate, mul = bit32.bxor, bit32.lrotate, math.fmod
@@ -80,11 +89,24 @@ local function wrap(name, fn)
     end
 end
 
+-- What Luau's compiler may work out itself (`foldBuiltin` in BuiltinFolding.cpp):
+-- whether such a call is made depends on the level, so it is not recorded.
+local folded = {}
+for library, names in {
+    math = "abs acos asin atan2 atan ceil cosh cos deg exp floor fmod ldexp log10 log max min pow rad sinh sin sqrt tanh tan clamp sign round lerp isnan isinf isfinite",
+    bit32 = "arshift band bnot bor bxor btest extract lrotate lshift replace rrotate rshift",
+    string = "byte char len sub",
+    vector = "create",
+} do
+    for name in string.gmatch(names, "%S+") do folded[library .. "." .. name] = true end
+end
+
 math.randomseed(20)
 for _, library in if not TRACE then {} else { "math", "string", "table", "bit32", "buffer", "vector", "utf8" } do
     local original, copy = getfenv()[library], {}
     for key, value in original do
-        copy[key] = if rawtype(value) == "function" then wrap(library .. "." .. key, value) else value
+        local name = library .. "." .. key
+        copy[key] = if rawtype(value) == "function" and not folded[name] then wrap(name, value) else value
     end
     getfenv()[library] = copy
 end
@@ -126,7 +148,7 @@ require = function(path)
     return loaded[name]
 end
 finish("chunk", rawpcall(program))
-"""
+""".replace("VECTOR3", VECTOR3)
 
 
 def run(command, timeout=60):
@@ -164,18 +186,23 @@ def observe(vm, driver, chunks):
     return lines.decode(errors="replace").splitlines(), error, time.monotonic() - start
 
 
-def compare(vm, drivers, original, recovered):
-    """Return (status, recorded calls, first differing pair)."""
-    status, calls, difference, finished = compare_once(vm, drivers[0], original, recovered)
+def compare(vm, drivers, original, recovered, seen=None):
+    """Return (status, recorded calls, first differing pair). `seen` keeps the
+    runs of originals for a caller that compares one with many programs."""
+    status, calls, difference, finished = compare_once(vm, drivers[0], original, recovered, seen)
     if status in ("pass", "timeout") and not finished:
-        plain, _, difference, finished = compare_once(vm, drivers[1], original, recovered)
+        plain, _, difference, finished = compare_once(vm, drivers[1], original, recovered, seen)
         status = plain if plain != "timeout" else status
         status = "partial" if status == "pass" and not finished else status
     return status, calls, difference
 
 
-def compare_once(vm, driver, original, recovered):
-    before, error, elapsed = observe(vm, driver, original)
+def compare_once(vm, driver, original, recovered, seen=None):
+    seen = {} if seen is None else seen
+    key = (driver, *original)
+    if key not in seen:
+        seen[key] = observe(vm, driver, original)
+    before, error, elapsed = seen[key]
     after, error2, _ = observe(vm, driver, recovered)
     finished = bool(before) and before[-1].startswith("chunk ")
     calls = max([int(m[1]) for line in before for m in re.finditer(r"calls=(\d+)", line)] or [0])
