@@ -243,10 +243,21 @@ impl Builder<'_, '_> {
         (function, holder)
     }
 
+    /// Notes the one function a variable ever holds.
+    pub(super) fn holds(&mut self, local: Local, function: FnId) {
+        let holds = &mut self.work.holds;
+        holds.resize(holds.len().max(local.index() + 1), NO_FUNCTION);
+        holds[local.index()] = function;
+    }
+
+    pub(super) fn held(&self, local: Local) -> FnId {
+        self.work.holds.get(local.index()).copied().unwrap_or(NO_FUNCTION)
+    }
+
     /// The prototype every call through this expression runs.
     pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
         let Expr::Local(local) = self.tree.expr(callee) else { return None };
-        match self.work.holds[local.index()] {
+        match self.held(local) {
             NO_FUNCTION | hints::EMPTY_TABLE | CLASS => None,
             function => Some(ProtoId(self.tree.functions[function.index()].proto)),
         }

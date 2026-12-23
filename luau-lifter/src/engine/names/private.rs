@@ -10,7 +10,7 @@ use rustc_hash::FxHashSet;
 
 use super::{
     Namer, own,
-    pool::{GENERATED, Word},
+    pool::{By, GENERATED, Word},
     uses::Place,
     vocabulary as w, words,
 };
@@ -95,9 +95,9 @@ impl Said {
                     && let Expr::Field { base, name: field } = namer.bare(value)
                     && namer.local(base) == namer.receiver(id)
                     && let name = namer.text(name)
-                    && let Some(own) = namer.pool.draft(|pool, own| pool.of_callee(pool.str(name), own))
+                    && let Some(own) = namer.pool.gives(By::Method, name)
                 {
-                    self.offer(namer, field, own, TOLD);
+                    self.offer(namer, field, own.name, TOLD);
                 }
             }
         }

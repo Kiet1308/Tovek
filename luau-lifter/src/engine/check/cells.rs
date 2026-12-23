@@ -179,6 +179,11 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Whether a variable is still to get what its register has.
+    pub(super) fn owes(&self) -> bool {
+        self.work.cells.iter().any(|cell| cell.owed != 0)
+    }
+
     pub(super) fn settled_cells(&self, op: OpId) -> Proof {
         self.shows_cells(u32::MAX, op)
     }

@@ -444,7 +444,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// `:name(a, b)`.
     fn method_end(&mut self, id: Id, layout: Layout) -> Print {
-        let Expr::Method { name, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        let Expr::Method { name, args, count, restored, .. } = self.tree.expr(id) else { unreachable!("a method call") };
+        if restored {
+            self.restored += 1;
+            self.at.site.due = true;
+        }
         self.byte(b':');
         self.plain(name);
         self.arguments(id, List { start: args, len: u32::from(count) }, layout, Place::Alone)
@@ -867,7 +871,7 @@ fn is_string_format(tree: &Tree, strings: &[&[u8]], object: Id, name: Text) -> b
 /// Whether `("a%*"):format(b)` can be written `` `a{b}` ``: every
 /// placeholder takes any value, and every one has its argument.
 pub(in crate::engine) fn is_backtick(tree: &Tree, strings: &[&[u8]], id: Id) -> bool {
-    let Expr::Method { object, name, args, count } = tree.expr(id) else { return false };
+    let Expr::Method { object, name, args, count, .. } = tree.expr(id) else { return false };
     if !is_string_format(tree, strings, object, name) {
         return false;
     }

@@ -38,9 +38,10 @@ struct Asked {
 }
 
 impl Walk<'_, '_> {
-    /// Whether a value that is whole at `end` stands at its reader, and if so,
+    /// Whether a value that is whole at `end`, `depth` operations deep, stands at
+    /// its reader, and if so,
     /// whether it is an operand in the source for certain.
-    pub(super) fn stands(&mut self, start: OpId, end: OpId, from: From, value: ValueId) -> Option<bool> {
+    pub(super) fn stands(&mut self, depth: u8, end: OpId, from: From, value: ValueId) -> Option<bool> {
         let ir = self.ir;
         let reader = self.operands.reader[value.index()];
         // A choice goes on the straight line of its first test.
@@ -50,11 +51,10 @@ impl Walk<'_, '_> {
         };
         let made = ir.op(maker).block;
         let pending = self.is_pending(end);
-        let long = end.0.wrapping_sub(start.0) >= u32::from(DEEP);
         let told = self.operands.told[value.index()];
         // Nearly all are read by an operation right behind them, for which only
         // the registers and lines matter.
-        let close = told & CLOSE != 0 && !long && self.style != Style::Plain;
+        let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
         if close {
             if TABLES.has(ir.op(maker).code) && self.reads_badly(maker, reader, value) {
                 return None;
@@ -62,7 +62,7 @@ impl Walk<'_, '_> {
             if pending || told & FRAMED != 0 {
                 return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
             }
-        } else if let Some(stands) = self.apart(end, from, maker, value, long) {
+        } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
             return stands;
         }
         // All variables are recorded: this is none.
@@ -126,7 +126,7 @@ impl Walk<'_, '_> {
 
     /// The same for what is no operand of an operation in its own block: copies,
     /// what other blocks read, and what no register tells about.
-    fn apart(&mut self, end: OpId, from: From, maker: OpId, value: ValueId, long: bool) -> Option<Option<bool>> {
+    fn apart(&mut self, end: OpId, from: From, maker: OpId, value: ValueId, depth: u8) -> Option<Option<bool>> {
         let ir = self.ir;
         let reader = self.operands.reader[value.index()];
         let (made, read) = (ir.op(maker).block, ir.op(reader).block);
@@ -159,10 +159,7 @@ impl Walk<'_, '_> {
             let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
             return Some(framed.then_some(false));
         }
-        if long {
-            self.look(OpId(end.0 + 1));
-        }
-        if long && self.seen(from).depth >= DEEP || self.reads_badly(maker, reader, value) {
+        if depth >= DEEP || self.reads_badly(maker, reader, value) {
             return Some(None);
         }
         if self.style == Style::Plain {

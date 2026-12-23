@@ -939,35 +939,25 @@ fn v11_newclassmember_is_refused() {
     assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: invalid class member outside of its class");
 }
 
+/// The VM asks whether a register holds a closure of one function. Where that is
+/// no call it wrote anew, no source says it: with nil the jump is taken.
 #[test]
-fn cmpproto_refuses_inaccurate_source_in_all_modes() {
-    // VM-backed counterexample: nil is not a Luau closure, so the real
-    // guard jumps to 222. The former truthiness lowering emitted 111.
+fn a_question_for_the_number_of_a_function_is_refused() {
     for version in [11, 12, 13] {
         for value in [abc(LOP_LOADNIL, 0, 0, 0), abc(LOP_LOADB, 0, 0, 0), ad(LOP_LOADN, 0, 1)] {
             for offset in [0, 1, 3] {
-                let proto = Proto {
-                    max_stack: 2,
-                    words: vec![value, ad(LOP_CMPPROTO, 0, offset), 0,
-                        ad(LOP_LOADN, 1, 111), ad(LOP_JUMP, 0, 1),
-                        ad(LOP_LOADN, 1, 222), abc(LOP_RETURN, 1, 2, 0)],
-                    ..Default::default()
-                };
-                let blob = build_chunk(version, 3, &[], &[proto], 0);
-                for allow_dispatcher in [false, true] {
-                    let error = try_decompile_bytecode_with_options(
-                        &blob, 1, None, DecompileOptions {
-                            control_flow_policy: if allow_dispatcher {
-                                ControlFlowOutputPolicy::AllowCertifiedDispatcher
-                            } else {
-                                ControlFlowOutputPolicy::StrictNoSyntheticControl
-                            },
-                            ..Default::default()
-                        },
-                    ).unwrap_err();
-                    assert!(error.contains("unsupported runtime opcode CMPPROTO"), "{error}");
-                    assert!(error.contains("prototype 0, pc 1"), "{error}");
-                }
+                let words = vec![
+                    value,
+                    ad(LOP_CMPPROTO, 0, offset),
+                    0,
+                    ad(LOP_LOADN, 1, 111),
+                    ad(LOP_JUMP, 0, 1),
+                    ad(LOP_LOADN, 1, 222),
+                    abc(LOP_RETURN, 1, 2, 0),
+                ];
+                let chunk = build_chunk(version, 3, &[], &[Proto { max_stack: 2, words, ..Default::default() }], 0);
+                let error = decompile(&chunk, 1, None).unwrap_err();
+                assert!(error.starts_with("prototype 0, pc 1: a CMPPROTO "), "{error}");
             }
         }
     }
@@ -1119,10 +1109,10 @@ fn batch_isolates_per_item_failure() {
 #[test]
 fn results_by_size_keep_index_order() {
     for sizes in [vec![], vec![0], vec![0, 0, 0], vec![5, 900, 1, 40, 40, 3, 0, 2, 7]] {
-        let started = parking_lot::Mutex::new(Vec::new());
-        let results = par_by_size(&sizes, |index| { started.lock().push(index); index * 2 });
+        let started = std::sync::Mutex::new(Vec::new());
+        let results = par_by_size(&sizes, |index| { started.lock().unwrap().push(index); index * 2 });
         assert_eq!(results, (0..sizes.len()).map(|index| index * 2).collect::<Vec<_>>());
-        assert_eq!(started.lock().len(), sizes.len());
+        assert_eq!(started.lock().unwrap().len(), sizes.len());
     }
 }
 

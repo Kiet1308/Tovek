@@ -254,19 +254,20 @@ impl Namer<'_> {
     }
 
     /// The fields and methods used on a variable.
-    fn members(&self, local: Local) -> impl Iterator<Item = Word> + use<'_> {
-        self.census.uses(local).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0).map(|used| used.word)
+    fn members(&self, local: Local) -> impl Iterator<Item = Text> + use<'_> {
+        self.census.uses(local).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0).map(|used| used.name)
     }
 
     /// The names a table is made with.
-    fn entries(&mut self, table: Id, mut note: impl FnMut(Word)) {
-        if let Expr::Table { items } = self.bare(table) {
-            for item in &self.tree.items[items.range()] {
-                if let Key::Name(name) = item.key {
-                    note(self.text(name));
-                }
-            }
-        }
+    fn entries(&self, table: Id) -> impl Iterator<Item = Text> + use<'_> {
+        let items = match self.bare(table) {
+            Expr::Table { items } => &self.tree.items[items.range()],
+            _ => &[],
+        };
+        items.iter().filter_map(|item| match item.key {
+            Key::Name(name) => Some(name),
+            _ => None,
+        })
     }
 }
 
@@ -286,7 +287,7 @@ struct Script {
     real: Vec<(u64, u32)>,
     components: Vec<u64>,
     /// The fields objects of a class are made with.
-    made_with: Vec<(u64, Word)>,
+    made_with: Vec<(u64, Text)>,
     /// What `setmetatable` gave a class.
     objects: Vec<(Local, Option<u64>)>,
 }
@@ -374,7 +375,7 @@ impl Script {
         for &call in &census.metatables {
             let &[object, meta] = namer.arguments(call) else { continue };
             let Some(class) = namer.path(meta) else { continue };
-            namer.entries(object, |field| self.made_with.push((class, field)));
+            self.made_with.extend(namer.entries(object).map(|field| (class, field)));
             self.objects.extend(namer.local(object).map(|object| (object, Some(class))));
         }
         // It is of the first class it got, however often it gets one.
@@ -384,7 +385,7 @@ impl Script {
             let Some(class) = class else { continue };
             let only = namer.binding(object).only;
             if only != NONE {
-                namer.entries(only, |field| self.made_with.push((class, field)));
+                self.made_with.extend(namer.entries(only).map(|field| (class, field)));
             }
             self.made_with.extend(namer.members(object).map(|field| (class, field)));
         }
@@ -401,7 +402,7 @@ impl Script {
     fn judge_class(&self, namer: &mut Namer<'_>, group: &[Definition], class: u32) -> Vec<bool> {
         let tree = namer.tree;
         let of = &tree.classes[class as usize];
-        let mut members: Vec<Word> = tree.members[of.members.range()].iter().map(|member| namer.text(member.name)).collect();
+        let mut members: Vec<Text> = tree.members[of.members.range()].iter().map(|member| member.name).collect();
         members.sort_unstable();
         let takes = |definition: &Definition| {
             let name = namer.text(definition.name);
@@ -409,7 +410,7 @@ impl Script {
                 return false;
             };
             let uses = namer.census.uses(receiver);
-            let own = |used: &Use| MEMBERS & any(&[used.kind]) != 0 && members.binary_search(&used.word).is_ok();
+            let own = |used: &Use| MEMBERS & any(&[used.kind]) != 0 && members.binary_search(&used.name).is_ok();
             // What no object is good for, or only one of another class.
             let other = |used: &Use| match used.kind {
                 Kind::Field | Kind::FieldSet | Kind::Receiver => of.base == NONE,
@@ -446,11 +447,11 @@ impl Script {
         let component = self.components.binary_search(&owner).is_ok();
         let class = component || self.classes.binary_search(&owner).is_ok();
         let mut takes: Vec<Option<bool>> = Vec::with_capacity(group.len());
-        let mut names: Vec<Word> = group.iter().map(|definition| namer.text(definition.name)).collect();
+        let mut names: Vec<Text> = group.iter().map(|definition| definition.name).collect();
         names.sort_unstable();
         let mut proven = false;
-        let mut shared: Vec<Word> = Vec::new();
-        let mut kept: Vec<Word> = Vec::new();
+        let mut shared: Vec<Text> = Vec::new();
+        let mut kept: Vec<Text> = Vec::new();
         for definition in group {
             let name = namer.text(definition.name);
             let receiver = namer.receiver(definition.function).filter(|&local| namer.can_be_self(local));
@@ -462,9 +463,9 @@ impl Script {
             let uses = namer.census.uses(receiver);
             let answer = {
                 let sibling = || {
-                    uses.iter().any(|used| used.kind == Kind::Receiver && names.binary_search(&used.word).is_ok())
+                    uses.iter().any(|used| used.kind == Kind::Receiver && names.binary_search(&used.name).is_ok())
                 };
-                let private = || namer.members(receiver).any(|name| namer.pool.str(name).starts_with('_'));
+                let private = || namer.members(receiver).any(|name| namer.source.bytes(name).starts_with(b"_"));
                 let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
                 // `emitter:Emit(5)` says nothing of an `Emit` of the script.
                 let by_colon = called == COLON && (class || !api::of_roblox(name));
@@ -497,9 +498,9 @@ impl Script {
                     _ => None,
                 }
             };
-            if answer == Some(true) && !namer.pool.str(name).starts_with("__") {
+            if answer == Some(true) && !namer.source.bytes(definition.name).starts_with(b"__") {
                 shared.extend(namer.members(receiver));
-                kept.extend(uses.iter().filter(|used| used.kind == Kind::FieldSet).map(|used| used.word));
+                kept.extend(uses.iter().filter(|used| used.kind == Kind::FieldSet).map(|used| used.name));
             }
             takes.push(answer);
         }
@@ -529,10 +530,9 @@ impl Script {
                 if namer.binding(receiver).kinds == 0 {
                     return proven;
                 }
-                let name = namer.text(definition.name);
-                let name = namer.pool.str(name);
-                let of_any = ["is", "Is", "from", "From"].iter().any(|verb| {
-                    name.strip_prefix(verb).is_some_and(|rest| !rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                let name = namer.source.bytes(definition.name);
+                let of_any = [&b"is"[..], b"Is", b"from", b"From"].iter().any(|verb| {
+                    name.strip_prefix(*verb).is_some_and(|rest| !rest.first().is_some_and(u8::is_ascii_lowercase))
                 });
                 namer.members(receiver).any(|name| shared.binary_search(&name).is_ok())
                     || class && !of_any && namer.binding(receiver).has(any(&[Kind::Index, Kind::IndexSet]))
@@ -563,11 +563,7 @@ impl Namer<'_> {
         let Some(local) = self.receiver(function).filter(|&local| self.can_be_self(local)) else { return false };
         self.census.uses(local).iter().any(|used| {
             used.kind == Kind::Field
-                && self
-                    .pool
-                    .str(used.word)
-                    .strip_prefix('_')
-                    .is_some_and(|rest| rest.starts_with(|c: char| c.is_ascii_lowercase()))
+                && matches!(self.source.bytes(used.name), [b'_', b'a'..=b'z', ..])
         })
     }
 }

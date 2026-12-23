@@ -2,10 +2,11 @@
 //! written it. No later stage looks for that again.
 
 mod graph;
+mod guards;
 
 use super::{
     Limits, budget,
-    program::{Facts, Ops, facts},
+    program::{self, Facts, GUARDED, Ops, Refused, facts},
     stages::{Stage, timed},
 };
 use crate::{
@@ -19,6 +20,7 @@ use crate::{
     op_code::OpCode::{LOP_GETPRIVATEFIELD, LOP_NEWCLASS, LOP_SETPRIVATEFIELD},
 };
 pub(crate) use graph::validate_graph;
+pub(super) use guards::Guarded;
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
@@ -58,11 +60,17 @@ impl<'a> Input<'a> {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        let look = |chunk: &Chunk<'_>| timed(Stage::Facts, || facts(chunk)).map_err(|refused| rejected(refused.code, refused.message));
-        let mut facts = look(&chunk)?;
+        let mut facts = timed(Stage::Facts, || match facts(&chunk) {
+            Err(refused) if refused.code == GUARDED => {
+                let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
+                Ok(Facts { guarded, ..facts(&chunk)? })
+            }
+            other => other,
+        }).map_err(|refused| rejected(refused.code, refused.message))?;
         if chunk.version == CLASSES && facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
             classes::lower(&mut chunk).map_err(|message| rejected("classes", message))?;
-            facts = look(&chunk)?;
+            let lowered = timed(Stage::Facts, || program::facts(&chunk)).map_err(|refused| rejected(refused.code, refused.message))?;
+            facts = Facts { guarded: facts.guarded, ..lowered };
         }
         facts.expansion.admit(limits)?;
         Ok(Self::Program(VerifiedChunk { chunk, facts }))

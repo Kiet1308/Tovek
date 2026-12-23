@@ -85,8 +85,8 @@ pub(in crate::engine) enum Binary {
 /// What the printer has to know about a call beyond its operands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) struct CallMarks {
-    /// Put back where the compiler had copied the function: a hook on it
-    /// does not see this place, and the comment beside it says so.
+    /// Put back where the compiler or the VM had copied the function: a hook on
+    /// it does not see this place, and the comment beside it says so.
     pub restored: bool,
     /// `(math.abs)(x)`: compiled again it must stay a plain call.
     pub grouped: bool,
@@ -114,7 +114,8 @@ pub(in crate::engine) enum Expr {
     /// With a string for a key: brackets it has to keep.
     Index { base: Id, key: Id },
     Call { callee: Id, args: u32, count: u16, marks: CallMarks },
-    Method { object: Id, name: Text, args: u32, count: u16 },
+    /// `restored` as in [`CallMarks`].
+    Method { object: Id, name: Text, args: u32, count: u16, restored: bool },
     Function(FnId),
     /// `class name ... end`: the one value of a declaration or an assignment,
     /// nowhere else. Index into [`Tree::classes`].
@@ -215,12 +216,21 @@ impl Lines {
         Self { first: line, last: line }
     }
 
-    /// From the first to the last of these; one that is zero is not known.
-    pub fn of(all: &[u32]) -> Self {
+    /// From the first to the last of some lines; one that is zero is not known.
+    pub fn of(lines: &[u32], range: std::ops::Range<usize>) -> Self {
         let (mut above, mut last) = (u32::MAX, 0);
-        for &line in all {
+        let mut see = |line: u32| {
             above = above.min(line.wrapping_sub(1));
             last = last.max(line);
+        };
+        // Most are few, and always looking at eight is cheaper than a loop that
+        // ends at another place each time.
+        let count = range.len();
+        match lines[..range.end].last_chunk::<8>() {
+            Some(eight) if count <= 8 => {
+                eight.iter().enumerate().for_each(|(at, &line)| see(if at + count >= 8 { line } else { 0 }));
+            }
+            _ => lines[range].iter().for_each(|&line| see(line)),
         }
         Self { first: above.wrapping_add(1), last }
     }
@@ -311,6 +321,13 @@ pub(in crate::engine) struct Row {
     pub last: u32,
     /// ...which may close further below.
     pub asks: bool,
+}
+
+impl Row {
+    /// That of a statement which may still change, or whose body does.
+    pub fn later(own: Lines) -> Self {
+        Self { sort: Sort::Block, own, ..Self::default() }
+    }
 }
 
 /// What the plan knows about a variable that its name or its declaration
@@ -568,7 +585,14 @@ impl Tree {
 
     /// Adds a statement, behind those in it. `own`: the lines of its store.
     pub fn say(&mut self, stmt: Stmt, own: Lines) {
-        self.stmt_lines.push(self.row(stmt, own));
+        self.say_with(stmt, Row::later(own));
+    }
+
+    /// The same if its row may be known.
+    #[inline]
+    pub fn say_with(&mut self, stmt: Stmt, row: Row) {
+        let row = if row.sort == Sort::Block { self.row(stmt, row.own) } else { row };
+        self.stmt_lines.push(row);
         self.stmts.push(stmt);
     }
 
@@ -578,10 +602,12 @@ impl Tree {
         self.stmts[at] = stmt;
     }
 
-    fn row(&self, stmt: Stmt, own: Lines) -> Row {
+    /// What there is to know of a statement.
+    #[inline(always)]
+    pub fn row(&self, stmt: Stmt, own: Lines) -> Row {
         let sort = self.sort(stmt);
         if self.expr_lines.is_empty() {
-            return Row { sort, ..Row::default() };
+            return Row { sort, own, ..Row::default() };
         }
         let reach = |id: Id| self.expr_lines[id.index()].reach;
         let all = |list: List| self.list(list).iter().fold(Reach::NONE, |all, &id| all.with(reach(id)));
@@ -599,6 +625,7 @@ impl Tree {
         Row { sort, own, first, last: held.last, asks: held.asks }
     }
 
+    #[inline(always)]
     fn sort(&self, stmt: Stmt) -> Sort {
         let one = |list: List| if let &[id] = self.list(list) { Some(self.expr(id)) } else { None };
         match stmt {

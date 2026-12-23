@@ -14,6 +14,7 @@
 //! rules know are constants ([`vocabulary`]).
 
 mod api;
+mod callee;
 mod check;
 mod learned;
 mod links;
@@ -147,7 +148,7 @@ fn guessed<'w>(
     census.fill(source, pool);
     notes.begin(source, census);
     let mut namer =
-        Namer { chunk: input.chunk, tree, source, census, file: input.script, script: None, pool, on: notes, asked: false };
+        Namer { chunk: input.chunk, tree, source, census, file: input.script, script: None, pool, on: notes, asked: Asked::default() };
     methods::receivers(&mut namer);
     namer.facts();
     links::meet(&mut namer);
@@ -192,8 +193,11 @@ const FUNCTION: u8 = 250;
 struct Notes {
     /// Beside [`Tree::locals`].
     named: Vec<Named>,
-    /// Beside them: some rule asked for a name that was not known yet.
-    waits: Vec<bool>,
+    /// Beside them: what the rules asked for that was not known yet.
+    waits: Vec<Asked>,
+    /// Beside them: when each got its name, in renamings.
+    renamed: Vec<u32>,
+    now: u32,
     /// Beside them: parameters some call passes a literal string.
     told: Vec<bool>,
     /// Beside them: the clock its times are read from, if asked for.
@@ -217,7 +221,9 @@ impl Notes {
             notes.resize(count, first);
         }
         all(&mut self.named, tree.locals.len(), NAMELESS);
-        all(&mut self.waits, tree.locals.len(), false);
+        all(&mut self.waits, tree.locals.len(), Asked::default());
+        all(&mut self.renamed, tree.locals.len(), 0);
+        self.now = 0;
         all(&mut self.told, tree.locals.len(), false);
         all(&mut self.clocks, tree.locals.len(), None);
         all(&mut self.events, tree.functions.len(), NONE);
@@ -237,6 +243,33 @@ impl Notes {
             }
         }
         self.links.clear();
+    }
+}
+
+/// The variables whose names were asked for and may still change.
+#[derive(Clone, Copy, Default)]
+struct Asked {
+    /// The first two; more than two are not told apart.
+    of: [Option<Local>; 2],
+    count: u8,
+    when: u32,
+}
+
+impl Asked {
+    fn note(&mut self, local: Local) {
+        if self.of.contains(&Some(local)) {
+            return;
+        }
+        if let Some(free) = self.of.get_mut(usize::from(self.count)) {
+            *free = Some(local);
+        }
+        self.count = self.count.saturating_add(1);
+    }
+
+    /// Whether to ask again gives another answer.
+    fn has_news(&self, own: Local, renamed: &[u32]) -> bool {
+        let news = |local: Local| renamed[local.index()] > self.when;
+        self.count != 0 && (self.count > 2 || news(own) || self.of.iter().flatten().any(|&local| news(local)))
     }
 }
 
@@ -277,8 +310,8 @@ struct Namer<'w> {
     /// What the script is called, and the module it is, once that was asked.
     file: Option<&'w str>,
     script: Option<Option<Word>>,
-    /// Some rule asked for a name that was not known.
-    asked: bool,
+    /// What the rules at work asked for so far.
+    asked: Asked,
 }
 
 impl<'w> Namer<'w> {
@@ -322,22 +355,31 @@ impl<'w> Namer<'w> {
 
     fn name(&mut self, local: Local) -> (Word, u8) {
         let named = self.on.named[local.index()];
-        self.asked |= named.rank < own::MEANINGFUL;
+        if named.rank < own::MEANINGFUL {
+            self.asked.note(local);
+        }
         (named.name, named.rank)
     }
 
     fn set(&mut self, local: Local, own: Own, why: Reason) {
-        self.on.named[local.index()] = Named { name: own.name, rank: own.rank, noun: own.noun, why };
+        self.rename(local, Named { name: own.name, rank: own.rank, noun: own.noun, why });
+    }
+
+    fn rename(&mut self, local: Local, named: Named) {
+        self.on.named[local.index()] = named;
+        self.on.now += 1;
+        self.on.renamed[local.index()] = self.on.now;
     }
 
     /// The function a variable holds, which nothing else is ever stored in.
     fn function_in(&self, local: Local) -> Option<FnId> {
-        match self.binding(local).only {
-            NONE => None,
-            only => match self.tree.expr(only) {
-                Expr::Function(function) => Some(function),
-                _ => None,
-            },
+        let binding = self.binding(local);
+        if binding.only == NONE || !binding.has(uses::FUNCTION) {
+            return None;
+        }
+        match self.tree.expr(binding.only) {
+            Expr::Function(function) => Some(function),
+            _ => None,
         }
     }
 
@@ -413,7 +455,7 @@ impl<'w> Namer<'w> {
                 continue;
             };
             if let Some(name) = self.pool.spelled(self.source, text).filter(|name| *name != w::UNREAD) {
-                self.on.named[local.index()] = Named { name, rank, noun: rank == RECORDED, why };
+                self.rename(local, Named { name, rank, noun: rank == RECORDED, why });
             }
         }
         if let Some(module) = self.module()
@@ -456,11 +498,15 @@ impl<'w> Namer<'w> {
     fn decide(&mut self, again: bool) {
         for &local in &self.census.order {
             let rank = self.on.named[local.index()].rank;
-            let done = if again { rank >= own::MEANINGFUL || !self.on.waits[local.index()] } else { rank >= FUNCTION };
+            let done = if again {
+                rank >= own::MEANINGFUL || !self.on.waits[local.index()].has_news(local, &self.on.renamed)
+            } else {
+                rank >= FUNCTION
+            };
             if done {
                 continue;
             }
-            self.asked = false;
+            self.asked = Asked::default();
             // The same evidence says more once other names are known.
             if let Some((mut own, why)) = self.evidence(local)
                 && own.rank >= rank
@@ -473,7 +519,7 @@ impl<'w> Namer<'w> {
                 }
                 self.set(local, own, why);
             }
-            self.on.waits[local.index()] = self.asked;
+            self.on.waits[local.index()] = Asked { when: self.on.now, ..self.asked };
         }
     }
 
@@ -649,6 +695,7 @@ impl Values for Namer<'_> {
                 _ => Is::Table,
             },
             Expr::VarArg => Is::Rest,
+            Expr::Vector(_) => Is::Vector,
             Expr::Unary { op: Unary::Length, value } => Is::Length(value),
             Expr::Binary { op, left, right } => Is::Binary(op, left, right),
             Expr::And(list) => Is::And(*self.tree.list(list).last().expect("two operands or more")),

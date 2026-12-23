@@ -93,7 +93,7 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
         }
         (file, None)
     };
-    fs2::FileExt::lock_exclusive(&file)
+    file.lock()
         .map_err(|error| format!("lock output generation: {error}"))?;
     #[cfg(not(windows))]
     validate_existing_output_chain(&canonical_root, &lock_path)?;

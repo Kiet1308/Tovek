@@ -38,7 +38,6 @@ impl Builder<'_, '_> {
     pub(super) fn stored_in(&mut self, value: ValueId) -> Local {
         match self.plan.variable[value.index()] {
             VarId::NONE => {
-                self.work.holds.push(NO_FUNCTION);
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 Local(self.tree.locals.len() as u32 - 1)
             }
@@ -97,35 +96,41 @@ impl Builder<'_, '_> {
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
 
+    /// How many values a variable takes.
+    fn stores(&mut self, var: VarId) -> u32 {
+        self.work.shape.counts.of(self.ir, self.plan, var).0
+    }
+
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
-        let once = self.work.stores[var.index()] == 1;
+        let made = self.tree.expr(expr);
         // What closures share can be stored by one of them.
-        let only = once && !self.plan.vars[var.index()].shared;
-        if only && self.program.exact {
-            self.work.folded.note(local, self.tree.expr(expr));
+        let only = |this: &mut Self| !this.plan.vars[var.index()].shared && this.stores(var) == 1;
+        if self.program.exact && only(self) {
+            self.work.folded.note(local, made);
         }
-        self.tree.locals[local.index()].constant = once
-            && matches!(
-                self.tree.expr(expr),
-                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
-            );
-        match self.tree.expr(expr) {
+        self.tree.locals[local.index()].constant = matches!(
+            made,
+            Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_) | Expr::Vector(_)
+        ) && self.stores(var) == 1;
+        match made {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
-                if only {
-                    self.work.holds[local.index()] = function;
+                if only(self) {
+                    self.holds(local, function);
                 }
             }
-            Expr::Number(number) if only && !self.work.numbers.is_empty() => self.work.numbers[var.index()] = number,
+            Expr::Number(number) if !self.work.numbers.is_empty() && only(self) => {
+                self.work.numbers[var.index()] = number;
+            }
             _ => {}
         }
         if let Expr::Class(class) = self.tree.expr(expr) {
             self.holds_class(local, class);
-            if only {
-                self.work.holds[local.index()] = CLASS;
+            if only(self) {
+                self.holds(local, CLASS);
             }
         }
         if self.declares(value, at) {
@@ -203,7 +208,6 @@ impl Builder<'_, '_> {
         let stmt = match self.tree.expr(value) {
             Expr::Call { .. } | Expr::Method { .. } => Stmt::Call(value),
             _ => {
-                self.work.holds.push(NO_FUNCTION);
                 self.tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
                 let names = self.names(&[Local(self.tree.locals.len() as u32 - 1)]);
                 Stmt::Declare { names, values: self.list(&[value]) }
@@ -302,6 +306,7 @@ impl Builder<'_, '_> {
             } else {
                 self.target(store)
             };
+            self.note_store(target);
             let target = self.place(target, Lines::default());
             self.work.list.push(target);
         }
@@ -329,7 +334,8 @@ impl Builder<'_, '_> {
             let start = self.tree.bindings.len();
             for &store in stores {
                 let local = self.stored_in(of(self, store));
-                self.tree.locals[local.index()].assigned = self.work.stores.get(self.plan.variable[of(self, store).index()].index()).is_some_and(|&stores| stores > 1);
+                let var = self.plan.variable[of(self, store).index()];
+                self.tree.locals[local.index()].assigned = var.known() && self.stores(var) > 1;
                 self.tree.bindings.push(local);
             }
             let names = List { start: start as u32, len: stores.len() as u32 };

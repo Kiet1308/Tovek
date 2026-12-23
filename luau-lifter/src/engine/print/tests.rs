@@ -131,7 +131,7 @@ impl Build {
 
     pub fn method(&self, object: Id, name: &str, args: &[Id]) -> Id {
         let (args, name) = (self.list(args), self.text(name));
-        self.add(Expr::Method { object, name, args: args.start, count: args.len as u16 })
+        self.add(Expr::Method { object, name, args: args.start, count: args.len as u16, restored: false })
     }
 
     pub fn one(&self, value: Id) -> Id {
