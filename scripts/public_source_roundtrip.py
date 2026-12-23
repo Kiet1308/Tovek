@@ -17,7 +17,6 @@ import tempfile
 from bytecode_roundtrip import compare_chunks, parse_chunk
 from bytecode_dataflow import compare_dataflow
 from roadmap_v2 import ROOT, checked, compile_source, compiler_flags, fixture_path, run, sha256
-from expected_refusals import refusal_evidence
 from source_fidelity import compare_ast, parse_ast
 from source_profiles import check_profiles
 from output_quality import analyze_tree
@@ -148,18 +147,8 @@ def main():
             decompiled, elapsed = run([args.lifter, bytecode, "--strict-no-synthetic-control",
                                       "--script-name", entry["file"], *args.lifter_arg], timeout=args.timeout)
             row["input"] = str(bytecode)
-            outcome = {"exit_code": decompiled.returncode,
-                       "stdout": decompiled.stdout.decode("utf-8", errors="replace"),
-                       "stderr": decompiled.stderr.decode("utf-8", errors="replace")}
-            profile = dict(opt=opt, debug=manifest["debug_level"], bytecode_version=args.bytecode_version,
-                           compiler_flags=compiler_flags(args), lifter_args=args.lifter_arg)
-            refusal = refusal_evidence(entry, entry["source_sha256"], profile, outcome)
-            if refusal:
-                row.update(status="expected_refusal", refusal=refusal, output_bytes=0,
-                           decompile_seconds=elapsed)
-                return row
             if decompiled.returncode != 0:
-                raise RuntimeError(f"exit {decompiled.returncode}: {outcome['stderr'][:2000]}")
+                raise RuntimeError(f"exit {decompiled.returncode}: {decompiled.stderr.decode(errors='replace')[:2000]}")
             output = decompiled.stdout
             if not output.strip():
                 raise ValueError("empty decompiler output")
@@ -230,7 +219,7 @@ def main():
     for row in regressions:
         print(f"Regression {row['repo']}/{row['file']} O{row['opt']} {row['previous']} -> {row['current']}")
     return int(bool(regressions) or "error" in report["directive_checks"]["status"]
-               or any(r["status"] not in ("passed", "expected_refusal") for r in rows))
+               or any(r["status"] != "passed" for r in rows))
 
 
 if __name__ == "__main__":
