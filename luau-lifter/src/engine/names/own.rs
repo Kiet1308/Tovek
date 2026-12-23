@@ -556,6 +556,9 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         if is_called(of, base, w::Promise) {
             return own(w::promise, 45);
         }
+        if plays(of, key, base) {
+            return own(w::sound, 40);
+        }
         if matches!(key, w::create | w::Create) {
             let class = match of.is(base) {
                 Is::Global(name) | Is::Field { key: name, .. } => Some(name),
@@ -782,6 +785,7 @@ fn method<S: Values>(
         w::sub if count == 2 && is_one_place(of, value, 0) => return own(w::char, 40),
         w::sub | w::gsub | w::rep | w::reverse => return own(w::text, 26),
         w::andThen => return own(w::promise, 45),
+        w::Play | w::play | w::PlaySound | w::playSound if plays(of, method, object) => return own(w::sound, 40),
         w::GetTagged => return own(collection(of, value)?, 60),
         w::split | w::Split => return own(w::parts, 60),
         w::lower | w::upper if count == 0 => return at(of, object, depth + 1).or(own(w::text, 26)),
@@ -881,10 +885,22 @@ pub(super) fn tweens<S: Values>(of: &mut S, call: S::Value, object: S::Value) ->
     }
 }
 
-fn is_called<S: Values>(of: &mut S, value: S::Value, wanted: Word) -> bool {
+pub(super) fn is_called<S: Values>(of: &mut S, value: S::Value, wanted: Word) -> bool {
     match of.is(value) {
         Is::Variable => of.called(value).is_some_and(|(name, _)| name == wanted),
         Is::Global(name) | Is::Field { key: name, .. } => name == wanted,
+        _ => false,
+    }
+}
+
+/// `Sound.Play("Slash")`, `Audio:PlaySound(id)`.
+fn plays<S: Values>(of: &mut S, verb: Word, by: S::Value) -> bool {
+    match verb {
+        w::PlaySound | w::playSound => true,
+        w::Play | w::play => simple(of, by).is_some_and(|name| {
+            let name = of.pool().str(name);
+            ["Sound", "sound", "Audio", "audio", "SFX"].iter().any(|kind| name.contains(kind))
+        }),
         _ => false,
     }
 }

@@ -28,8 +28,8 @@ fn a_constructor_waiting_for_a_field_is_printed_whole() {
          \t\t\tPosition = props.binding:map(function(value)\n\t\t\t\treturn value * props.scale\n\t\t\tend),\n\
          \t\t}),\n\t\tNote = props.note or createElement(",
         // These two fields have their values.
-        "\tlocal v = { score = 0, best = nil, name = callback(\"name\") }\n\
-         \tlocal best = callback(\"best\")\n\tcallback2(v)\n\tv.best = best\n\treturn v\n",
+        "\tlocal state = { score = 0, best = nil, name = callback(\"name\") }\n\
+         \tlocal best = callback(\"best\")\n\tcallback2(state)\n\tstate.best = best\n\treturn state\n",
     ] {
         assert!(source.contains(function), "{function}\n{source}");
     }

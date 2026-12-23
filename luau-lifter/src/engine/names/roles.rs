@@ -273,6 +273,9 @@ impl Namer<'_> {
 
     /// What is compared with `input.KeyCode` or `Enum.KeyCode.E` is a key code.
     fn met(&mut self, other: Id) -> Option<Word> {
+        if own::is_called(self, other, w::LocalPlayer) || own::is_called(self, other, w::localPlayer) {
+            return Some(w::player);
+        }
         let key = match self.is(other) {
             Is::Field { base, key } => match self.is(base) {
                 Is::Field { base, key } if self.is(base) == Is::Global(w::Enum) => key,
@@ -898,6 +901,14 @@ impl Namer<'_> {
                 },
                 _ => w::NOTHING,
             };
+            if maker == w::new
+                && let Expr::Call { callee, .. } = self.tree.expr(call)
+                && let Is::Field { base, .. } = self.is(callee)
+                && own::is_called(self, base, w::Promise)
+                && let Some(&word) = [w::resolve, w::reject, w::onCancel].get(index)
+            {
+                best.offer(word, 62);
+            }
             // `List.filter(players, function(player)`.
             if index == 0
                 && slot != 0
