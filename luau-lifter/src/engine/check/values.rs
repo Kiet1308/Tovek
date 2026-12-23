@@ -92,8 +92,7 @@ impl Checker<'_, '_> {
         self.runs(id)?;
         let op = self.ir.op(id);
         let turned = self.plan.reversed.get(id.index()) == Some(&true);
-        let filled = matches!(op.form, Form::Restored(_)) && self.ir.takes_rest(id);
-        if op.closure.known() | turned | UNLIKE.has(op.code) | filled {
+        if op.closure.known() | turned | UNLIKE.has(op.code) | self.ir.takes_rest(id) {
             self.operands(id, op, turned)?;
         } else {
             let mut late = false;

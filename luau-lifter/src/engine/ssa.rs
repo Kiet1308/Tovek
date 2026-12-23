@@ -570,7 +570,12 @@ impl<'a> Ir<'a> {
     /// The lines an operation may stand on, for how things look: all that is
     /// free around a call put back, so that they tell nothing.
     pub fn about(&self, id: OpId) -> (u32, u32) {
-        self.copied(id).map_or_else(|| (self.recorded(id), self.recorded(id)), |words| words.lines)
+        self.free(id).unwrap_or_else(|| (self.recorded(id), self.recorded(id)))
+    }
+
+    /// The same for one that is part of such a call alone.
+    pub fn free(&self, id: OpId) -> Option<(u32, u32)> {
+        self.copied(id).map(|words| words.lines)
     }
 
     fn copied(&self, id: OpId) -> Option<&Foreign> {
