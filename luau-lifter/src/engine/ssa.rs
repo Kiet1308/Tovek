@@ -578,6 +578,15 @@ impl<'a> Ir<'a> {
         self.copied(id).map(|words| words.lines)
     }
 
+    /// The same for who asks in order. `next`: the first call that is not passed.
+    pub fn free_after(&self, id: OpId, next: &mut usize) -> Option<(u32, u32)> {
+        let pc = self.op(id).pc.0;
+        while self.foreign.get(*next).is_some_and(|words| words.end <= pc) {
+            *next += 1;
+        }
+        self.foreign.get(*next).filter(|words| words.start <= pc).map(|words| words.lines)
+    }
+
     fn copied(&self, id: OpId) -> Option<&Foreign> {
         let pc = self.op(id).pc.0;
         let next = self.foreign.partition_point(|words| words.end <= pc);
