@@ -304,6 +304,16 @@ impl<'c> Walk<'c> {
     /// Every string is there, and every number has a spelling.
     fn constants(&self) -> Checked<()> {
         let strings = self.chunk.string_table.len();
+        // Texts and numbers come mixed, but nearly all of them are right.
+        let odd = |constant: &Constant| match *constant {
+            Constant::String(name) => name > strings,
+            Constant::Number(value) => value.is_nan(),
+            Constant::Vector(..) | Constant::VectorD(..) => true,
+            _ => false,
+        };
+        if !self.function.constants.iter().fold(false, |odds, constant| odds | odd(constant)) {
+            return Ok(());
+        }
         for constant in &self.function.constants {
             match *constant {
                 Constant::String(name) if name > strings => return Err(self.of_function("invalid string index")),

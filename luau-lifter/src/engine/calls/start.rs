@@ -14,7 +14,7 @@ use super::{
     constant::{Const, Pool},
     side::{Ask, At, Side},
 };
-use std::cell::OnceCell;
+use std::cell::{Cell, OnceCell};
 use crate::{
     deserializer::{constant::Constant, function::Function},
     engine::ssa::*,
@@ -984,6 +984,8 @@ pub(super) struct Starts {
     pub all: Vec<Start>,
     /// By start: the next one with the same line or print.
     next: Vec<u32>,
+    /// By start: the first of those that is not known to do the same.
+    other: Vec<Cell<u32>>,
     /// Of those the first and the last, found by hash. A power of two, more
     /// than half of it free.
     table: Vec<(u64, u32, u32)>,
@@ -996,7 +998,7 @@ const NONE: u32 = u32::MAX;
 
 impl Starts {
     pub fn new(lines: bool) -> Self {
-        Self { lines, all: Vec::new(), next: Vec::new(), table: Vec::new(), used: 0, classes: [0; 4] }
+        Self { lines, all: Vec::new(), next: Vec::new(), other: Vec::new(), table: Vec::new(), used: 0, classes: [0; 4] }
     }
 
     pub fn add(&mut self, starts: impl IntoIterator<Item = Start>) {
@@ -1009,6 +1011,7 @@ impl Starts {
             self.classes[usize::from(start.class >> 6)] |= 1 << (start.class & 63);
             self.all.push(start);
             self.next.push(NONE);
+            self.other.push(Cell::new(NONE));
             let at = self.slot(key);
             let (of, first, last) = &mut self.table[at];
             if *first == NONE {
@@ -1016,6 +1019,7 @@ impl Starts {
                 self.used += 1;
             } else {
                 self.next[*last as usize] = id;
+                self.other[*last as usize].set(id);
             }
             *last = id;
         }
@@ -1062,7 +1066,7 @@ impl Starts {
 
     /// Those an operation with these prints may be the first of, in the order
     /// they were added.
-    pub fn at(&self, line: u32, prints: [u64; 3]) -> impl Iterator<Item = &Start> {
+    pub fn at(&self, line: u32, prints: [u64; 3]) -> Row<'_> {
         let mut heads = [NONE; 3];
         if self.lines {
             heads[0] = self.first(u64::from(line));
@@ -1071,16 +1075,47 @@ impl Starts {
                 *head = self.first(print);
             }
         }
-        std::iter::from_fn(move || {
-            loop {
-                let head = heads.iter_mut().min().expect("three");
-                let start = self.all.get(*head as usize)?;
-                *head = self.next[*head as usize];
-                if !self.lines || prints.contains(&start.print) {
-                    return Some(start);
-                }
+        Row { starts: self, prints, heads, last: (0, NONE) }
+    }
+}
+
+/// See [`Starts::at`].
+pub(super) struct Row<'x> {
+    starts: &'x Starts,
+    prints: [u64; 3],
+    /// The next one with each of the prints.
+    heads: [u32; 3],
+    /// What came last, and for which print.
+    last: (usize, u32),
+}
+
+impl<'x> Iterator for Row<'x> {
+    type Item = &'x Start;
+
+    fn next(&mut self) -> Option<&'x Start> {
+        loop {
+            let (which, &head) = self.heads.iter().enumerate().min_by_key(|head| head.1).expect("three");
+            let start = self.starts.all.get(head as usize)?;
+            self.heads[which] = self.starts.next[head as usize];
+            self.last = (which, head);
+            if !self.starts.lines || self.prints.contains(&start.print) {
+                return Some(start);
             }
-        })
+        }
+    }
+}
+
+impl Row<'_> {
+    /// Leave out what stands right behind the last one and does the `same`, once
+    /// for all who ask: a script may have thousands of them.
+    pub fn leave_out(&mut self, same: impl Fn(&Start) -> bool) {
+        let Self { starts, last: (which, last), .. } = *self;
+        let mut to = starts.other[last as usize].get();
+        while starts.all.get(to as usize).is_some_and(&same) {
+            to = starts.other[to as usize].get();
+        }
+        starts.other[last as usize].set(to);
+        self.heads[which] = to;
     }
 }
 

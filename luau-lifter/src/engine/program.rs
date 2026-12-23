@@ -421,7 +421,7 @@ impl<'a> Program<'a> {
                     held[slot] = function.filter(|_| first || held[slot] == function);
                 }
             }
-            work.recycle(ir);
+            work.recycle(*ir);
         }
         held
     }
@@ -625,7 +625,12 @@ fn global(function: &Function, constant: u32) -> Option<usize> {
 
 fn texts(strings: &[&[u8]]) -> Texts {
     let mut texts = Texts::default();
-    for &text in strings {
+    // Few begin and end like one of these.
+    let near = |text: &&&[u8]| {
+        let of = |byte: Option<&u8>| byte.map_or(0, |&byte| ENDS[usize::from(byte)]);
+        of(text.first()) & of(text.last()) >> 1 & 1 != 0
+    };
+    for &text in strings.iter().filter(near) {
         match text {
             b"getfenv" | b"setfenv" => texts.environment = true,
             b"debug" => texts.debug = true,
@@ -639,6 +644,23 @@ fn texts(strings: &[&[u8]]) -> Texts {
     }
     texts
 }
+
+/// By byte: 1 if one of the [`texts`] begins with it, 2 if one ends with it.
+const ENDS: [u8; 256] = {
+    let mut all = [0; 256];
+    let (first, last) = (b"gsditlnaf", b"vgoekslnaf");
+    let mut at = 0;
+    while at < first.len() {
+        all[first[at] as usize] |= 1;
+        at += 1;
+    }
+    at = 0;
+    while at < last.len() {
+        all[last[at] as usize] |= 2;
+        at += 1;
+    }
+    all
+};
 
 /// Whether source can call something so.
 pub(crate) fn is_name(name: &[u8]) -> bool {

@@ -98,6 +98,18 @@ impl Span {
     }
 }
 
+/// Makes a list anew: `count` times `value`. Lists are short and each has another
+/// length, so a fill that is told the length mostly guesses wrong when it is done.
+/// This writes a fixed number each time, and cuts off what is too much.
+#[inline(always)]
+pub(in crate::engine) fn refill<T: Copy>(list: &mut Vec<T>, count: usize, value: T) {
+    list.clear();
+    while list.len() < count {
+        list.extend_from_slice(&[value; 16]);
+    }
+    list.truncate(count);
+}
+
 /// Why a function cannot be built. Only bytecode Luau never writes gets here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Fault {
@@ -745,7 +757,7 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// An [`Ir`] without what it borrows, to be kept beside the calls it has back.
-pub(in crate::engine) struct Built(Ir<'static>);
+pub(in crate::engine) struct Built(Box<Ir<'static>>);
 
 macro_rules! own {
     ($of:expr, $($name:ident),+) => {
@@ -755,12 +767,12 @@ macro_rules! own {
 
 impl Built {
     fn of(ir: Ir<'_>) -> Self {
-        Self(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign))
+        Self(Box::new(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign)))
     }
 
     /// The function again. `restored`: the calls it was built with.
-    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Ir<'a> {
-        Ir::begin(self.0, program, proto, restored)
+    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Box<Ir<'a>> {
+        Box::new(Ir::begin(*self.0, program, proto, restored))
     }
 }
 
@@ -791,17 +803,13 @@ const SPARE: usize = 64;
 
 impl Workspace {
     /// Take the storage of a function nobody needs any more.
-    pub fn recycle(&mut self, ir: Ir<'_>) {
-        self.take_back(ir.kept());
-    }
-
-    pub fn take_back(&mut self, Built(mut ir): Built) {
+    pub fn recycle(&mut self, mut ir: Ir<'_>) {
         macro_rules! clear {
             ($($name:ident),+) => { $(ir.$name.clear();)+ };
         }
         if self.spare.len() < SPARE {
             clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
-            self.spare.push(ir);
+            self.spare.push(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign));
         }
     }
 }
@@ -843,7 +851,7 @@ pub(in crate::engine) fn build<'a>(
     proto: ProtoId,
     restored: &'a [Restored],
     work: &mut Workspace,
-) -> Result<Ir<'a>, Fault> {
+) -> Result<Box<Ir<'a>>, Fault> {
     let function = program.function(proto);
     let words = function.instructions.len();
     // Storage that goes from function to function grows once for all of the
@@ -886,7 +894,7 @@ pub(in crate::engine) fn build<'a>(
     builder.ir.place_calls(function.line_defined as u32);
     let Builder { ir, work, regs, .. } = builder;
     work.regs = Some(regs);
-    Ok(ir)
+    Ok(Box::new(ir))
 }
 
 /// Room for `words` in an empty list, or for `most` if there is not.

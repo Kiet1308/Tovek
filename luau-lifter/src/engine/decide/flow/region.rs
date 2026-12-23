@@ -60,8 +60,7 @@ impl Flow<'_, '_> {
             return Ok(());
         }
         let work = &mut *self.work;
-        work.alive.clear();
-        work.alive.resize(count as usize + 1, count);
+        refill(&mut work.alive, count as usize + 1, count);
         for at in (0..count as usize).rev() {
             work.alive[at] = if self.ir.blocks[at].live { at as u32 } else { work.alive[at + 1] };
         }
@@ -84,10 +83,8 @@ impl Flow<'_, '_> {
 
     fn walk(&mut self, count: u32) -> Result<(), Fault> {
         let work = &mut *self.work;
-        work.joins.clear();
-        work.joins.resize(count as usize + 1, false);
-        work.reached.clear();
-        work.reached.resize(count as usize + 1, false);
+        refill(&mut work.joins, count as usize + 1, false);
+        refill(&mut work.reached, count as usize + 1, false);
         work.reached[0] = true;
         work.scopes.clear();
         work.flags.clear();
