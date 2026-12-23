@@ -27,6 +27,7 @@ pub(super) struct Finder<'x, 'a> {
     pub inner: &'x [bool],
     /// Copies of results that go to the variable of the copy at once.
     pub direct: &'x mut Vec<OpId>,
+    pub compounds: &'x mut bool,
 }
 
 impl Finder<'_, '_> {
@@ -131,6 +132,7 @@ impl Finder<'_, '_> {
             }
         }
         self.plan.acts[store.index()] = Act::Compound { read };
+        *self.compounds = true;
     }
 
     /// A run of stores into tables, or into upvalues, whose values were all
