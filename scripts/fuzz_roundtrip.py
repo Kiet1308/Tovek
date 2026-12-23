@@ -57,7 +57,6 @@ import subprocess
 import sys
 
 from check_bench_runtime import VECTOR3
-from expected_refusals import OPEN_CALL_ORDER_REFUSAL, refusal_outcome_matches
 
 VERSION = "typed-families-v3"
 
@@ -192,11 +191,9 @@ PURE_BODIES = ("n / 60", "n * 2.5", "-n * 3", "n - 0.25", "(n + 1) / 4", "n // 2
 CONSTANT_ARGUMENTS = ("13", "21", "6", "0.5", "-3", "0", "-0", "143", "1e300", "input")
 CONSTANT_SITES = ("call", "by-hand", "statement", "statement-by-hand")
 
-REFUSALS = ("headroom for the vector constructor", "a method name no identifier spells",
-            "a NaN constant whose payload", "a global name no identifier spells",
-            "more locals at once than Luau allows", "more registers than Luau allows",
-            "no faithful source", "a builtin call names another function", "a loop prepared for",
-            "a SETLIST index far past the array", "an open SETLIST without a proved native constructor", ": DUPTABLE ")
+# What `mutate` makes and Luau has no words for. No other program is refused.
+REFUSALS = ("a method name no identifier spells", "a NaN constant whose payload", "a global name no identifier spells",
+            "a builtin call names another function", "a loop prepared for")
 
 # `describe` prints every function as `fn`: only `closure-identity` observes
 # closure identity (with `==`), which DUPCLOSURE shares only from -O1, and its
@@ -1030,10 +1027,7 @@ def check(args, units, directory, opt, debug, out_opt, mutation=None):
         text = output + error
         if "panicked" in text:
             return "failed", f"panic: {text.strip()[-300:]}"
-        if OPEN_CALL_ORDER_REFUSAL in text:
-            if refusal_outcome_matches(OPEN_CALL_ORDER_REFUSAL, dict(exit_code=code, stdout=output, stderr=error)):
-                return "refused", error.strip()
-        elif code > 0 and not output and any(reason in error for reason in REFUSALS):
+        if mutation is not None and code > 0 and not output and any(reason in error for reason in REFUSALS):
             return "refused", text.strip()[-200:]
         return "failed", f"decompile error: {text.strip()[-300:]}"
     emitted = directory / "output.luau"

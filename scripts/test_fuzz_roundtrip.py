@@ -314,29 +314,23 @@ class FuzzRoundtripTests(unittest.TestCase):
             outputs[1] = "1:6,6.5 table: 0x2"
             self.assertTrue(fuzz_roundtrip.source_differs(args, [], work / "b", 1, 1))
 
-    def test_open_tuple_refusal_requires_failure_without_partial_source(self):
+    def test_only_a_mutated_program_may_be_refused_and_cleanly(self):
         work = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, work, ignore_errors=True)
         args = mock.Mock(timeout=5)
-        reason = "prototype 0, pc 8: cannot preserve open call results across an operation without a tuple-order proof"
-        for index, (result, expected) in enumerate([
-                ((1, "", reason), "refused"),
-                ((1, "", reason + "\r\n"), "refused"),
-                ((1, "", "no faithful source"), "refused"),
-                ((1, " \n", "no faithful source"), "failed"),
-                ((1, "return 7", reason), "failed"),
-                ((1, " \n", reason), "failed"),
-                ((1, "", "cannot preserve open call results"), "failed"),
-                ((1, "", reason + "\nthread panicked"), "failed"),
-                ((1, "", "panic: " + reason), "failed"),
-                ((1, "", "unrelated failure " + reason), "failed"),
-                ((1, "", "a builtin call names another function: " + reason), "failed"),
-                ((1, "", reason + "\r"), "failed"),
-                ((-11, "", reason), "failed")]):
-            with self.subTest(result=result), \
+        reason = "a method name no identifier spells (NAMECALL) at prototype 0, pc 8"
+        for index, (result, mutation, expected) in enumerate([
+                ((1, "", reason), 7, "refused"),
+                ((1, "", reason), None, "failed"),
+                ((1, "return 7", reason), 7, "failed"),
+                ((1, " \n", reason), 7, "failed"),
+                ((1, "", reason + "\nthread panicked"), 7, "failed"),
+                ((1, "", "prototype 0, pc 8: an operation that is no statement"), 7, "failed"),
+                ((-11, "", reason), 7, "failed")]):
+            with self.subTest(result=result, mutation=mutation), \
                     mock.patch.object(fuzz_roundtrip, "compile_luau", return_value=b"\x09"), \
                     mock.patch.object(fuzz_roundtrip, "run", side_effect=[(0, "reference", ""), result]):
-                status, _ = fuzz_roundtrip.check(args, [], work / str(index), 2, 1, 0)
+                status, _ = fuzz_roundtrip.check(args, [], work / str(index), 2, 1, 0, mutation)
                 self.assertEqual(status, expected)
                 self.assertFalse((work / str(index) / "output.luau").exists())
 
