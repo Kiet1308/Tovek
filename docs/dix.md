@@ -145,9 +145,16 @@ python scripts/dix.py board --out RUN
 
 Every stage can be stopped and started again; it goes on where it was (a `prepare` that already wrote
 `plan.json` goes on with `check`). `collect` tries inputs that took longer than `--timeout` (60 seconds)
-again each time it is run. Without `--labeled` (a second
-compiler that says which calls it inlined, made by `scripts/inline_oracle.py`) the column of inlined
-calls stays empty.
+again each time it is run.
+
+The column of inlined calls needs a second compiler that says which calls it inlined; without
+`prepare --labeled out/labeled-build/luau-compile` it stays empty:
+
+```sh
+python scripts/inline_oracle.py prepare /path/to/luau out/luau-labeled
+cmake -S out/luau-labeled -B out/labeled-build -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+cmake --build out/labeled-build --target Luau.Compile.CLI --parallel 4
+```
 
 - **A command line tool:** `{input}` is the path of a raw bytecode file, as `luau-compile --binary`
   writes it, with plain opcodes. Add `{output}` if the command writes a file; otherwise its standard
