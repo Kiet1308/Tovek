@@ -6,6 +6,7 @@
 mod walk;
 
 use super::{
+    input::Guarded,
     ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span, operands::clobbered},
     tree::Lines,
 };
@@ -22,7 +23,7 @@ use crate::{
     },
 };
 use std::sync::OnceLock;
-pub(in crate::engine) use walk::{Facts, walk as facts};
+pub(in crate::engine) use walk::{Facts, GUARDED, Refused, walk as facts};
 
 /// A set of operations.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -220,6 +221,8 @@ pub(in crate::engine) struct Program<'a> {
     jumps: Vec<Jump>,
     /// By string: what a global of this name is.
     globals: Vec<u8>,
+    /// Calls the VM had put a copy of the function beside, by where they stand.
+    pub guarded: Vec<Guarded>,
     /// By slot: see [`Self::holds`].
     held: OnceLock<Vec<Option<ProtoId>>>,
 }
@@ -277,6 +280,7 @@ impl<'a> Program<'a> {
             slots: facts.slots,
             jumps: facts.jumps,
             globals: facts.globals,
+            guarded: facts.guarded,
             held: OnceLock::new(),
         };
         this.connect();
