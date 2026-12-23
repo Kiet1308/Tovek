@@ -143,7 +143,7 @@ pub(super) fn script(
     text: &[u8],
     scratch: &mut Vec<u8>,
     memo: Option<&DuplicateMemo>,
-    writer: Option<&OutputWriter>,
+    writer: &OutputWriter,
 ) -> Done {
     let bytecode = match decode(work, text, scratch) {
         Ok(bytecode) => bytecode,
@@ -168,7 +168,7 @@ pub(super) fn script(
             return Done::failed(format!("write source fallback: {error}"));
         }
         if run.verbose {
-            eprintln!("ok {} (source fallback)", work.rel);
+            eprint!("{}", format!("ok {} (source fallback)\n", work.rel));
         }
         let unavailable = run.analysis.map(|_| AnalysisUnavailable {
             code: "source_fallback",
@@ -184,9 +184,10 @@ pub(super) fn script(
     let mut source = source.into_bytes();
     source.push(b'\n');
     let record = record(&source);
-    let written = match writer {
-        Some(writer) if !contained(run, work) => writer.write(&work.output, std::mem::take(&mut source)),
-        _ => write(run, work, &source),
+    let written = if contained(run, work) {
+        write(run, work, &source)
+    } else {
+        writer.write(&work.output, std::mem::take(&mut source))
     };
     if let Err(error) = written {
         return Done::failed(format!("write: {error}"));
@@ -205,7 +206,7 @@ pub(super) fn script(
         }
     }
     if run.verbose {
-        eprintln!("ok {}", work.rel);
+        eprint!("{}", format!("ok {}\n", work.rel));
     }
     Done { outcome: Outcome::Ok, entry, unavailable, record }
 }

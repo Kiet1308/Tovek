@@ -42,6 +42,7 @@ pub fn run_with_cache(
 ) -> i32 {
     let start = Instant::now();
     let options = options.into();
+    size_pool(threads);
 
     let (src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
@@ -85,8 +86,6 @@ pub fn run_with_cache(
         }
     };
     let locked_out_root = generation_lock.output_root();
-    #[cfg(windows)]
-    let _held_directories = publish::HeldDirectories::new(locked_out_root);
     // Every check that can refuse the run (the cache, the output directories)
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
@@ -108,7 +107,20 @@ pub fn run_with_cache(
         None => None,
     };
 
-    if let Err(code) = precreate_dirs(&work) {
+    // A cache that already holds artifacts mostly answers by file: keep that
+    // I/O parallel per file, without a grouping pass reading and hashing
+    // every input first (measured ~3% slower on a warm corpus).
+    let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
+    // The inputs are read while this thread makes the directories, which more
+    // threads would make no faster.
+    let mut groups = None;
+    let made = rayon::in_place_scope(|scope| {
+        if grouped {
+            scope.spawn(|_| groups = Some(Groups::read(&work)));
+        }
+        precreate_dirs(&work)
+    });
+    if let Err(code) = made {
         return code;
     }
     if emit_upvalue_analysis || !work.is_empty() {
@@ -129,8 +141,6 @@ pub fn run_with_cache(
         locked_out_root.join(".tovek-analysis")
     };
 
-    size_pool(threads);
-
     let run = process::Run {
         key,
         options,
@@ -141,7 +151,7 @@ pub fn run_with_cache(
     // The size and hash of what was read of it, and how it went.
     type Row = (Option<(u64, String)>, Done);
     let process = |item: &Work, text: std::io::Result<Vec<u8>>, scratch: &mut Vec<u8>, memo: Option<&DuplicateMemo>,
-                   writer: Option<&OutputWriter>| {
+                   writer: &OutputWriter| {
         match text {
             Ok(text) => {
                 let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
@@ -150,35 +160,8 @@ pub fn run_with_cache(
             Err(error) => (None, Done::failed(format!("read: {error}"))),
         }
     };
-    // A cache that already holds artifacts mostly answers by file: keep that
-    // I/O parallel per file, without a grouping pass reading and hashing
-    // every input first (measured ~3% slower on a warm corpus).
-    let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    let all = |writer: Option<&OutputWriter>| -> Vec<Row> { if grouped {
-        // Schedule each distinct payload/naming context independently, with
-        // no cache or a cold one. Grouping by module hint alone serializes an
-        // entire dump of unrelated ModuleScript.lua files. The per-group memo
-        // verifies exact decoded bytes before reusing an artifact, including
-        // when an input changes between the grouping and processing reads.
-        // Options, decode key, analysis mode and executable are fixed for this
-        // invocation; kind and module hint supply the remaining context.
-        // No lock is held during computation, which can itself enter Rayon.
-        // Grouping reads every input once, but keeps its bytes only within
-        // `PRELOAD_BUDGET`: the rest is read again where its group runs, so
-        // memory does not grow with the folder.
-        let preloaded = std::sync::atomic::AtomicUsize::new(0);
-        let (texts, payloads): (Vec<_>, Vec<_>) = work.par_iter().map_init(Vec::new, |scratch, item| {
-            let text = std::fs::read(&item.input);
-            let payload = text.as_ref().ok().map(|text| payload_key(text, scratch));
-            let keep = text.as_ref().map_or(true, |bytes| {
-                let before = preloaded.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
-                before + bytes.len() <= PRELOAD_BUDGET
-            });
-            (std::sync::Mutex::new(keep.then_some(text)), payload)
-        }).unzip();
-        let groups = duplicate_groups(&work, &payloads);
-        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect::<Vec<_>>();
-        let grouped = luau_lifter::par_by_size(&sizes, |at| {
+    let all = |writer: &OutputWriter| -> Vec<Row> { if let Some(Groups { texts, groups, sizes }) = &groups {
+        let grouped = luau_lifter::par_by_size(sizes, |at| {
             let group = &groups[at];
             let mut b64 = Vec::new();
             let memo = DuplicateMemo::default();
@@ -196,11 +179,7 @@ pub fn run_with_cache(
     } else {
         work.par_iter().map_init(Vec::new, |b64, item| process(item, std::fs::read(&item.input), b64, None, writer)).collect()
     } };
-    let (mut outcomes, mut unwritten) = if rayon::current_num_threads() > 1 {
-        OutputWriter::scope(|writer| all(Some(writer)))
-    } else {
-        (all(None), Default::default())
-    };
+    let (mut outcomes, mut unwritten) = OutputWriter::scope(all);
     for (item, row) in work.iter().zip(&mut outcomes) {
         if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
             row.1.outcome = Outcome::Fail(format!("write: {error}"));
@@ -362,6 +341,41 @@ struct FolderDiagnostic {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<Vec<DecompileDiagnostic>>,
+}
+
+/// The inputs read once, and those that look the same put together. Each
+/// distinct payload and naming context is scheduled independently, with no
+/// cache or a cold one: grouping by module hint alone would serialize an entire
+/// dump of unrelated ModuleScript.lua files. The memo of a group verifies exact
+/// decoded bytes before reusing an artifact, including when an input changes
+/// between two reads. Options, decode key, analysis mode and executable are
+/// fixed for a run; kind and module hint supply the remaining context. No lock
+/// is held during computation, which can itself enter Rayon.
+struct Groups {
+    /// Only within [`PRELOAD_BUDGET`]: the rest is read again where its group
+    /// runs, so memory does not grow with the folder.
+    texts: Vec<std::sync::Mutex<Option<std::io::Result<Vec<u8>>>>>,
+    groups: Vec<Vec<usize>>,
+    /// How long the payload of each group is.
+    sizes: Vec<usize>,
+}
+
+impl Groups {
+    fn read(work: &[Work]) -> Self {
+        let preloaded = std::sync::atomic::AtomicUsize::new(0);
+        let (texts, payloads): (Vec<_>, Vec<_>) = work.par_iter().map_init(Vec::new, |scratch, item| {
+            let text = std::fs::read(&item.input);
+            let payload = text.as_ref().ok().map(|text| payload_key(text, scratch));
+            let keep = text.as_ref().map_or(true, |bytes| {
+                let before = preloaded.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                before + bytes.len() <= PRELOAD_BUDGET
+            });
+            (std::sync::Mutex::new(keep.then_some(text)), payload)
+        }).unzip();
+        let groups = duplicate_groups(work, &payloads);
+        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect();
+        Self { texts, groups, sizes }
+    }
 }
 
 /// Input bytes kept from the grouping read for the decompile pass.

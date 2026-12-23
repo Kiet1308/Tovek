@@ -54,7 +54,8 @@ fn write_manifest_of(
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
     let run = process::Run { key: 1, options: EngineOptions::default(), verbose: false, analysis, cache: None };
-    process::script(&run, work, &std::fs::read(&work.input).unwrap(), &mut Vec::new(), None, None)
+    let text = std::fs::read(&work.input).unwrap();
+    OutputWriter::scope(|writer| process::script(&run, work, &text, &mut Vec::new(), None, writer)).0
 }
 
 #[test]
@@ -1151,7 +1152,7 @@ fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
     // required padding. All wrappers must fail even with a matching decoded
     // artifact already in the memo, and repeated failures remain isolated.
     for text in [b"YR==".as_slice(), b"-- duplicate\nY R==\n", b"YQ", b"bad!"] {
-        let done = process::script(&run, &work, text, &mut scratch, Some(&memo), None);
+        let (done, _) = OutputWriter::scope(|writer| process::script(&run, &work, text, &mut scratch, Some(&memo), writer));
         assert!(matches!(done.outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
         assert!(done.entry.is_none() && done.unavailable.is_none() && done.record.is_none());
         assert!(!work.output.exists());

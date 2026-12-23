@@ -72,6 +72,7 @@ pub fn run(
         return 2;
     }
 
+    size_pool(threads);
     let (_src_root, out_root, mut work, discovery_failures) = match build_work(src, out) {
         Ok(t) => t,
         Err(code) => return code,
@@ -104,8 +105,6 @@ pub fn run(
             return 2;
         }
     }
-    size_pool(threads);
-
     let settings = Run { key, options, verbose: false, analysis: None, cache: None };
     let mut records: Vec<FileRecord> = work
         .par_iter()

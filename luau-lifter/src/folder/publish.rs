@@ -42,6 +42,9 @@ pub(super) fn prepare_analysis_root(out_root: &Path) -> Result<PathBuf, String> 
 }
 
 pub(super) struct GenerationLock {
+    // Goes first: the next run may begin when the file is unlocked.
+    #[cfg(windows)]
+    _held: HeldDirectories,
     _file: File,
     // On Windows this handle denies delete-sharing for the output root, so the
     // path cannot be renamed and recreated around the held lock file.
@@ -98,6 +101,8 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
     #[cfg(not(windows))]
     validate_existing_output_chain(&canonical_root, &lock_path)?;
     Ok(GenerationLock {
+        #[cfg(windows)]
+        _held: HeldDirectories::new(&canonical_root),
         _file: file,
         _root_directory: root_directory,
         output_root: canonical_root,
@@ -282,44 +287,47 @@ fn open_unaliased(path: &Path) -> Option<std::fs::File> {
     }
 }
 
-/// No directory under the output root may be a symbolic link, as on Windows,
-/// where each is opened without following a reparse point: a link could make
-/// two outputs one file (`out/B -> out/A`) or lead out of the root.
+/// Makes `dir`, the output root or one below it, whose parent is there. None
+/// below the root may be a symbolic link, as on Windows, where each is opened
+/// without following a reparse point: a link could make two outputs one file
+/// (`out/B -> out/A`) or lead out of the root.
 #[cfg(not(windows))]
-fn reject_directory_links(root: &Path, dir: &Path) -> std::io::Result<()> {
-    let relative = dir.strip_prefix(root).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "output directory outside the output root")
-    })?;
-    let mut path = root.to_path_buf();
-    for component in relative.components() {
-        path.push(component);
-        if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("output directory {} is a symbolic link", path.display()),
-            ));
-        }
+fn make_directory(root: &Path, dir: &Path) -> std::io::Result<()> {
+    if dir == root {
+        return std::fs::create_dir_all(dir);
     }
-    Ok(())
+    match std::fs::create_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let found = std::fs::symlink_metadata(dir)?.file_type();
+            if found.is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("output directory {} is a symbolic link", dir.display()),
+                ));
+            }
+            if found.is_dir() { Ok(()) } else { Err(error) }
+        }
+        result => result,
+    }
 }
 
-/// Pre-create every unique parent directory single-threaded, so the parallel
-/// phase only ever writes files (no concurrent `create_dir_all` race).
+/// Makes and checks every directory the outputs need, each once, before the
+/// first output is written.
 pub(super) fn precreate_dirs(work: &[Work]) -> Result<(), i32> {
-    let mut dirs: HashSet<(&Path, &Path)> = HashSet::new();
+    let mut made: HashSet<&Path> = HashSet::new();
     for w in work {
-        if let Some(parent) = w.output.parent() {
-            dirs.insert((&w.output_root, parent));
-        }
-    }
-    for (root, dir) in dirs {
-        #[cfg(windows)]
-        let result = windows::ensure_directory(root, dir);
-        #[cfg(not(windows))]
-        let result = std::fs::create_dir_all(dir).and_then(|()| reject_directory_links(root, dir));
-        if let Err(e) = result {
-            eprintln!("error: create dir {}: {e}", dir.display());
-            return Err(2);
+        let folders = w.output.parent().into_iter().flat_map(Path::ancestors);
+        // Those that no earlier output had need of, the outermost last.
+        let new: Vec<&Path> = folders.take_while(|&dir| dir.starts_with(&w.output_root) && made.insert(dir)).collect();
+        for dir in new.into_iter().rev() {
+            #[cfg(windows)]
+            let result = windows::ensure_directory(&w.output_root, dir);
+            #[cfg(not(windows))]
+            let result = make_directory(&w.output_root, dir);
+            if let Err(e) = result {
+                eprintln!("error: create dir {}: {e}", dir.display());
+                return Err(2);
+            }
         }
     }
     Ok(())
