@@ -301,9 +301,11 @@ class Points(unittest.TestCase):
         items = dict(ITEMS, module=files)
         rows = {label: dict(row(0), names=dict.fromkeys(files, 0.5), struct={name: lead if "one" in name else 0.5 for name in files})
                 for label, lead in (("a", 0.9), ("b", 0.5))}
-        with mock.patch.object(dix, "ROUNDS", 400):
+        with mock.patch.object(dix, "ROUNDS", 400), mock.patch.object(dix, "totals", side_effect=dix.totals) as totals:
             dix.uncertainty(rows, items, 1)
         self.assertEqual([rows[name]["ranks"] for name in "ab"], [[1, 2], [1, 2]])
+        for call in totals.call_args_list:
+            self.assertEqual(len({call.args[1]["module"][name] for name in files if "one" in name}), 1)
 
 
 class Score(unittest.TestCase):
