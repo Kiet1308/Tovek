@@ -5,9 +5,29 @@
 
 use super::*;
 use crate::{builtins, deserializer::constant::Constant, engine::print};
+use rustc_hash::FxHashMap;
 
 /// The builtin that makes a vector.
 const VECTOR: u8 = 54;
+
+/// With the prototype, the function of a call the VM had put a copy beside,
+/// until all functions are there.
+const LATER: u32 = 1 << 31;
+
+/// Find the functions of those calls and count them. What stays without one
+/// calls a function of another script.
+pub(super) fn finish(tree: &mut Tree) {
+    let mut made: FxHashMap<u32, usize> = FxHashMap::default();
+    for (at, function) in tree.functions.iter().enumerate() {
+        made.entry(function.proto).or_insert(at);
+    }
+    for (_, called) in tree.restored.iter_mut().filter(|(_, called)| called.0 & LATER != 0) {
+        *called = made.get(&(called.0 & !LATER)).map_or(NO_FUNCTION, |&at| FnId(at as u32));
+        if let Some(helper) = tree.functions.get_mut(called.index()) {
+            helper.restored += 1;
+        }
+    }
+}
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
@@ -51,7 +71,8 @@ impl Builder<'_, '_> {
         call
     }
 
-    /// The function of a call the VM had put a copy beside.
+    /// The function of a call the VM had put a copy beside. It may be made
+    /// later: [`Workspace::finish`] looks for it.
     fn guarded(&mut self, id: OpId, callee: Id) -> Option<FnId> {
         let calls = &self.program.guarded;
         if calls.is_empty() {
@@ -61,11 +82,11 @@ impl Builder<'_, '_> {
         let proto = calls[calls.binary_search_by_key(&at, |call| (call.caller, call.pc)).ok()?].callee;
         // Two functions with the same code do the same: a copy fits both.
         let code = |proto: usize| &self.program.chunk.functions[proto].instructions;
-        if self.known(callee).is_some_and(|known| known.index() != proto && code(known.index()) != code(proto)) {
+        let known = self.known(callee).map(ProtoId::index);
+        if known.is_some_and(|known| proto.is_none_or(|proto| known != proto && code(known) != code(proto))) {
             self.fail(id, "a copy of another function than the one that is called");
         }
-        let function = self.tree.functions.iter().position(|function| function.proto as usize == proto);
-        Some(FnId(function.unwrap_or(0) as u32))
+        Some(known.or(proto).map_or(NO_FUNCTION, |proto| FnId(LATER | proto as u32)))
     }
 
     /// A call put back over the copy of the function.

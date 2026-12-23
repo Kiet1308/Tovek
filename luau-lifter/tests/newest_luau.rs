@@ -59,14 +59,32 @@ fn loops_the_vm_cut_open_are_loops() {
     }
 }
 
-/// A guard whose copy is nothing the script has is refused, not left out.
+/// The VM copies functions of other scripts too. The call is all there is of
+/// one, and no function here is said to be called there.
 #[test]
-fn a_copy_of_an_unknown_function_is_refused() {
+fn copies_of_functions_from_elsewhere_are_calls() {
+    let source = decompile(include_bytes!("fixtures/guarded_calls_elsewhere.luaubc"));
+    for part in [
+        "\tlocal lerped = Library.lerp(a, b, 0.5) -- inferred equivalent call\n",
+        "\treturn lerped * Library.sign(lerped) -- inferred equivalent call\n",
+        // This one is made below the function that calls it.
+        "\t\tsum += plain(p + i) -- inferred equivalent call\n",
+        "\tlocal function plain(p2) -- 1 equivalent call inferred from this helper\n",
+    ] {
+        assert!(source.contains(part), "{part}{source}");
+    }
+    assert_eq!(source.matches("from this helper").count(), 1, "{source}");
+}
+
+/// A guard whose copy does something else than the function it is for is
+/// refused, not left out.
+#[test]
+fn a_changed_copy_is_refused() {
     let mut bytecode = include_bytes!("fixtures/guarded_calls.luaubc").to_vec();
     // JUMPIFNOTLT and MUL: the area in the copy, behind the comparison of its sides.
     let at = bytecode.windows(12).rposition(|words| words[0] == 32 && words[8] == 35).expect("a comparison before a product");
     bytecode[at + 8] = 33;
     let refused = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 1, None, Default::default());
-    let message = refused.expect_err("another function");
+    let message = refused.expect_err("something else");
     assert!(message.contains("the VM copied a function there"), "{message}");
 }
