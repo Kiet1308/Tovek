@@ -303,7 +303,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 Err(_) if self.order.stuck => return,
                 Err(Again::From(from)) if self.careful => {
                     let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
-                    self.top = self.order.waiting[waited].below;
+                    // Of an assignment with several targets nothing came to wait
+                    // from there on: then it is the last of all, or `NOBODY`.
+                    let below = self.order.waiting.get(waited).map(|waiting| waiting.below);
+                    self.top = below.unwrap_or((waited as u32).wrapping_sub(1));
                     self.order.waiting.truncate(waited);
                     self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
                     self.decided = self.decided.min(from);
