@@ -108,8 +108,7 @@ impl Flow<'_, '_> {
         work.others.clear();
         work.wholes.clear();
         work.back.clear();
-        work.barrier.clear();
-        work.barrier.resize(count + 1, false);
+        refill(&mut work.barrier, count + 1, false);
         work.barrier[count] = true;
         for (at, block) in ir.blocks.iter().enumerate() {
             let step = ir.op(OpId(block.ops.end - 1));
@@ -133,8 +132,7 @@ impl Flow<'_, '_> {
         work.back.sort_unstable_by_key(|&(head, latch)| (head, std::cmp::Reverse(latch)));
         work.parts.clear();
         work.parts.resize(count, Part::of(0));
-        work.starts.clear();
-        work.starts.resize(count, 0);
+        refill(&mut work.starts, count, 0);
         for block in (0..count as u32).rev() {
             if !ir.blocks[block as usize].live {
                 self.work.parts[block as usize] = Part::of(block);

@@ -346,7 +346,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
             let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
-            Some(Box::new(Side::new(self.program, ir)))
+            Some(Box::new(Side::new(self.program, *ir)))
         }).as_deref()
     }
 
@@ -404,7 +404,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             let side = match calls {
                 Some(calls) => self.again[id.index()].get_or_init(|| match whole {
-                    Some(whole) => Some(Box::new(Side::new(program, whole.with(program, id, calls)))),
+                    Some(whole) => Some(Box::new(Side::new(program, *whole.with(program, id, calls)))),
                     None => self.build(id, calls).map(Box::new),
                 }).as_deref(),
                 // The compiler may have copied what it calls, along with it.
@@ -436,7 +436,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         'a: 'l,
     {
         let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
-        Some(Side::new(self.program, ir))
+        Some(Side::new(self.program, *ir))
     }
 
     /// Whether a function has code on a line where a copy can start.
@@ -838,7 +838,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         self.ahead.clear();
         // Of functions that do the same: those that are done, and those that fit.
         let (mut turns, mut alike, mut fits) = (0, Vec::new(), Vec::new());
-        for start in starts.at(line, own).filter(|start| start.helper < id) {
+        let mut row = starts.at(line, own);
+        // Those of the functions behind this one come last.
+        while let Some(start) = row.next().filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
             if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
@@ -855,11 +857,13 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             // Of many functions that do the same the first from each scope is
             // enough: a script may have thousands.
             turns += 1;
-            let like = (turns > SOME && !self.lines && !again).then(|| {
+            let like_of = |start: &Start| {
                 let site = self.site(start.helper).map(|site| site.home);
                 (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
-            });
-            if like.is_some_and(|like| alike.contains(&like)) {
+            };
+            let like = (turns > SOME && !self.lines && !again).then(|| like_of(start));
+            if let Some(like) = like.filter(|like| alike.contains(like)) {
+                row.leave_out(|other| other.helper < id && like_of(other) == like);
                 continue;
             }
             let note = |alike: &mut Vec<_>| alike.extend(like.filter(|_| alike.len() < SOME));

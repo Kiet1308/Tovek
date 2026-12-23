@@ -25,7 +25,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             WORK.with_borrow_mut(|work| {
                 for id in 0..chunk.functions.len() as u32 {
                     let ir = ssa::build(&program, ProtoId(id), &[], work).map_err(|fault| fault.reason)?;
-                    work.recycle(ir);
+                    work.recycle(*ir);
                 }
                 Ok(String::new())
             })
@@ -55,7 +55,7 @@ pub(super) fn functions<'a>(
         let ir = ssa::build(&program, ProtoId(id), &[], &mut workspace)
             .map_err(|fault| format!("prototype {id}, pc {}: {}", fault.pc.0, fault.reason))?;
         out += &show(&program, &ir).map_err(|error| format!("prototype {id}: {error}"))?;
-        workspace.recycle(ir);
+        workspace.recycle(*ir);
     }
     Ok(out)
 }
