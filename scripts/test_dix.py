@@ -258,7 +258,12 @@ class World(unittest.TestCase):
         for text in ("math.random", "math.randomseed"):
             self.assertNotIn(text.split(".")[1], dix.DRIVER[dix.DRIVER.index("math ="):dix.DRIVER.index("vector =")].split())
         self.assertIn('string = "byte char len sub"', dix.DRIVER)
-        self.assertIn("not folded[name]", dix.DRIVER)
+        self.assertIn('table = "pack unpack move"', dix.DRIVER)
+        self.assertIn("not silent[name]", dix.DRIVER)
+
+    def test_the_order_of_a_table_is_no_behavior(self):
+        self.assertIn("next = function(t, key)", dix.DRIVER)
+        self.assertIn("pairs = function(t)", dix.DRIVER)
 
     def test_both_worlds_know_vector3(self):
         for driver in (dix.DRIVER, dix.FUZZ_DRIVER):
