@@ -108,6 +108,7 @@ read: in all of them the output does something else than the program.
 | 2026-12-23 | So were `table.pack`, `table.unpack` and `table.move`, though `{ f() }` and `table.pack(f())` do the same | The same |
 | 2026-12-23 | The order in which `pairs` and `next` visit a table, which Luau does not promise, showed in the record: fields written in another order counted as another behavior | The test world visits every table in one fixed order |
 | 2026-12-23 | Generated programs asked for things that change with the level even in the source (which closures are one object, what `debug.info` sees) | Such inputs are left out, and the generator no longer makes them |
+| 2026-12-23 | Generated programs of the trial round of version 2 printed the table key `0` with its sign, though `0` and `-0` are one key | They print it without |
 | 2026-12-22 | Block comments counted as lines of code | They do not |
 
 ## Run it

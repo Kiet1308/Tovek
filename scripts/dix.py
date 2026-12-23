@@ -437,6 +437,13 @@ def freeze(args):
 
 # ---------------------------------------------------------------- prepare
 
+def program(seed, size):
+    """(text, families) of a generated program. It prints a table's key 0
+    without a sign: 0 and -0 are one key, whichever was written first."""
+    units, families = generate(seed, size)
+    return source_of(units).replace("describe(key)", "describe(if key == 0 then 0 else key)"), families
+
+
 def prepare(args):
     out, frozen = args.out, args.out / "freeze.json"
     if (out / "plan.json").exists():
@@ -495,9 +502,9 @@ def prepare(args):
     def generated_job(number):
         seed = random.Random(f"{args.seed}:{number}").getrandbits(48)
         size = SIZES[number % len(SIZES)]
-        units, families = generate(seed, size)
+        source, families = program(seed, size)
         text = out / "work" / f"fuzz{seed}.luau"
-        put(text, source_of(units).encode())
+        put(text, source.encode())
         level, debug = random.Random(seed).choice(LEVELS)
         raw = bench.compile(text, level, debug, vector=True)
         reference = raw and bench.generated(bench.input(stash(raw)))

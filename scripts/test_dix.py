@@ -350,8 +350,9 @@ class World(unittest.TestCase):
         plain = [source_of(generate(seed)[0]) for seed in range(60)]
         self.assertTrue(any("debug.info" in text for text in plain))
         for seed in range(60):
-            units, families = generate(seed, 4)
-            self.assertNotIn("debug.info", source_of(units))
+            text, families = dix.program(seed, 4)
+            self.assertNotIn("debug.info", text)
+            self.assertIn("describe(if key == 0 then 0 else key)", text)
             self.assertFalse({"frames", "closure-identity"} & set(families))
         self.assertLess(3 * sum(map(len, plain)), sum(len(source_of(generate(seed, 16)[0])) for seed in range(60)))
 
