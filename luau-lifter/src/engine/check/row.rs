@@ -219,10 +219,11 @@ impl Checker<'_, '_> {
             filled.keyed += 1;
         }
         self.work.filled[literal.index()] = filled;
+        let raises = raises(self, id);
         let below = self.takes(id, 1)?;
         let top = self.work.stack.last_mut().filter(|top| top.what == value | FILLS)?;
         top.depth = top.depth.max(below.depth + 1);
-        top.acts = true;
+        top.acts |= below.acts || raises;
         if done {
             top.what = value;
         }
@@ -230,7 +231,7 @@ impl Checker<'_, '_> {
             return None;
         }
         self.row.acting += u32::from(values::acts(op));
-        if raises(self, id) {
+        if raises {
             self.row.clock.done = values::when(id) + values::DONE;
         }
         if done && made == LOP_NEWTABLE { self.sized(table, entries, filled.keyed as usize).ok() } else { Some(()) }

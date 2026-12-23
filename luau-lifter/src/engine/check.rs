@@ -172,6 +172,8 @@ struct Checker<'x, 'a> {
     /// Operations that do something: how many there are and how many ran.
     acting: u32,
     acted: u32,
+    /// Entries of tables among them that nobody can notice.
+    quiet: u32,
     /// Ways out of blocks: how many there are and how many led on.
     leaving: u32,
     led: u32,
@@ -219,6 +221,7 @@ pub(in crate::engine) fn check(
         nodes: 0,
         acting: 0,
         acted: 0,
+        quiet: 0,
         leaving: 0,
         led: 0,
         wrong: std::cell::Cell::new(Pc(0).fault("")),

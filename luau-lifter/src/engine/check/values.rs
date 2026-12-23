@@ -108,9 +108,9 @@ impl Checker<'_, '_> {
             // but the bytecode has it already.
             LOP_AND | LOP_OR => {
                 late |= self.operand(id, 0)?;
-                let acted = self.acted;
+                let noticed = self.acted - self.quiet;
                 late |= self.operand(id, 1)?;
-                if self.acted != acted {
+                if self.acted - self.quiet != noticed {
                     return self.fault(id, "an operand that may not run");
                 }
             }
