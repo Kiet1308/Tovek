@@ -23,7 +23,7 @@ for index, row in rows do
 end
 Signal.connect(
 	settings.Name,
-	clamp(settings.Speed, rows[1], rows[2])
+	clamp(settings.Speed, rows[1] + 1, rows[2])
 )
 Signal.connect("stop", function() return settings end)
 

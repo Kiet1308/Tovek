@@ -8,6 +8,7 @@
 //! to the next. Blocks stand in bytecode order; the labels are those the
 //! source had, with Luau's jump threading undone.
 
+mod asks;
 mod decode;
 pub(in crate::engine) mod dump;
 mod graph;
@@ -27,6 +28,7 @@ use crate::{
     op_code::OpCode::{self, *},
 };
 pub(in crate::engine) use crate::instruction::Word;
+pub(in crate::engine) use asks::Asks;
 use graph::Registers;
 use labels::Jump;
 
@@ -460,6 +462,8 @@ pub(in crate::engine) struct Ir<'a> {
     pub held: &'a [(ProtoId, u8)],
     /// The words that have a line of a function Luau copied.
     pub foreign: Vec<Foreign>,
+    /// Whether a test in it has an answer.
+    pub asks: Asks,
 }
 
 /// The words of a copy, and those behind it up to where the compiler set
@@ -593,6 +597,9 @@ impl Ir<'_> {
 /// Numbers no builtin has, for the two with a fast path of their own.
 pub(in crate::engine) const PCALL: u8 = 254;
 pub(in crate::engine) const XPCALL: u8 = 255;
+
+/// Why a function is not planned yet: see [`Ir::asks`].
+pub(in crate::engine) const ASKS: &str = "tests that the function answers itself";
 
 /// [`Block::lands`] of a plain `return`, and of falling off the end.
 pub(in crate::engine) const END: u32 = 1 << 31;
@@ -802,6 +809,11 @@ pub(in crate::engine) struct Workspace {
     entered: Vec<restore::Entered>,
     /// The tables of CONSTRUCT that are not done, and what will be called.
     constructs: Vec<(OpId, values::Held)>,
+    /// The tests that might have an answer.
+    suspects: Vec<asks::Suspect>,
+    /// By register, see [`asks::Tested`]. `turn` tells functions apart.
+    tested: Box<[asks::Tested]>,
+    turn: u32,
     next_range: usize,
     next_entered: usize,
     /// The next word where a range begins or a place is noted.
@@ -813,7 +825,7 @@ pub(in crate::engine) struct Built(Box<Ir<'static>>);
 
 macro_rules! own {
     ($of:expr, $($name:ident),+) => {
-        Ir { $($name: $of.$name,)+ joins: $of.joins, ..Ir::default() }
+        Ir { $($name: $of.$name,)+ joins: $of.joins, asks: $of.asks, ..Ir::default() }
     };
 }
 
@@ -922,6 +934,11 @@ pub(in crate::engine) fn build<'a>(
         ir.ranges = &[];
     }
     let regs = work.regs.take().unwrap_or_default();
+    work.suspects.clear();
+    work.turn = work.turn.wrapping_add(1);
+    if work.tested.is_empty() {
+        work.tested = vec![asks::Tested::NONE; 256].into();
+    }
     let mut builder = Builder {
         program,
         function,
@@ -946,6 +963,9 @@ pub(in crate::engine) fn build<'a>(
     builder.graph()?;
     builder.values()?;
     builder.constructed()?;
+    if !builder.work.suspects.is_empty() {
+        builder.ir.asks = builder.answers();
+    }
     builder.trim_ranges();
     builder.ir.place_calls(function.line_defined as u32);
     let Builder { ir, work, regs, .. } = builder;

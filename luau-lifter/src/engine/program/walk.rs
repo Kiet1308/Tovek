@@ -357,7 +357,7 @@ impl<'c> Walk<'c> {
         let Some(lines) = &self.function.lines else { return (Span::between(start, start), false) };
         let own = self.id as u32 + 1;
         let (mut base, mut offset, mut shares) = (0i32, 0u8, false);
-        for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(lines.steps) {
+        for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(&*lines.steps) {
             base = base.wrapping_add(i32::from_le_bytes(*step));
             if !(0..=LAST_LINE).contains(&base) {
                 offset = words.iter().fold(offset, |sum, &delta| sum.wrapping_add(delta));

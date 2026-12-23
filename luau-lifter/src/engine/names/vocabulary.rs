@@ -103,7 +103,7 @@ vocabulary! {
     Destroying, Humanoid, ClassName, Parent, Position, Size, Name, Transparency, Enabled, Color, Material,
     Orientation, Rotation, Velocity, Massless, CanQuery, CanTouch, UserInputType, UserInputState, KeyCode,
     RepeatCount, Reverses, Time, DelayTime, EasingStyle, EasingDirection, data, R, G, B, X, Y, Z, tweenInfo, seconds,
-    New, Add, __index, step, limit, n, props, guiObject, r#fn = "fn", kind, ConnectParallel, goal,
+    New, Add, __index, step, limit, node, config, n, props, guiObject, r#fn = "fn", kind, ConnectParallel, goal,
     r#typeof = "typeof", r#type = "type", warn, Error, Warn, pairs, doCleanup, peek, __init, init, constructor,
     sequence, options, gui, items, object, t, __newindex, __eq, __lt, __le, __add, __sub, __mul, __div, __idiv, __mod,
     __pow, __concat, a, r#use = "use", i, k, item, Enum, _ENV, _G, _VERSION, assert, bit32, debug, game, getfenv,

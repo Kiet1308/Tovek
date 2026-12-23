@@ -16,7 +16,7 @@ For a failure, locate the row by `group` and `case`. The retained directory cont
 
 ## Captured reads after call recovery
 
-Keep the small regression in `luau-lifter/tests/fixtures/inlined_capture_before_return.luau` and its O2g1 bytecode together. The helper writes to the first returned local. The later read must observe the write even when the helper declaration was temporarily detached for matching.
+Keep the small regression in `luau-lifter/tests/fixtures/inlined_capture_before_return.luau` and its O2g1 bytecode together. The helper writes to the first returned local. The later read must observe the write.
 
 The separate order check generates 17 use sites, three cell behaviors and two declaration forms. It covers all three input debug levels at O2 and recompiles the output at O0, O1 and O2. These 918 VM comparisons are separate from the call-recovery score. A read-only capture still permits the short form when safe.
 
@@ -74,16 +74,8 @@ python3 scripts/check_record_helpers.py --luau "$LUAU" \
 
 ## Inspecting a decision
 
-Use `--stats-json <file>` and inspect `scripts[].engine.closed_helpers[]`. Each decision identifies its caller, attempt and eligible competitors. A successful decision lists the chosen prototypes in `committed` and a matching row per choice in `matches`. An omitted decision accrues to `omitted_helper_decisions`.
+- `--stats-json <file>` counts the calls put back, by the function they call (`calls_by_helper`) and also by the function they stand in and the arguments written (`calls_by_owner`).
+- `--emit-binding-provenance` in folder mode says of each such call where it stands in the text and which prototype it calls.
+- `cargo run --release -p luau-lifter --example lab -- calls LIST` prints for each file of a list which code was taken for a copy of which function. The rules for that, and why each is safe, are at the top of the files in `luau-lifter/src/engine/calls/`.
 
-- `arguments` lists zero-based caller parameter slots, the ordinal of each eager evaluation, or a literal marker. The report does not retain literal payloads.
-- `equivalent_unread_argument` means the emitter placed a callback in the helper's only unread slot. This requires the caller's reserved result register, a transition to a private helper line, a complete single result and verified event replay. Original arity remains unknown. A separate statement with a discarded result stays separate.
-- `argument_schedule` covers a closed helper on a shared line or in stripped code. The caller evaluates callbacks into consecutive registers above a reserved result. The body then reads those inputs out of order, repeatedly, or under a conditional. The checker matches each register read and write under substitution, verifies the operation sequence and independently replays effects and results. Multiple matching declarations prevent selection. Ordinary left-to-right evaluation alone supplies insufficient evidence.
-- `reserved_result_copy` covers a loop reduction, a conditional update or a sequence of effects followed by a single copy into the reserved return register. The original and copied bodies must agree on each operation, branch displacement and mapped slot. A final move alone never qualifies.
-- `retained_intermediate` requires a straight-line calculation that keeps a field read or an earlier arithmetic result below another temporary. The mapped operands and effect replay must agree throughout.
-- `reserved_unread_argument` is an equivalent placement in stripped code or on a shared line. The reserved callback result has no read in the expanded body. Reject a competing layout even if it lacks the formal slot needed to present the callback. As with `equivalent_unread_argument`, the exact original arity is unknown.
-- `results` records whether the caller took all results, projected the first, required a scalar expression or discarded the result.
-- `embedded_pcs` is a half-open interval in the caller's VM instruction words, including auxiliary words. A closure replacement records the common `child_prototype`. A `retained_read_pc` remains outside the helper and may invoke an index metamethod.
-- `closure_capture` identifies a link proved without a local debug interval. Both functions create a fresh closure of the same child prototype. Its ordered by-value captures must recover every formal exactly once, and the caller must move that closure to the live result slot. A second possible owner, a mutable reference or a different child prevents this proof. The VM suite checks both stripped and named functions, and independently decodes their capture lists.
-
-Final source counts come from the emitter. Later passes may remove a committed expression. The observations cover the generated programs and their supplied drivers. A match does not establish equivalence for every possible environment. Absence of an identical negative example is insufficient to establish unique historical source.
+A match does not establish equivalence for every possible environment. Absence of an identical negative example is insufficient to establish unique historical source.

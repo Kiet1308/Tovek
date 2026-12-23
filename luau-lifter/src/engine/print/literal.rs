@@ -141,12 +141,15 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     /// shown.
     fn quoted(&mut self, text: &[u8], valid: bool) -> Print {
         self.has_room(text)?;
-        self.byte(b'"');
+        // `'<a href="'` needs no backslash.
+        let quote = if text.contains(&b'"') && !text.contains(&b'\'') { b'\'' } else { b'"' };
+        self.byte(quote);
         // A character of several bytes takes one column.
         let mut wide = if valid { text.iter().filter(|&&byte| continues(byte)).count() } else { 0 };
         let mut done = 0;
         let mut at = 0;
-        while let Some(shown) = text[at..].iter().position(|&byte| stops(byte) || !valid && byte >= 0x80) {
+        let stops = |&byte: &u8| stops(byte) && (byte != b'"' || byte == quote) || !valid && byte >= 0x80;
+        while let Some(shown) = text[at..].iter().position(stops) {
             at += shown;
             let mut end = at + 1;
             if valid && text[at] >= 0x80 {
@@ -164,7 +167,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             (at, done) = (end, end);
         }
         self.out.extend_from_slice(&text[done..]);
-        self.byte(b'"');
+        self.byte(quote);
         self.widen(wide);
         Ok(())
     }

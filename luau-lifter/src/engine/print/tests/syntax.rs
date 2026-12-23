@@ -404,10 +404,10 @@ fn length_is_no_depth() {
         }
         b.0.borrow_mut().tree.expr_lines[right.index()].own = Lines::at(3);
         let text = b.print(&all);
-        // Of `a` and `b` a line for every operand, of `d` one less, two for
-        // every arm, `c`, and the `end`.
+        // Of `a` a line for every operand and of `d` one less, of `b` one for as
+        // many as fit, two for every arm, `c`, and the `end`.
         let blank = text.matches("\n\n").count();
-        assert_eq!(text.lines().count() - blank, 2 * (COUNT + 1) + COUNT + 2 * COUNT + 2);
+        assert_eq!(text.lines().count() - blank, (COUNT + 1) + (COUNT + 1).div_ceil(23) + COUNT + 2 * COUNT + 2);
     };
     std::thread::Builder::new().stack_size(512 << 10).spawn(run).unwrap().join().unwrap();
 }
@@ -448,5 +448,7 @@ fn the_deepest_program_fits_a_small_stack() {
         let body = [b.give(&[deep]), b.give(&[sum])];
         assert!(b.print(&body).ends_with(')'));
     };
-    std::thread::Builder::new().stack_size(1 << 20).spawn(run).unwrap().join().unwrap();
+    // Code that nothing optimized takes several times as much.
+    let stack = if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(run).unwrap().join().unwrap();
 }

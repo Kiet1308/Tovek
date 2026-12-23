@@ -387,6 +387,8 @@ pub(in crate::engine) struct Function {
     pub ends: bool,
     /// How many places call it where the compiler had copied it.
     pub restored: u32,
+    /// What its code would have done that never runs, one above the text's index.
+    pub left_out: u32,
 }
 
 impl Class {

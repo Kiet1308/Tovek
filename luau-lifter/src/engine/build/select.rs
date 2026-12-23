@@ -86,6 +86,41 @@ impl Builder<'_, '_> {
         id
     }
 
+    /// `x >= low and x < high`: both ends of a range are asked of `x`. It is
+    /// read by the comparison itself, whichever side it stands on.
+    fn face_one_side(&mut self, operands: &[Id]) {
+        let first = self.local_of(VarId(0));
+        // The two sides, if they are own variables, and whether `left` is the less.
+        let compared = |tree: &Tree, id: Id| match tree.expr(id) {
+            Expr::Binary { op: op @ (Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual), left, right } => {
+                let own = |id| match tree.expr(id) {
+                    Expr::Local(local) if local >= first => Some(local),
+                    _ => None,
+                };
+                Some((own(left), own(right), matches!(op, Binary::Less | Binary::LessEqual)))
+            }
+            _ => None,
+        };
+        for pair in operands.windows(2) {
+            let (Some(one), Some(other)) = (compared(self.tree, pair[0]), compared(self.tree, pair[1])) else { continue };
+            // Turned, both have the same sense and so the other way.
+            let turned = match (one, other) {
+                _ if one.2 != other.2 => continue,
+                ((Some(x), ..), (_, Some(y), _)) if x == y => pair[1],
+                ((_, Some(x), _), (Some(y), ..)) if x == y => pair[0],
+                _ => continue,
+            };
+            let Expr::Binary { op, left, right } = self.tree.expr(turned) else { unreachable!("a comparison") };
+            let op = match op {
+                Binary::Less => Binary::Greater,
+                Binary::LessEqual => Binary::GreaterEqual,
+                Binary::Greater => Binary::Less,
+                _ => Binary::LessEqual,
+            };
+            self.tree.exprs[turned.index()] = Expr::Binary { op, left: right, right: left };
+        }
+    }
+
     /// Whether nothing is left of a choice but a variable that closures store
     /// in: `if true then x else x`. A choice reads it where it stands, `x`
     /// alone is read by the operation it is an operand of, behind all others.
@@ -180,6 +215,7 @@ impl Builder<'_, '_> {
                             if wanted == Use::Test {
                                 without_words(self.tree, &mut ready, base, and);
                             }
+                            self.face_one_side(&ready[base..]);
                             join(self.tree, and, &ready[base..])
                         }
                     };

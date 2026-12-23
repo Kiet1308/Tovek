@@ -16,24 +16,24 @@ use crate::{
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::{cmp::Reverse, collections::BinaryHeap};
 
-const NONE: u32 = u32::MAX;
+pub(super) const NONE: u32 = u32::MAX;
 
 /// Put the blocks of a chunk in order, with the calls in them that were
 /// `guarded`. False if they are.
 pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>, guarded: &mut Vec<Guarded>) -> bool {
     let mut some = false;
     for (id, function) in chunk.functions.iter_mut().enumerate() {
-        let Some((code, blocks)) = Blocks::read(&function.instructions).and_then(Blocks::lay) else { continue };
+        let Some((code, from)) = Blocks::split(&function.instructions).and_then(Blocks::laid) else { continue };
         if code == function.instructions {
             continue;
         }
         some = true;
         if guarded.iter().any(|call| call.caller == id) {
-            let words = |&(from, to, count): &(u32, u32, u32)| (0..count).map(move |word| (from + word, to + word));
-            let place: FxHashMap<u32, u32> = blocks.iter().flat_map(words).collect();
+            // A jump written anew counts as the word before it, which comes first.
+            let place: FxHashMap<u32, usize> = from.iter().enumerate().rev().map(|(to, &from)| (from, to)).collect();
             guarded.retain_mut(|call| {
                 let to = if call.caller == id { place.get(&(call.pc as u32)) } else { return true };
-                to.map(|&to| call.pc = to as usize).is_some()
+                to.map(|&to| call.pc = to).is_some()
             });
         }
         function.instructions = code;
@@ -101,7 +101,7 @@ fn target(code: &[Word], pc: usize) -> Option<usize> {
 
 /// How a block ends, by the numbers of other blocks.
 #[derive(Clone, Copy, PartialEq, Eq)]
-enum Exit {
+pub(super) enum Exit {
     Goto(u32),
     Test { word: Word, taken: u32, next: u32 },
     /// Into the body or past the loop. `step`: where it ends.
@@ -112,22 +112,23 @@ enum Exit {
 }
 
 #[derive(Clone, Copy)]
-struct Block {
+pub(super) struct Block {
     /// Its words but for the jump at its end.
-    start: u32,
-    end: u32,
-    exit: Exit,
+    pub start: u32,
+    pub end: u32,
+    pub exit: Exit,
 }
 
-struct Blocks<'c> {
-    code: &'c [Word],
+pub(super) struct Blocks<'c> {
+    pub code: &'c [Word],
     /// Behind those of the code one in front of the body of each `for`, and one
     /// for the jump back of every other loop.
-    all: Vec<Block>,
+    pub all: Vec<Block>,
 }
 
 impl<'c> Blocks<'c> {
-    fn read(code: &'c [Word]) -> Option<Self> {
+    /// The blocks as they stand in the code.
+    pub fn split(code: &'c [Word]) -> Option<Self> {
         let words = |pc: usize| 1 + usize::from(code[pc].code.has_aux());
         let mut leads = vec![false; code.len() + 1];
         leads[0] = true;
@@ -156,16 +157,17 @@ impl<'c> Blocks<'c> {
             let mut block = Block { start, end: start, exit: Exit::Leave };
             loop {
                 let (word, next) = (code[pc], pc + words(pc));
-                // The last block has to end the function.
                 let on = || at.get(next).copied();
                 let to = |pc: usize| Some(at[target(code, pc)?]);
                 block.end = pc as u32;
                 block.exit = match Way::of(word) {
+                    // Behind a `return` Luau may leave words that nothing gets to.
+                    Way::On if next == code.len() => {
+                        block.end = next as u32;
+                        Exit::Leave
+                    }
                     Way::On if !leads[next] => {
                         pc = next;
-                        if pc == code.len() {
-                            return None;
-                        }
                         continue;
                     }
                     Way::On => {
@@ -189,10 +191,7 @@ impl<'c> Blocks<'c> {
             }
             all.push(block);
         }
-        let mut this = Self { code, all };
-        this.thread();
-        this.pair()?;
-        Some(this)
+        Some(Self { code, all })
     }
 
     /// Send jumps to where an empty block goes on.
@@ -228,10 +227,9 @@ impl<'c> Blocks<'c> {
         self.all.iter_mut().zip(sent).for_each(|(block, exit)| block.exit = exit);
     }
 
-    /// Find the step of each `for`, and give both a block of their own where the
-    /// body begins: what is there may begin another loop.
-    fn pair(&mut self) -> Option<()> {
-        let mut steps: FxHashMap<(u8, u32), u32> = FxHashMap::default();
+    /// The steps of numeric loops, by their registers and where the body begins.
+    pub fn steps(&self) -> Option<FxHashMap<(u8, u32), u32>> {
+        let mut steps = FxHashMap::default();
         for (at, block) in self.all.iter().enumerate() {
             if let Exit::Step { word, body, .. } = block.exit
                 && word.code == LOP_FORNLOOP
@@ -240,6 +238,13 @@ impl<'c> Blocks<'c> {
                 return None;
             }
         }
+        Some(steps)
+    }
+
+    /// Find the step of each `for`, and give both a block of their own where the
+    /// body begins: what is there may begin another loop.
+    fn pair(&mut self) -> Option<()> {
+        let steps = self.steps()?;
         let mut paired = vec![false; self.all.len()];
         for at in 0..self.all.len() {
             let Exit::Enter { word: head, body: first, step, out: skipped } = self.all[at].exit else { continue };
@@ -280,8 +285,11 @@ impl<'c> Blocks<'c> {
         }
     }
 
-    /// The words in order, and what went where: from, to and how many.
-    fn lay(mut self) -> Option<(Vec<Word>, Vec<(u32, u32, u32)>)> {
+    /// The words in the order of the compiler, and of each the one of the code
+    /// it was, or ended the block of.
+    pub fn laid(mut self) -> Option<(Vec<Word>, Vec<u32>)> {
+        self.thread();
+        self.pair()?;
         let flow = Flow::of(&self)?;
         self.join_ends(&flow);
         let order = Flow::of(&self)?.lay(&self)?;
@@ -322,9 +330,10 @@ impl<'c> Blocks<'c> {
         }
     }
 
-    /// See [`Self::lay`].
-    fn write(&self, order: &[u32]) -> Option<(Vec<Word>, Vec<(u32, u32, u32)>)> {
+    /// The words of the blocks in an order.
+    fn write(&self, order: &[u32]) -> Option<(Vec<Word>, Vec<u32>)> {
         let mut out: Vec<Word> = Vec::with_capacity(self.code.len());
+        let mut from: Vec<u32> = Vec::with_capacity(self.code.len());
         let mut place = vec![NONE; self.all.len()];
         // Behind the step of a `for`, where its header goes if there is no turn.
         let mut behind = vec![NONE; self.all.len()];
@@ -333,6 +342,7 @@ impl<'c> Blocks<'c> {
             place[at as usize] = out.len() as u32;
             let Block { start, end, exit } = self.all[at as usize];
             out.extend_from_slice(&self.code[start as usize..end as usize]);
+            from.extend(start..end);
             // Those that skip words belong to a jump that is written anew.
             if let Some(last) = out.last_mut().filter(|last| end > start && last.code == LOP_LOADB) {
                 last.c = 0;
@@ -355,7 +365,7 @@ impl<'c> Blocks<'c> {
                 }
                 Exit::Goto(_) | Exit::Leave => {
                     if exit == Exit::Leave {
-                        out.push(self.code[end as usize]);
+                        out.push(*self.code.get(end as usize)?);
                     }
                 }
                 Exit::Test { word, taken, next: on } => {
@@ -381,6 +391,7 @@ impl<'c> Blocks<'c> {
                     }
                 }
             }
+            from.resize(out.len(), if matches!(exit, Exit::Goto(_)) { end.max(start + 1) - 1 } else { end });
         }
         for (pc, goal) in jumps {
             let to = match goal {
@@ -390,8 +401,7 @@ impl<'c> Blocks<'c> {
             let [b, c] = i16::try_from(i64::from(to) - pc as i64 - 1).ok()?.to_le_bytes();
             (out[pc].b, out[pc].c) = (b, c);
         }
-        let blocks = self.all.iter().zip(place).filter(|(_, to)| *to != NONE);
-        Some((out, blocks.map(|(block, to)| (block.start, to, block.end - block.start)).collect()))
+        Some((out, from))
     }
 
     /// `LOADB r x +1; LOADB r y`: a comparison as a value.
@@ -707,7 +717,7 @@ mod tests {
     use crate::deserializer::{self, bytecode::Bytecode};
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
-        Some(Blocks::read(code)?.lay()?.0)
+        Blocks::split(code).and_then(Blocks::laid).map(|(code, _)| code)
     }
 
     /// `while` with its test behind the body, as no version of Luau has it.
@@ -757,7 +767,7 @@ mod tests {
             code.extend(lasting);
             code.push(Word::ad(LOP_LOADN, 2, 4));
         }
-        code.extend([Word::ad(LOP_JUMP, 0, 0); 100_000]);
+        code.extend(std::iter::repeat_n(Word::ad(LOP_JUMP, 0, 0), 100_000));
         code.push(Word::bc(LOP_RETURN, 0, 1, 0));
         let start = std::time::Instant::now();
         assert!(lay(&code).is_some());

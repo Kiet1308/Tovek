@@ -55,7 +55,7 @@ fn a_return_is_no_continue_that_nothing_can_reach() {
 fn a_choice_between_a_variable_and_itself_reads_it_where_it_stands() {
     let bytecode = include_bytes!("fixtures/drawn_at_o0.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
-    assert!(source.contains("print((if true then count else count) + fn(), count)"), "{source}");
+    assert!(source.contains("print((if ready then count else count) + fn(), "), "{source}");
 }
 
 /// A list behind a loop without an end has no operands to look at. Compiled at

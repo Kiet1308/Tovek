@@ -1,0 +1,57 @@
+//! Tests whose answer the code gives itself, and loops that only ask a number
+//! which arm comes next. `settled_tests` and `states_in_a_row` compiled with
+//! `luau-compile --binary -g1`, `-O0` and `-O1`.
+
+use luau_lifter::engine::Request;
+
+fn output(bytecode: &[u8]) -> String {
+    Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source
+}
+
+#[test]
+fn what_never_runs_goes_with_the_test_that_says_so() {
+    let source = output(include_bytes!("fixtures/settled_tests_O0.luaubc"));
+    // The constants come from the function around this one.
+    let log = "local function log(p)\n\t-- never runs, left out: report(\"[debug]\", ..), warn(\"loud\", ..)\n\treport(\"info\", p)\n";
+    assert!(source.contains(log), "{source}");
+    let constants = "\t-- never runs, left out: report(\"both\"), report(..), report(\"greater\")\n\treport(\"once\")\n";
+    assert!(source.contains(constants), "{source}");
+    // A constant that is a value is no question.
+    assert!(source.contains("\treturn if a then 1 else 2, b and \"yes\" or \"no\"\n"), "{source}");
+    let fast = output(include_bytes!("fixtures/settled_tests_O1.luaubc"));
+    for source in [source, fast] {
+        assert!(source.contains("\tif flag then\n\t\treport(\"one\")\n\tend\n\n\tif p == 1 then\n\t\treport(\"two\")\n\tend\n"), "{source}");
+        assert!(source.contains("\treturn not a and \"none\" or b and \"both\" or \"one\"\n"), "{source}");
+    }
+}
+
+/// It says nothing new, but nothing goes with it: the source has it.
+#[test]
+fn a_test_that_only_repeats_another_one_stays() {
+    let source = output(include_bytes!("fixtures/settled_tests_O1.luaubc"));
+    assert!(source.contains("\twhile flag do\n\t\tp -= 1\n"), "{source}");
+    assert!(source.contains("\treturn flag and p\n"), "{source}");
+}
+
+#[test]
+fn the_arms_of_a_machine_follow_each_other() {
+    for bytecode in [&include_bytes!("fixtures/states_in_a_row_O0.luaubc")[..], include_bytes!("fixtures/states_in_a_row_O1.luaubc")] {
+        let source = output(bytecode);
+        let turns = "\tlocal sum = 0\n\tlocal count = 1\n\twhile count <= x do\n\t\tsum += count\n\t\tcount += 1\n\tend\n\n\treport(\"done\", sum)\n";
+        assert!(source.contains(turns), "{source}");
+        assert!(source.contains("\t-- never runs, left out: report(\"junk\")\n"), "{source}");
+        let halves = "\tif p > 3 then\n\t\treport(\"large\")\n\t\treport(\"skip\")\n\telse\n\t\treport(\"tiny\")\n\t\tp += #list\n\tend\n\n\treport(\"end\", p)\n";
+        assert!(source.contains(halves), "{source}");
+        // Each number is worked out from the last one.
+        assert!(source.contains("\treport(\"one\")\n\n\trepeat\n\t\treport(\"two\", p)\n\t\tp -= 1\n\tuntil not (p > 0)\n"), "{source}");
+    }
+}
+
+/// Texts tell a reader what a state is, and what stands between the loop and its
+/// tests would have to stand there for every state.
+#[test]
+fn a_machine_that_says_something_stays_one() {
+    let source = output(include_bytes!("fixtures/states_in_a_row_O1.luaubc"));
+    assert!(source.contains("\twhile kind ~= \"stop\" do\n\t\tif kind == \"start\" then\n"), "{source}");
+    assert!(source.contains("\t\telseif v == 1 and char == \" \" then\n\t\t\tv = 0\n"), "{source}");
+}

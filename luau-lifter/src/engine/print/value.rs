@@ -269,23 +269,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     ) -> Print {
         let args = List { start: args, len: u32::from(count) };
         // What a type stood behind in the source was written on a line of its own.
-        // Without it a table or function behind some words opens beside them.
-        let opens = count > 1
-            && count <= WORDS
-            && self.tree.list(args).split_last().is_some_and(|(&last, words)| {
-                let block = match self.tree.expr(last) {
-                    Expr::Table { items } => !items.is_empty(),
-                    Expr::Function(_) => true,
-                    _ => false,
-                };
-                block && words.iter().all(|&arg| self.is_word(arg))
-            });
+        // Without it a table or function reads best beside the words around it:
+        // `setmetatable({ ... }, Class)`.
+        let opens = count > 1 && count <= WORDS && {
+            let &[first, .., last] = self.tree.list(args) else { unreachable!("two or more") };
+            let words = self.tree.list(args).iter().filter(|&&arg| self.is_word(arg)).count();
+            words + 1 == usize::from(count) && (self.is_block(first) || self.is_block(last))
+        };
         if !opens && self.source.arguments_on_lines(id, args) {
             let numbers = self.tree.list(args).iter().all(|&arg| self.is_number(arg));
-            let words = count <= WORDS && self.tree.list(args).iter().all(|&arg| self.is_word(arg));
+            let words = count <= WORDS && self.tree.list(args).iter().all(|&arg| self.is_short(arg));
             if count == 1 || numbers || words {
                 // One argument below the call reads as well beside it, and so
-                // do numbers and a few words.
+                // do numbers and a few short ones.
                 let room = self.room(if count == 1 || numbers { ONE_LINE } else { WORDS_WIDTH });
                 if !self.trying() && self.fits(Mode::Strict, room, 0, |p| print(p, id, Layout::Flat))? {
                     return Ok(());
@@ -314,12 +310,40 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         print(self, id, Layout::Lines)
     }
 
-    /// A name, a literal or a path: `Enum.EasingStyle.Sine`.
-    fn is_word(&self, mut id: Id) -> bool {
-        while let Expr::Field { base, .. } = self.tree.expr(id) {
-            id = base;
+    /// A function, or a table with something in it.
+    fn is_block(&self, id: Id) -> bool {
+        match self.tree.expr(id) {
+            Expr::Table { items } => !items.is_empty(),
+            Expr::Function(_) => true,
+            _ => false,
         }
-        self.tree.is_leaf(id)
+    }
+
+    /// A word, a call of such with nothing but words, or a table of one of these.
+    fn is_short(&self, id: Id) -> bool {
+        match self.tree.expr(id) {
+            Expr::Table { items } => match self.tree.items[items.range()] {
+                [item] => !matches!(self.tree.expr(item.value), Expr::Table { .. }) && self.is_short(item.value),
+                _ => false,
+            },
+            Expr::One(call) => self.is_short(call),
+            Expr::Call { callee: base, args, count, .. } | Expr::Method { object: base, args, count, .. } => {
+                let args = self.tree.list(List { start: args, len: u32::from(count) });
+                self.is_word(base) && args.iter().all(|&arg| self.is_word(arg))
+            }
+            _ => self.is_word(id),
+        }
+    }
+
+    /// A name, a literal or a path: `Enum.EasingStyle.Sine`, `list[1]`, `#list`.
+    fn is_word(&self, mut id: Id) -> bool {
+        loop {
+            id = match self.tree.expr(id) {
+                Expr::Field { base, .. } | Expr::Unary { op: Unary::Length, value: base } => base,
+                Expr::Index { base, key } if self.tree.is_leaf(key) => base,
+                _ => return self.tree.is_leaf(id),
+            }
+        }
     }
 
     /// Whether more calls, fields and indexes follow each other than a line has
@@ -373,6 +397,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.line_break()?;
             self.at.level += 1;
         }
+        let list = args;
         let args = self.tree.list(args);
         // Rows of numbers: a position and three axes, if there are twelve.
         let columns = match args.len() {
@@ -380,8 +405,26 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             4.. if lines && place != Place::Mask => self.columns(args).unwrap_or(1),
             _ => 1,
         };
+        // Many short ones fill their lines, if the source says nothing else.
+        let fills = lines && columns == 1 && args.len() > usize::from(WORDS) && {
+            !self.source.arguments_on_lines(call, list)
+                && args.iter().all(|&arg| self.is_short(arg))
+        };
         for (at, &arg) in args.iter().enumerate() {
             let last = at + 1 == args.len();
+            if fills && at != 0 {
+                let filled = self.fits(Mode::Strict, self.room(WIDTH).saturating_sub(1), 0, |p| {
+                    p.byte(b' ');
+                    if last { p.last_value(arg) } else { p.value(arg) }
+                })?;
+                if filled {
+                    if !last {
+                        self.byte(b',');
+                    }
+                    continue;
+                }
+                self.line_break()?;
+            }
             if lines && at % columns == 0 {
                 self.indent();
             }
@@ -400,7 +443,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             if !last {
                 self.byte(b',');
-                if lines && (at + 1) % columns == 0 { self.line_break()? } else { self.byte(b' ') }
+                match (at + 1) % columns {
+                    _ if fills => {}
+                    0 if lines => self.line_break()?,
+                    _ => self.byte(b' '),
+                }
             }
         }
         self.at.next = outer;
@@ -726,7 +773,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let level = self.at.level;
         match self.tree.expr(id) {
             Expr::Select { arms, other } => {
-                if self.fits(Mode::Strict, room, 0, |p| p.value(id))? {
+                if self.fits(Mode::Strict, room, 0, |p| p.value(id))? || arms.len == 2 && self.below_whole(id)? {
                     return Ok(());
                 }
                 self.at.level += 1;
@@ -744,6 +791,27 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
+    /// The value of an assignment on the next line, if all of it fits there.
+    fn below_whole(&mut self, id: Id) -> Result<bool, Stop> {
+        if !self.out.ends_with(b"= ") {
+            return Ok(false);
+        }
+        let (at, out, events) = (self.at, self.out.len(), self.events.len());
+        self.out.pop();
+        self.at.level += 1;
+        self.line_break()?;
+        self.indent();
+        let fits = self.fits(Mode::Strict, self.room(WIDTH), 0, |p| p.value(id))?;
+        self.at.level = at.level;
+        if !fits {
+            self.at = at;
+            self.out.truncate(out - 1);
+            self.out.push(b' ');
+            self.events.truncate(events);
+        }
+        Ok(fits)
+    }
+
     /// The operands of a chain that is too long: the first one here, the
     /// others on lines of their own, so much deeper.
     fn hang(&mut self, id: Id, deeper: usize) -> Print {
@@ -751,11 +819,29 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.led(start, false, deeper)?;
         self.at.level += deeper;
         for at in start + 1..self.chain.len() {
-            self.led(at, true, 0)?;
+            self.follow(at)?;
         }
         self.at.level -= deeper;
         self.chain.truncate(start);
         Ok(())
+    }
+
+    /// The next operand of [`Self::chain`], on a new line. But the pieces of a
+    /// text fill their lines: they are read one after the other, and not
+    /// compared. Between two strings the source had a line break.
+    fn follow(&mut self, at: usize) -> Print {
+        let operand = self.chain[at];
+        let string = |operand: Operand| matches!(self.tree.expr(operand.value), Expr::String(_));
+        if operand.operator.bytes == Sign::of(Binary::Concat).bytes
+            && !(string(operand) && string(self.chain[at - 1]))
+            && self.fits(Mode::Strict, self.room(WIDTH), 0, |p| {
+                p.sign(operand.operator);
+                p.single(operand)
+            })?
+        {
+            return Ok(());
+        }
+        self.led(at, true, 0)
     }
 
     /// An operand of [`Self::chain`], on a new line behind its operator.
@@ -804,8 +890,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     fn below(&mut self, id: Id) -> Print {
         self.at.level += 1;
         let start = self.spine(id);
-        for at in start..self.chain.len() {
-            self.led(at, true, 0)?;
+        self.led(start, true, 0)?;
+        for at in start + 1..self.chain.len() {
+            self.follow(at)?;
         }
         self.chain.truncate(start);
         self.at.level -= 1;

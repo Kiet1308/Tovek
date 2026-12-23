@@ -196,7 +196,7 @@ fn a_loop_that_returns_its_shared_variable_is_one_region() {
     let source = Request::new(BYTECODE, 1).execute_with_report(&mut report).unwrap().source;
     assert!(report.functions.iter().all(|row| row.path == "region"), "{source}");
     assert!(source.contains("\t\titem = item:await()\n\t\treturn item\n\tend\n"), "{source}");
-    assert!(source.contains("\t\titem = 1\n\t\tif item then return item end\n"), "{source}");
+    assert!(source.contains("\t\titem = 1\n\t\treturn item\n"), "{source}");
     // The older path, which takes `-g2`, proved no cell for the `return`.
     outputs(BYTECODE, |source| assert!(source.contains(" = item:await()\n\t\treturn item\n"), "{source}"));
 }

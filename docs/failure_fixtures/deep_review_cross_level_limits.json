@@ -17,11 +17,7 @@
     {"ca": "readable_captured_choice", "input_optimization": 0, "output_optimization": 2, "debug": 0, "why": "At -O0 every function is a new one, so the bytecode does not tell which of them have to be."},
     {"ca": "table_helper_template_new", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
     {"ca": "table_helper_template_new", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
-    {"ca": "table_helper_template_new", "input_optimization": 1, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
-    {"ca": "table_helper_template_new", "input_optimization": 2, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
     {"ca": "table_newtable_move_nil", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
-    {"ca": "table_newtable_move_nil", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
-    {"ca": "table_newtable_move_nil", "input_optimization": 1, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
-    {"ca": "table_newtable_move_nil", "input_optimization": 2, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."}
+    {"ca": "table_newtable_move_nil", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."}
   ]
 }

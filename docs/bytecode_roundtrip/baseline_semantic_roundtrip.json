@@ -1,17 +1,17 @@
 {
  "provenance": {
   "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
-  "review": "Made again for the V3 core: 159 prototypes that were not equivalent became 119, with 14 more programs. 19 programs have more than before. Their outputs were read beside those of V3 Beta: a value written where it is read, a table filled where it is made, `return f(x)`, an if expression, an unused constant left out. scripts/semantic_roundtrip.py runs every one of them before and after, as version 9 and 14 at every level, and they do the same."
+  "review": "Made again for the V3 core: 159 prototypes that were not equivalent became 118, with 14 more programs. 19 programs have more than before. Their outputs were read beside those of V3 Beta: a value written where it is read, a table filled where it is made, `return f(x)`, an if expression, an unused constant left out. scripts/semantic_roundtrip.py runs every one of them before and after, as version 9 and 14 at every level, and they do the same."
  },
  "summary": {
   "inputs": 355,
   "protos": 2365,
-  "exact": 2140,
+  "exact": 2141,
   "equiv": 106,
-  "differ": 113,
+  "differ": 112,
   "missing": 0,
   "extra": 6,
-  "equiv_ratio": 0.94968
+  "equiv_ratio": 0.95011
  },
  "files": [
   {
@@ -161,7 +161,7 @@
   {
    "file": "captured_swap_before_generic_loop",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 10
   },
   {
