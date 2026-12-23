@@ -702,6 +702,9 @@ def collect(args):
             else:
                 status, seconds = decompile(tool, chunk, output, args.timeout)
                 row = dict(status=status, seconds=seconds)
+            if receipt.exists() and row["status"] != "timeout":
+                for journal in folder.glob("*.jsonl"):
+                    journal.unlink(missing_ok=True)  # it was scored without this output
             save(receipt, row)
             return row
 

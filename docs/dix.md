@@ -142,8 +142,9 @@ python scripts/dix.py score --out RUN --junk "Mine 1.0"
 python scripts/dix.py board --out RUN
 ```
 
-Every stage can be stopped and started again; it goes on where it was. `collect` tries inputs that took
-longer than `--timeout` (60 seconds) again each time it is run. Without `--labeled` (a second
+Every stage can be stopped and started again; it goes on where it was (a `prepare` that already wrote
+`plan.json` goes on with `check`). `collect` tries inputs that took longer than `--timeout` (60 seconds)
+again each time it is run. Without `--labeled` (a second
 compiler that says which calls it inlined, made by `scripts/inline_oracle.py`) the column of inlined
 calls stays empty.
 
@@ -170,7 +171,7 @@ of that time.
 
 - The programs are benchmarks and libraries, not Roblox game scripts, and a run proves only the paths
   that ran. In one family of the real programs (`vibemark67`) the tests notice few planted errors.
-- There are only about 200 real programs, so the real half of Correct cannot go past 58.
+- There are only about 200 real programs, so the real half of Correct cannot go past 60.
 - Names asks for the author's own word: `amount` for `count` is worth nothing, however good it is.
   Bytecode does not hold the names of local variables, so nobody gets near 100.
 - A tool that builds a program very differently pairs fewer variables, and so can score less in Names.
