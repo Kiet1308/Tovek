@@ -144,7 +144,9 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
             continue;
         }
         let slots = program.slots(ProtoId(function.proto));
-        let changes = tree.bindings[takes].iter().zip(slots).filter(|(local, _)| fixed.binary_search(local).is_err());
+        // What is exported as a function or a class never changes.
+        let changes = tree.bindings[takes].iter().zip(slots);
+        let changes = changes.filter(|(local, _)| fixed.binary_search(local).is_err() && !tree.locals[local.index()].exported);
         // One that its code names, that changed in the source, and rather no
         // function.
         let best = changes.max_by_key(|(local, slot)| {

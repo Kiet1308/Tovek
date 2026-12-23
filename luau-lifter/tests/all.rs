@@ -35,6 +35,7 @@ mod deinline_specialized_shorter;
 mod drawn_programs;
 mod duptable_template_refusal;
 mod eager_operands;
+mod exports;
 mod false_for_nothing;
 mod fastcall_arguments;
 mod final_ast_presentation;

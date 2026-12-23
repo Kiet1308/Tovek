@@ -162,17 +162,16 @@ impl Exports {
             }
         }
 
-        // The first statement that has a name declares it.
+        // The first statement that has a name declares it. A function can have its
+        // own, and is never stored in again.
         let declares = |known: &FxHashMap<Text, Known>, at: usize| {
             let Stmt::Assign { targets, values } = tree.stmts[at] else { return false };
-            let new = |name: Text| known.get(&name).is_some_and(|known| (known.first, known.times) == (at, 1));
-            tree.list(targets).iter().all(|&target| field(target).is_some_and(new))
-                && match one(values).map(|value| tree.expr(value)) {
-                    // `export function` is never stored in again.
-                    Some(Expr::Function(_)) => field(tree.list(targets)[0]).is_some_and(|name| known[&name].stores == 1),
-                    Some(Expr::Class(_)) => false,
-                    _ => true,
-                }
+            let value = one(values).map(|value| tree.expr(value));
+            let (function, class) = (matches!(value, Some(Expr::Function(_))), matches!(value, Some(Expr::Class(_))));
+            let new = |name: Text| {
+                known.get(&name).is_some_and(|known| known.first == at && if function { known.stores == 1 } else { known.times == 1 })
+            };
+            !class && tree.list(targets).iter().all(|&target| field(target).is_some_and(new))
         };
         let (mut entries, mut taken) = (Vec::new(), FxHashSet::default());
         let made_at = made.map_or(end, |(_, made)| made);

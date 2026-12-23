@@ -61,7 +61,9 @@ impl<'a> Scopes<'a> {
     }
 
     fn global(&mut self, name: &[u8]) {
-        if self.apart.contains(&name) || self.bound.get(name).is_some_and(|bound| !bound.is_empty()) {
+        // What Luau reads from the table of an exporting module is that variable.
+        let other = |local: &Local| !self.tree.locals[local.index()].exported;
+        if self.apart.contains(&name) || self.bound.get(name).and_then(|bound| bound.last()).is_some_and(other) {
             self.say(name, "is a global behind a variable");
         }
     }
