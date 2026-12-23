@@ -751,6 +751,8 @@ pub(in crate::engine) struct Workspace {
     /// put the code of a function in place, that is a variable which the next
     /// turn of a loop may store in, and no source says so without a copy.
     pub copies: bool,
+    /// What the bytecode records of variables is left out: it may say anything.
+    pub unrecorded: bool,
     // ---- by word
     /// A bit for each word where a block starts.
     lead: Vec<u64>,
@@ -915,7 +917,10 @@ pub(in crate::engine) fn build<'a>(
     make_room(&mut spare.by_pc, words + 1, most + 1);
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
-    let ir = Ir::begin(spare, program, proto, restored);
+    let mut ir = Ir::begin(spare, program, proto, restored);
+    if work.unrecorded {
+        ir.ranges = &[];
+    }
     let regs = work.regs.take().unwrap_or_default();
     let mut builder = Builder {
         program,

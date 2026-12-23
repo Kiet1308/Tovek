@@ -72,6 +72,18 @@ type Planned<'a> = Result<(Box<Ir<'a>>, Box<decide::Plan>), Fault>;
 impl Planner {
     /// `built`: the function with its calls back, if it is there already.
     fn plan<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
+        let planned = self.recorded(program, proto, calls, built);
+        if planned.is_ok() || program.ranges(proto).is_empty() {
+            return planned;
+        }
+        // The VM never looks at the records of variables, so they may lie.
+        self.values.unrecorded = true;
+        let unrecorded = self.recorded(program, proto, calls, None);
+        self.values.unrecorded = false;
+        unrecorded.or(planned)
+    }
+
+    fn recorded<'a>(&mut self, program: &'a Program<'a>, proto: ProtoId, calls: &'a Calls, built: Option<Built>) -> Planned<'a> {
         let restored = calls.recovered.calls(proto);
         let ir = match built {
             Some(built) => Ok(built.with(program, proto, restored)),
