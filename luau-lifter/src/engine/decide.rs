@@ -403,8 +403,7 @@ impl Workspace {
 
     /// Begin a function: no condition of it is cut yet.
     pub fn uncut(&mut self, ir: &Ir<'_>) {
-        self.operands.cut.clear();
-        self.operands.cut.resize(ir.blocks.len(), false);
+        refill(&mut self.operands.cut, ir.blocks.len(), false);
         self.operands.closes.clear();
     }
 

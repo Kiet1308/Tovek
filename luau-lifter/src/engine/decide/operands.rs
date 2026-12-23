@@ -76,8 +76,7 @@ impl Operands {
     /// says nothing is counted as a reader.
     fn sort(&mut self, ir: &Ir<'_>, plan: &mut Plan) -> bool {
         let mut right = true;
-        plan.acts.clear();
-        plan.acts.resize(ir.ops.len(), Act::Nothing);
+        refill(&mut plan.acts, ir.ops.len(), Act::Nothing);
         self.moves.clear();
         self.closings.clear();
         self.tables.clear();

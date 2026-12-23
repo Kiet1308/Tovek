@@ -98,6 +98,18 @@ impl Span {
     }
 }
 
+/// Makes a list anew: `count` times `value`. Lists are short and each has another
+/// length, so a fill that is told the length mostly guesses wrong when it is done.
+/// This writes a fixed number each time, and cuts off what is too much.
+#[inline(always)]
+pub(in crate::engine) fn refill<T: Copy>(list: &mut Vec<T>, count: usize, value: T) {
+    list.clear();
+    while list.len() < count {
+        list.extend_from_slice(&[value; 16]);
+    }
+    list.truncate(count);
+}
+
 /// Why a function cannot be built. Only bytecode Luau never writes gets here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Fault {

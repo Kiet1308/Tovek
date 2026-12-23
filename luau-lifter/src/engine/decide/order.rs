@@ -261,7 +261,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             order.ends.sort_unstable();
         }
-        plan.reversed.resize(count, false);
+        refill(&mut plan.reversed, count, false);
         plan.reads.extend_from_slice(&ir.reads);
         let shares = ir.captures.iter().any(|capture| matches!(capture, Capture::Shared(_)));
         Self {

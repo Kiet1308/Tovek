@@ -318,8 +318,7 @@ impl Variables {
         for reg in 0..self.top {
             self.held[reg] = (ValueId(reg as u32), 0);
         }
-        self.passing.clear();
-        self.passing.resize(width, (ValueId::NONE, 0));
+        refill(&mut self.passing, width, (ValueId::NONE, 0));
         self.named.clear();
         self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
         let mut backwards = false;
@@ -551,8 +550,7 @@ impl Variables {
 
     /// Give a number to each variable and tell every value its own.
     fn number(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &mut Plan) {
-        plan.variable.clear();
-        plan.variable.resize(ir.values.len(), VarId::NONE);
+        refill(&mut plan.variable, ir.values.len(), VarId::NONE);
         // What nobody can notice and nobody reads is not stored.
         let silent = |plan: &Plan, value: &Value| {
             matches!(value.definition, Definition::Result(op)
@@ -713,9 +711,8 @@ impl Variables {
             let first = &mut self.first[var.index()];
             *first = op.min(*first);
         }
-        self.common.clear();
         let one = ranges.ranges.len() == 1;
-        self.common.resize(plan.vars.len(), 0);
+        refill(&mut self.common, plan.vars.len(), 0);
         if !one {
             self.reach(ir, ranges, cells, plan);
         }
