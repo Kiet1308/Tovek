@@ -152,8 +152,8 @@ fn regular(code: &[Word]) -> bool {
     let ways = |at: usize| -> Vec<usize> {
         let to = |d: i32| (at as i64 + 1 + i64::from(d)) as usize;
         match code[at] {
-            Word { code: LOP_JUMP | LOP_JUMPBACK, d, .. } => vec![to(d)],
-            Word { code: LOP_JUMPIF | LOP_JUMPIFNOT, d, .. } => vec![to(d), at + 1],
+            Word { code: LOP_JUMP | LOP_JUMPBACK, .. } => vec![to(code[at].d())],
+            Word { code: LOP_JUMPIF | LOP_JUMPIFNOT, .. } => vec![to(code[at].d()), at + 1],
             Word { code: LOP_RETURN, .. } => vec![],
             _ => vec![at + 1],
         }

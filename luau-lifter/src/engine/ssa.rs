@@ -292,7 +292,7 @@ const EMPTY: Op = Op {
 /// The constant an operation names, as [`Ir::constant`] has it.
 fn constant_of(word: Word) -> Option<usize> {
     Some(match word.code {
-        LOP_LOADK | LOP_DUPTABLE => word.d as usize,
+        LOP_LOADK | LOP_DUPTABLE => word.d() as usize,
         LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASSMEMBER => {
             word.aux as usize
         }
@@ -714,17 +714,65 @@ pub(in crate::engine) struct Workspace {
     next_event: u32,
 }
 
+/// An [`Ir`] without what it borrows, to be kept beside the calls it has back.
+pub(in crate::engine) struct Built(Ir<'static>);
+
+macro_rules! own {
+    ($of:expr, $($name:ident),+) => {
+        Ir { $($name: $of.$name,)+ joins: $of.joins, ..Ir::default() }
+    };
+}
+
+impl Built {
+    fn of(ir: Ir<'_>) -> Self {
+        Self(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign))
+    }
+
+    /// The function again. `restored`: the calls it was built with.
+    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Ir<'a> {
+        Ir::begin(self.0, program, proto, restored)
+    }
+}
+
+impl<'a> Ir<'a> {
+    pub fn kept(self) -> Built {
+        Built::of(self)
+    }
+
+    /// `own`: the lists, whatever is in them.
+    fn begin(own: Ir<'a>, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Self {
+        let function = program.function(proto);
+        Self {
+            proto: proto.0,
+            code: &function.instructions,
+            constants: &function.constants,
+            lines: program.lines(proto),
+            ranges: program.ranges(proto),
+            parameters: function.num_parameters,
+            vararg: function.is_vararg,
+            restored,
+            ..own
+        }
+    }
+}
+
+/// So many functions leave their storage behind: a script may have thousands.
+const SPARE: usize = 64;
+
 impl Workspace {
     /// Take the storage of a function nobody needs any more.
     pub fn recycle(&mut self, ir: Ir<'_>) {
-        macro_rules! emptied {
-            ($($name:ident),+) => {
-                Ir { $($name: { let mut all = ir.$name; all.clear(); all },)+ ..Ir::default() }
-            };
+        self.take_back(ir.kept());
+    }
+
+    pub fn take_back(&mut self, Built(mut ir): Built) {
+        macro_rules! clear {
+            ($($name:ident),+) => { $(ir.$name.clear();)+ };
         }
-        self.spare.push(emptied!(
-            ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign
-        ));
+        if self.spare.len() < SPARE {
+            clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
+            self.spare.push(ir);
+        }
     }
 }
 
@@ -779,18 +827,7 @@ pub(in crate::engine) fn build<'a>(
     make_room(&mut spare.by_pc, words + 1, most + 1);
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
-    let lines = program.lines(proto);
-    let ir = Ir {
-        proto: proto.0,
-        code: &function.instructions,
-        constants: &function.constants,
-        lines,
-        ranges: program.ranges(proto),
-        parameters: function.num_parameters,
-        vararg: function.is_vararg,
-        restored,
-        ..spare
-    };
+    let ir = Ir::begin(spare, program, proto, restored);
     let mut builder = Builder {
         program,
         function,

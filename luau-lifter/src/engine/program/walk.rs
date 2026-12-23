@@ -38,6 +38,8 @@ pub(in crate::engine) struct Facts {
     pub hidden: bool,
     pub threads: bool,
     pub distinct_lines: u32,
+    /// By line: the last function with code there, counted from 1.
+    pub last_on_line: Vec<u32>,
     pub longest: usize,
     /// What the main function takes with all it makes.
     pub expansion: Expansion,
@@ -112,8 +114,6 @@ struct Walk<'c> {
     sizes: Vec<Expansion>,
     /// Functions stand behind all they make, as Luau writes them.
     ordered: bool,
-    /// By line: the first function with code there, counted from 1.
-    owners: Vec<u32>,
     // ---- the function at hand
     id: usize,
     function: &'c Function<'c>,
@@ -160,11 +160,11 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
             slots: Vec::with_capacity(functions.iter().map(|function| usize::from(function.num_upvalues)).sum()),
             globals: vec![0; chunk.string_table.len()],
             threads: true,
+            last_on_line: Vec::with_capacity(1024),
             ..Facts::default()
         },
         sizes: Vec::with_capacity(functions.len()),
         ordered: true,
-        owners: Vec::with_capacity(1024),
         id: 0,
         function: main,
         code: &[],
@@ -314,14 +314,16 @@ impl<'c> Walk<'c> {
             }
             before = line;
             let at = line as usize;
-            if at >= self.owners.len() {
-                self.owners.resize(at + 1, 0);
+            if at >= facts.last_on_line.len() {
+                facts.last_on_line.resize(at + 1, 0);
             }
-            if self.owners[at] == 0 {
-                self.owners[at] = own;
+            let last = std::mem::replace(&mut facts.last_on_line[at], own);
+            if last == 0 {
                 facts.distinct_lines += 1;
+            } else if last != own {
+                shares = true;
+                facts.protos[last as usize - 1].lends_lines = true;
             }
-            shares |= self.owners[at] != own;
         }
         (Span::between(start, facts.lines.len()), shares)
     }
@@ -362,7 +364,7 @@ impl<'c> Walk<'c> {
     /// it: `next`, or behind the words that belong to it.
     #[inline(always)]
     fn operation(&mut self, pc: usize, next: usize, word: Word) -> Checked<usize> {
-        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d);
+        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d());
         let aux = word.aux as usize;
         match word.code {
             LOP_LOADK => self.literal(pc, d as usize)?,
@@ -546,7 +548,7 @@ impl<'c> Walk<'c> {
         self.targets.set(target);
         self.unthreaded |= self.code[pc].code == LOP_JUMP
             && match self.code[target] {
-                Word { code: LOP_JUMP, d, .. } => d >= 0,
+                word if word.code == LOP_JUMP => word.d() >= 0,
                 word => word.code == LOP_RETURN,
             };
         let target = self.far.take().unwrap_or(target as u32);
@@ -573,7 +575,7 @@ impl<'c> Walk<'c> {
             self.open = None;
             return Ok(next + 2);
         }
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         Ok(next)
     }
 
@@ -581,9 +583,9 @@ impl<'c> Walk<'c> {
     fn closure(&mut self, pc: usize, word: Word) -> Checked<usize> {
         let function = self.function;
         let child = if word.code == LOP_NEWCLOSURE {
-            Some(*function.functions.get(word.d as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
+            Some(*function.functions.get(word.d() as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
         } else {
-            match self.constant(pc, word.d as usize)? {
+            match self.constant(pc, word.d() as usize)? {
                 &Constant::Closure(child) => Some(child),
                 _ => None,
             }
@@ -664,7 +666,7 @@ impl<'c> Walk<'c> {
             return Err(self.error(pc, "generic-for result count"));
         }
         self.register(pc, usize::from(word.a) + 2 + count)?;
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         let Some(header) = self.headers.pop() else {
             return Err(refused(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id)));
         };

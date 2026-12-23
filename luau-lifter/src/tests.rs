@@ -582,7 +582,7 @@ fn a_graph_is_refused_for_its_cycles_alone() {
         let mut children: Vec<Vec<usize>> = functions.iter().map(|function| {
             let shared = function.constants.iter().enumerate().filter_map(|(at, constant)| match constant {
                 Constant::Closure(child) if function.instructions.iter().any(
-                    |word| matches!(*word, Word { code: LOP_DUPCLOSURE, d, .. } if d as usize == at),
+                    |word| matches!(*word, Word { code: LOP_DUPCLOSURE, .. } if word.d() as usize == at),
                 ) => Some(*child),
                 _ => None,
             });
