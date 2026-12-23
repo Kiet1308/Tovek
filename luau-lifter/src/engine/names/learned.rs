@@ -412,16 +412,52 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         }
         let text = namer.binding(local).home.is_local() && namer.holds_texts(local);
         let name = if text { Some(w::text) } else { namer.container(local) };
-        if let Some(name) = name.or_else(|| namer.given_by_function(local)) {
-            namer.rename(local, Named { name, rank: KIND, noun: true, why: Reason::Habit });
+        let name = name.or_else(|| namer.given_by_function(local)).map(|name| (name, KIND));
+        if let Some((name, rank)) = name.or_else(|| Some((namer.kind_of(local)?, HOW_MADE))) {
+            namer.rename(local, Named { name, rank, noun: true, why: Reason::Habit });
         }
     }
 }
 
 /// The rank of a word for the kind of a thing.
 const KIND: u8 = 10;
+/// That of one that only says how a value is made: no name is made of it.
+pub(super) const HOW_MADE: u8 = 5;
 
 impl Namer<'_> {
+    /// The kind of the one value a variable has, by how it is made.
+    fn kind_of(&mut self, local: Local) -> Option<Word> {
+        let binding = self.binding(local);
+        if !binding.home.is_local() || binding.only == NONE {
+            return None;
+        }
+        Some(match self.is(binding.only) {
+            Is::Binary(op, left, right) => {
+                // `x + 1` and `x / 2` are still what `x` is.
+                if self.number(left).is_some() || self.number(right).is_some() {
+                    return None;
+                }
+                match op {
+                    Binary::Add => w::sum,
+                    Binary::Sub => w::difference,
+                    Binary::Mul => w::product,
+                    Binary::Div => w::ratio,
+                    _ => return None,
+                }
+            }
+            Is::Index { .. } => w::entry,
+            Is::Method { name: w::InvokeServer | w::InvokeClient, .. } => w::response,
+            Is::Method { .. } => w::result,
+            Is::Call { .. } => match self.callee(binding.only) {
+                Some((w::bit32, _)) => w::bits,
+                Some((w::NOTHING, w::tonumber)) => w::number,
+                Some((w::math | w::buffer | w::table, _)) => return None,
+                _ => w::result,
+            },
+            _ => return None,
+        })
+    }
+
     /// `rarity` of `factor(subject, "Rarity")`, `plot` of `plotOf(player)`.
     fn given_by_function(&mut self, local: Local) -> Option<Word> {
         let call = self.binding(local).only;

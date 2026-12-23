@@ -5,6 +5,7 @@
 
 use super::{
     Agreed, Best, Namer,
+    learned::HOW_MADE,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
     uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, NEGATED, RESULT, THROUGH, Use, any},
@@ -171,7 +172,7 @@ impl Namer<'_> {
                 // Kept aside and put back.
                 if self.local(self.binding(source).only) != Some(local) {
                     let (name, rank) = self.name(source);
-                    copied.note((rank != 0).then_some(name));
+                    copied.note((rank > HOW_MADE).then_some(name));
                 }
                 continue;
             } else {
@@ -311,7 +312,7 @@ impl Namer<'_> {
                 let (name, rank) = self.name(source);
                 if let Some(store) = copied.filter(|store| !store.has(DECLARED)) {
                     self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
-                } else if rank != 0 && !matches!(name, w::UNREAD | w::SELF) && self.binding(source).stores == 1 {
+                } else if rank > HOW_MADE && !matches!(name, w::UNREAD | w::SELF) && self.binding(source).stores == 1 {
                     best.offer(name, rank.min(60) - 1);
                 }
             }
@@ -546,7 +547,7 @@ impl Namer<'_> {
                     noun.note(match self.local(value) {
                         Some(source) => {
                             let (name, rank) = self.name(source);
-                            (rank != 0 && !vague(self.pool, name)).then_some(name)
+                            (rank > HOW_MADE && !vague(self.pool, name)).then_some(name)
                         }
                         None => own::name(self, value).map(|own| own.name),
                     });
@@ -800,7 +801,7 @@ impl Namer<'_> {
         };
         // The one before is told apart from the one there is.
         let same = best.0.filter(|own| own.name == name).map(|own| own.rank);
-        let named = rank != 0 && !self.pool.is(name, GENERATED) && !matches!(name, w::UNREAD | w::r#fn | w::n | w::flag);
+        let named = rank > HOW_MADE && !self.pool.is(name, GENERATED) && !matches!(name, w::UNREAD | w::r#fn | w::n | w::flag);
         let noun = named.then(|| match name {
             w::now => w::time,
             _ => {
@@ -1161,6 +1162,8 @@ impl Namer<'_> {
                     let counts = match self.bare(key) {
                         Expr::Number(_) => true,
                         Expr::Local(key) => matches!(self.binding(key).home, Home::Counter(_)),
+                        // `list[at + 1]`
+                        Expr::Binary { op, .. } => op > Binary::Concat,
                         _ => false,
                     };
                     if counts {

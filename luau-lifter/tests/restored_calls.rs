@@ -197,12 +197,12 @@ fn an_argument_is_put_together_from_the_bits_that_show() {
     let source = luau_lifter::Request::new(include_bytes!("fixtures/arguments_seen_in_parts.luaubc"), 1).execute().unwrap().source;
     for call in [
         // `band(by, 0xFFFF)` and `rshift(by, 16)`; `0 * first` stands behind the rest.
-        " = widen(#list, 7, 2246822535) -- inferred equivalent call\n",
-        " = widen(0, v, 3) -- inferred equivalent call\n",
+        " = widen(#v, 7, 2246822535) -- inferred equivalent call\n",
+        " = widen(0, v2, 3) -- inferred equivalent call\n",
         "\nflags(80, \"small\") -- inferred equivalent call\n",
         // `300 + i` is `i + 300` where the compiler knows both for numbers.
-        "\nplace(300, tostring(v)) -- inferred equivalent call\n",
-        "\nplace(#list, \"a longer name\")\n",
+        "\nplace(300, tostring(v2)) -- inferred equivalent call\n",
+        "\nplace(#v, \"a longer name\")\n",
         // What shows says it, before anything made up.
         "\nshow(\"\") -- inferred equivalent call\nshow(nil) -- inferred equivalent call\nshow(\"done\")",
     ] {
@@ -350,8 +350,8 @@ fn code_like_a_function_of_a_loop_is_no_call_behind_the_loop() {
     let bytecode = include_bytes!("fixtures/helper_of_a_loop.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert_eq!(source.matches("-- inferred equivalent call").count(), 4, "{source}");
-    assert!(source.contains("local v = x * 2 + Offset.Size\n") && source.contains("local v = x / 2 + Offset.Size\n"), "{source}");
-    assert!(source.contains("local v = count * 2 + Offset.Size\n"), "{source}");
+    assert!(source.contains("local sum = x * 2 + Offset.Size\n") && source.contains("local sum = x / 2 + Offset.Size\n"), "{source}");
+    assert!(source.contains("local sum = count * 2 + Offset.Size\n"), "{source}");
 }
 
 /// No statement stands between the items of a list, so what is stored there is
