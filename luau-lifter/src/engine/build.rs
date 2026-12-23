@@ -243,6 +243,8 @@ pub(super) struct Builder<'x, 'a> {
     next_close: u32,
     next_loop: usize,
     next_tail: usize,
+    /// See [`Ir::free_after`].
+    next_free: usize,
     fault: Option<Fault>,
 }
 
@@ -277,6 +279,7 @@ pub(in crate::engine) fn function<'a>(
         next_close: u32::MAX,
         next_loop: 0,
         next_tail: 0,
+        next_free: 0,
         fault: None,
     };
     builder.start();
@@ -419,7 +422,10 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
-            self.here = if self.ir.foreign.is_empty() { self.lines_as_recorded(op) } else { self.lines_of(op) };
+            self.here = match self.ir.free_after(op, &mut self.next_free) {
+                Some((first, last)) => Lines { first, last },
+                None => self.lines_as_recorded(op),
+            };
             self.op = op;
             self.more.include(self.here);
             if at >= self.next_start {
