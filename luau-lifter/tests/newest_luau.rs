@@ -51,7 +51,7 @@ fn calls_the_vm_copied_are_calls() {
 fn loops_the_vm_cut_open_are_loops() {
     let source = decompile(include_bytes!("fixtures/guarded_calls_cut_loops.luaubc"));
     for part in [
-        "\tfor i = p, 9 do\n\t\tfor j = i, 9 do\n\t\t\tsum += half(j) -- inferred equivalent call\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n",
+        "\tfor i = start, 9 do\n\t\tfor j = i, 9 do\n\t\t\tsum += half(j) -- inferred equivalent call\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n",
         "\tfor _ in list do\n\t\tbreak\n\tend\n",
         "\tfor i = 1, #list do\n\t\tif half(i) ~= 1 then -- inferred equivalent call\n\t\t\tbreak\n\t\tend\n",
     ] {
