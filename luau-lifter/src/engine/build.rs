@@ -175,9 +175,11 @@ impl Counts {
     fn of(&mut self, ir: &Ir, plan: &Plan, var: VarId) -> (u32, u32) {
         if !std::mem::replace(&mut self.known, true) {
             self.all.clear();
-            self.all.resize(plan.vars.len(), (0, 0));
-            for (variable, value) in plan.variable.iter().zip(&ir.values).filter(|(variable, _)| variable.known()) {
-                let (stores, reads) = &mut self.all[variable.index()];
+            // The last place takes those without a variable.
+            let none = plan.vars.len();
+            self.all.resize(none + 1, (0, 0));
+            for (variable, value) in plan.variable.iter().zip(&ir.values) {
+                let (stores, reads) = &mut self.all[variable.index().min(none)];
                 *stores += 1;
                 *reads += value.reads;
             }
@@ -417,7 +419,8 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
-            (self.op, self.here) = (op, self.lines_of(op));
+            self.here = if self.ir.foreign.is_empty() { self.lines_as_recorded(op) } else { self.lines_of(op) };
+            self.op = op;
             self.more.include(self.here);
             if at >= self.next_start {
                 self.begin_statement(op);
@@ -910,12 +913,17 @@ impl Builder<'_, '_> {
     }
 
     fn lines_of(&self, op: OpId) -> Lines {
+        match self.ir.free(op) {
+            Some((first, last)) => Lines { first, last },
+            None => self.lines_as_recorded(op),
+        }
+    }
+
+    /// Inlined for the walk, which asks for every operation.
+    #[inline(always)]
+    fn lines_as_recorded(&self, op: OpId) -> Lines {
         if self.ir.lines.is_empty() {
             return Lines::default();
-        }
-        if !self.ir.foreign.is_empty() && self.ir.line(op) == 0 {
-            let (first, last) = self.ir.about(op);
-            return Lines { first, last };
         }
         // The words of one instruction have one line, and what stands between
         // the first and the last of several lies between them.
