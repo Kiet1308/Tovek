@@ -36,3 +36,8 @@ local function never()
 	twice(n)
 end
 print(early, again, never)
+
+-- Written out this is 0, -4, -8, and no -0.
+for item = 1, 3 do
+	Emit((1 - item) * 4, item)
+end
