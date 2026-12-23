@@ -61,8 +61,7 @@ fn a_result_nothing_takes_is_still_worked_out() {
 #[test]
 fn an_open_list_goes_into_a_closed_table_item_by_item() {
     let source = output(include_bytes!("fixtures/combined_statement_in_an_open_table.luaubc"));
-    let filled = "v2[key] = 1\nv2[1] = 2\nlocal result = Next()\nv2.k = result + result\n\ndo\n\tlocal v3 = table.pack(v, Next(nil, 3, nil))\n\t\
-                  for i = 1, v3.n do\n\t\tv2[1 + i] = v3[i]\n\tend\nend\n";
+    let filled = "dict[key] = 1\ndict[1] = 2\nlocal result = Next()\ndict.k = result + result\n\ndo\n\tlocal v2 = table.pack(v, Next(nil, 3, nil))\n\tfor i = 1, v2.n do\n\t\tdict[1 + i] = v2[i]\n\tend\nend\n";
     assert!(source.contains(filled), "{source}");
 }
 

@@ -1167,7 +1167,10 @@ impl Namer<'_> {
                         _ => false,
                     };
                     if counts {
-                        return if record { None } else { Some(w::list) };
+                        if record {
+                            continue;
+                        }
+                        return Some(w::list);
                     }
                     let name = match self.bare(key) {
                         Expr::Local(key) => Some(self.name(key).0).filter(|&name| !vague(self.pool, name) && name != w::text),
