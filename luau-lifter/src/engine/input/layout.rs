@@ -591,8 +591,9 @@ impl Flow {
         for (head, exits) in self.exits(blocks) {
             let next = self.follow(blocks, head, &exits);
             follow[head as usize] = next;
-            for exit in exits.into_iter().filter(|&exit| exit == next || !self.is_above(head, exit)) {
-                wait(exit, self.back[head as usize]);
+            let beyond = exits.into_iter().filter(|&exit| exit != next && !self.is_above(head, exit));
+            for behind in beyond.chain((next != NONE).then_some(next)) {
+                wait(behind, self.back[head as usize]);
             }
         }
         let mut order = Vec::with_capacity(expected);
