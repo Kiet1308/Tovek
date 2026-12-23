@@ -854,9 +854,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     continue;
                 }
             }
-            // Of many functions that do the same the first from each scope is
-            // enough: a script may have thousands.
+            // A script may have thousands of them, but few are there at a place.
             turns += 1;
+            if turns > SOME && !self.lines && !self.in_scope(id, start.helper, side.ir.op(here).pc) {
+                continue;
+            }
+            // Of many that do the same the first from each scope is enough.
             let like = (turns > SOME && !self.lines && !again).then(|| {
                 let site = self.site(start.helper).map(|site| site.home);
                 (self.likeness(start.helper), start.op, site, self.has_name(start.helper))
@@ -886,8 +889,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let own = |op: OpId| {
                 !helper.alone(op) && !matches!(helper.ir.op(op).form, Form::Restored(_)) && helper.ir.op(op).code != LOP_RETURN
             };
-            let Some(place) = self.visible(id, side, start.helper, here) else { continue };
-            if again && !(0..helper.ir.ops.len() as u32).any(|op| own(OpId(op))) && !self.has_name(start.helper) {
+            if !self.visible(id, side, start.helper, here)
+                || again && !(0..helper.ir.ops.len() as u32).any(|op| own(OpId(op))) && !self.has_name(start.helper)
+            {
                 continue;
             }
             note(&mut alike);
@@ -902,7 +906,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 }
                 continue;
             };
-            if self.scope_end(start.helper) <= place {
+            if !self.in_scope(id, start.helper, side.ir.op(here).pc) {
                 continue;
             }
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
@@ -1041,23 +1045,21 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     /// Whether a function can be called at a place: it is made on every way
     /// there. A function that is never stored in anything but its variable
-    /// stays what it is. The word around the place in the function that makes it.
-    fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> Option<Pc> {
-        let (home, named) = (self.site(helper)?.home, self.name_of(helper)?);
+    /// stays what it is.
+    fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
+        let (Some(&creation), Some(named)) = (self.site(helper), self.name_of(helper)) else { return false };
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
-        let there = |side: &Side<'_>, op: OpId| {
-            made(side, named).filter(|&made| side.dominates(made, op) && side.reaches(made, op)).map(|_| side.ir.op(op).pc)
-        };
-        if home == caller {
-            return there(side, op);
+        if creation.home == caller {
+            return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
         }
         let mut inner = caller;
         loop {
-            let site = *self.site(inner)?;
-            if site.home == home {
-                let home = self.raw(home)?;
-                return there(home, made(home, site.pc)?);
+            let Some(&site) = self.site(inner) else { return false };
+            if site.home == creation.home {
+                let Some(home) = self.raw(site.home) else { return false };
+                return made(home, named).zip(made(home, site.pc))
+                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site));
             }
             inner = site.home;
         }
@@ -1067,11 +1069,23 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     /// its constructor, and the functions in there cannot call each other
     /// through it.
     fn name_of(&self, id: ProtoId) -> Option<Pc> {
-        if self.has_name(id) { Some(self.site(id)?.pc) } else { Some(self.member(id)?.2) }
+        if self.has_name(id) { self.site(id).map(|site| site.pc) } else { self.member(id).map(|member| member.2) }
+    }
+
+    /// Whether the variable of a function is there at a word of another one, as
+    /// far as registers tell.
+    fn in_scope(&self, caller: ProtoId, helper: ProtoId, mut place: Pc) -> bool {
+        let Some(&Creation { home, pc, .. }) = self.site(helper) else { return false };
+        let mut inner = caller;
+        while inner != home {
+            let Some(site) = self.site(inner) else { return false };
+            (inner, place) = (site.home, site.pc);
+        }
+        pc < place && place < self.scope_end(helper)
     }
 
     /// Where the register of a function goes to something else: there it is no
-    /// variable any more. Asked for functions that were found alone.
+    /// variable any more.
     fn scope_end(&self, id: ProtoId) -> Pc {
         *self.known[id.index()].ended.get_or_init(|| {
             let end = || {
