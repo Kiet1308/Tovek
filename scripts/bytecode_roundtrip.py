@@ -11,7 +11,7 @@ comment header then one base64 blob of Luau bytecode) the script
 4. normalises every prototype (registers dropped, constants by value, jump
    targets as labels) and compares the original with the recompiled proto.
 
-Tiers per prototype pair (see `docs/bytecode_roundtrip.md`):
+Tiers per prototype pair:
 
 * ``exact``  - normalised instruction stream identical;
 * ``equiv``  - normalized instruction multiset identical. Operand identity,
