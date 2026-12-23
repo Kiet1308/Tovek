@@ -44,6 +44,7 @@ fn write_manifest_of(
         failed_scripts,
         1,
         rayon::current_num_threads(),
+        Tool::here(),
         "unknown".to_string(),
         generated_sources,
         scripts,

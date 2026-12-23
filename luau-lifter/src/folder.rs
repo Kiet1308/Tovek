@@ -135,6 +135,7 @@ pub fn run_with_cache(
         locked_out_root.join(".tovek-analysis")
     };
 
+    let tool = emit_upvalue_analysis.then(|| std::thread::spawn(Tool::here));
     let run = process::Run {
         key,
         options,
@@ -277,7 +278,7 @@ pub fn run_with_cache(
         }
     }
 
-    if emit_upvalue_analysis {
+    if let Some(tool) = tool {
         if let Err(error) = write_analysis_manifest(
             &analysis_root,
             output_extension,
@@ -288,6 +289,7 @@ pub fn run_with_cache(
             fail,
             key,
             rayon::current_num_threads(),
+            tool.join().expect("describe this program"),
             corpus_sha256,
             generated_sources,
             entries,
@@ -541,6 +543,37 @@ struct SourceWriteProvenance<'a> {
     volt_export_manifest_sha256: Option<&'a str>,
 }
 
+/// Which program made a manifest. To ask git takes longer than most scripts,
+/// so that is done beside them.
+struct Tool {
+    path: String,
+    sha256: String,
+    repo_head: String,
+}
+
+impl Tool {
+    fn here() -> Self {
+        let tool_path = std::env::current_exe()
+            .ok()
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .unwrap_or_else(|| PathBuf::from("unknown"));
+        let mut tool = HashWriter::default();
+        let tool_sha256 = std::fs::File::open(&tool_path)
+            .and_then(|mut file| std::io::copy(&mut file, &mut tool))
+            .map(|_| tool.hex())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let repo_head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|head| !head.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        Self { path: tool_path.to_string_lossy().replace('\\', "/"), sha256: tool_sha256, repo_head }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_analysis_manifest(
     analysis_root: &Path,
@@ -552,6 +585,7 @@ fn write_analysis_manifest(
     failed_scripts: usize,
     encode_key: u8,
     threads: usize,
+    tool: Tool,
     corpus_sha256: String,
     mut generated_sources: Vec<GeneratedSourceRecord>,
     mut scripts: Vec<AnalysisManifestEntry>,
@@ -583,23 +617,6 @@ fn write_analysis_manifest(
     serde_json::to_writer(std::io::BufWriter::with_capacity(1 << 16, &mut results), &(&generated_sources, &scripts, &diagnostics))
         .map_err(|error| error.to_string())?;
     let results_sha256 = results.hex();
-    let tool_path = std::env::current_exe()
-        .ok()
-        .and_then(|path| std::fs::canonicalize(path).ok())
-        .unwrap_or_else(|| PathBuf::from("unknown"));
-    let mut tool = HashWriter::default();
-    let tool_sha256 = std::fs::File::open(&tool_path)
-        .and_then(|mut file| std::io::copy(&mut file, &mut tool))
-        .map(|_| tool.hex())
-        .unwrap_or_else(|_| "unknown".to_string());
-    let repo_head = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|head| !head.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
     let control_flow_policy = if options.options().control_flow_policy
         == luau_lifter::ControlFlowOutputPolicy::StrictNoSyntheticControl
     {
@@ -657,7 +674,7 @@ fn write_analysis_manifest(
         diagnostics,
         corpus_audit: CorpusAuditMetadata {
             audit_schema: "tovek-corpus-audit/v1",
-            repo_head,
+            repo_head: tool.repo_head,
             corpus_sha256,
             corpus_hash_algorithm: "ordered-content-sha256-v2",
             input_count: total_scripts,
@@ -665,9 +682,9 @@ fn write_analysis_manifest(
             encode_key,
             threads,
             control_flow_policy,
-            tool_path: tool_path.to_string_lossy().replace('\\', "/"),
+            tool_path: tool.path,
             tool_version: env!("CARGO_PKG_VERSION"),
-            tool_sha256,
+            tool_sha256: tool.sha256,
             results_sha256: format!("sha256:{results_sha256}"),
             // The batch binary does not bundle the external official Luau
             // compiler. Keep an explicit status so an empty failure list is
