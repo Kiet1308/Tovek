@@ -66,3 +66,19 @@ fn a_comparison_begins_with_what_is_tested() {
 fn the_last_argument_of_a_call_put_back_gives_all_that_is_left() {
     has("\tpair(\"near\", data.pair(p)) -- inferred equivalent call\n\tpair(\"far\", data.pair(p2)) -- inferred equivalent call\n");
 }
+
+/// Without lines and names (`-O2 -g0`): nobody writes a function for nothing,
+/// so one that nothing uses was copied where its code stands. The function made
+/// for `__tostring` has a register that is free again behind the constructor
+/// below it, and a class that takes from another one is a class.
+#[test]
+fn a_stripped_script_is_told_by_its_code() {
+    let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily_stripped.luaubc"), 1);
+    for part in [
+        "rate = fn(p, 0, 0.2) }, Account) -- inferred equivalent call\n",
+        "\nfunction Account:__tostring()\n\treturn self.owner .. \": \" .. fn(self.balance, 0, self.most) -- inferred equivalent call\n",
+        "\nlocal Savings = setmetatable({}, { __index = Account })\n",
+    ] {
+        assert!(source.contains(part), "no\n{part}\nin\n{source}");
+    }
+}

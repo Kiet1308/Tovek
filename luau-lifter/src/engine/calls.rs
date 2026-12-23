@@ -380,7 +380,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
-                let common = !this.stands_out(id);
+                let common = !this.stands_out(id) && !this.is_left_over(id);
                 starts.iter_mut().for_each(|start| start.item = common);
                 starts.extend(this.stores(id).then(|| Start::bare(0, id)));
             }
@@ -563,6 +563,26 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         count >= 2
     }
 
+    /// Whether nothing uses a function that does more than a step or two. Nobody
+    /// writes one for nothing: the calls of it are copies.
+    fn is_left_over(&self, id: ProtoId) -> bool {
+        let unread = self.site(id).and_then(|made| {
+            let home = self.raw(made.home)?;
+            let op = home.ir.op(home.ir.by_pc[made.pc.index()]);
+            let value = ValueId(op.writes.start);
+            let Value { reads, joined, .. } = *home.ir.value(value);
+            Some(op.closure.known() && reads == 0 && joined == 0 && home.captured(value) == Taken::Never)
+        });
+        let Some(side) = self.raw(id).filter(|_| unread == Some(true)) else { return false };
+        let steps = (0..side.ir.ops.len() as u32).map(|op| match side.ir.op(OpId(op)) {
+            Op { form: Form::Dead, .. } => 0,
+            Op { effect: Effect::Control, writes, .. } => u32::from(writes.is_empty() && side.ir.op(OpId(op)).reads.len() == 2),
+            Op { code: LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL | LOP_GETUPVAL, .. } => 0,
+            _ => 1,
+        });
+        steps.sum::<u32>() > 1
+    }
+
     /// Whether a function stores in a variable from outside.
     fn stores(&self, id: ProtoId) -> bool {
         self.raw(id).is_some_and(|side| side.ir.ops.iter().any(|op| matches!(op.effect, Effect::WriteUpvalue(_))))
@@ -653,7 +673,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.num_parameters <= MOST_PARAMETERS
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
-            && (self.lines || self.stands_out(id) || self.stores(id))
+            && (self.lines || self.stands_out(id) || self.stores(id) || self.is_left_over(id))
             && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
