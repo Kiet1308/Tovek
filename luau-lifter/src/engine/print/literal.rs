@@ -11,7 +11,7 @@ const LONG_BINARY: usize = 256;
 /// always, and what stands behind the word falls off again. A copy that asks
 /// for the size takes three times as long, as no two in a row are alike.
 fn write(out: &mut Vec<u8>, word: &[u8], around: &[u8]) {
-    const SHORT: usize = 16;
+    const SHORT: usize = 32;
     let at = (word.as_ptr() as usize).wrapping_sub(around.as_ptr() as usize);
     if word.len() <= SHORT
         && let Some(wide) = around.get(at..).and_then(|rest| rest.first_chunk::<SHORT>())
@@ -298,7 +298,9 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
             rest /= 10;
         }
         let shown = digits.iter().rposition(|&digit| digit != b'0').expect("the point is no digit");
-        return out.extend_from_slice(&digits[..=shown]);
+        let end = out.len() + shown + 1;
+        out.extend_from_slice(&digits);
+        return out.truncate(end);
     }
     let mut buffer = ryu::Buffer::new();
     let text = if number.is_nan() {

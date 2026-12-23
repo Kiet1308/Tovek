@@ -862,6 +862,7 @@ impl Builder<'_, '_> {
         self.tree.push(expr, lines)
     }
 
+    #[inline(always)]
     pub(super) fn list(&mut self, ids: &[Id]) -> List {
         let start = self.tree.args.len() as u32;
         self.tree.args.extend_from_slice(ids);
@@ -892,6 +893,7 @@ impl Builder<'_, '_> {
         List { start: start as u32, len: count as u32 }
     }
 
+    #[inline(always)]
     pub(super) fn names(&mut self, locals: &[Local]) -> List {
         let start = self.tree.bindings.len() as u32;
         self.tree.bindings.extend_from_slice(locals);
