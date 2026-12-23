@@ -8,7 +8,7 @@
 use super::{
     Namer, api,
     own::{Is, Values},
-    uses::{Kind, Place, Use},
+    uses::{Home, Kind, Place, Use},
     words,
 };
 use crate::deserializer::function::LBC_TYPE_ANY;
@@ -279,6 +279,8 @@ struct Script {
     called: Vec<u8>,
     /// Functions of a table called on something else, by the path to them.
     on_others: Vec<u64>,
+    /// Names of functions that are called with a dot on what can be no object.
+    static_calls: Vec<Text>,
     classes: Vec<u64>,
     components: Vec<u64>,
     /// The fields objects of a class are made with.
@@ -294,6 +296,7 @@ impl Script {
         let mut script = Self {
             called: vec![0; if judged { namer.strings.len() + tree.texts.len() } else { 0 }],
             on_others: Vec::new(),
+            static_calls: Vec::new(),
             classes: Vec::new(),
             components: Vec::new(),
             made_with: Vec::new(),
@@ -353,6 +356,20 @@ impl Script {
                     let Expr::Field { base, name } = tree.expr(callee) else { continue };
                     script.called[name.index()] |= DOT;
                     let Some(&first) = namer.arguments(call).first() else { continue };
+                    if !real.is_empty() {
+                        let object = match namer.bare(first) {
+                            Expr::Local(local) => match namer.census.bindings[local.index()].home {
+                                Home::Parameter(index) => index == 0,
+                                _ => true,
+                            },
+                            Expr::Global(_) | Expr::Field { .. } => namer.path(first) == namer.path(base),
+                            Expr::Call { .. } | Expr::Method { .. } | Expr::Index { .. } => true,
+                            _ => false,
+                        };
+                        if !object {
+                            script.static_calls.push(name);
+                        }
+                    }
                     let own = match namer.local(first) {
                         Some(local) => {
                             namer.census.bindings[local.index()].home.is_parameter()
@@ -385,6 +402,7 @@ impl Script {
         script.components.sort_unstable();
         script.made_with.sort_unstable();
         script.on_others.sort_unstable();
+        script.static_calls.sort_unstable();
         script.objects = objects;
         script
     }
@@ -410,7 +428,8 @@ impl Script {
             Some(match name {
                 "__add" | "__sub" | "__mul" | "__div" | "__idiv" | "__mod" | "__pow" | "__concat" | "__eq" | "__lt" | "__le" => false,
                 _ if name.starts_with("__") || self.called[definition.name.index()] & COLON != 0 || uses.iter().any(own) => true,
-                _ if self.on_others.binary_search(&joined(definition.owner, definition.name.0)).is_ok() => false,
+                _ if self.on_others.binary_search(&joined(definition.owner, definition.name.0)).is_ok()
+                    || self.static_calls.binary_search(&definition.name).is_ok() => false,
                 "new" | "create" | "Create" => false,
                 _ if ["from", "From", "of", "is"].iter().any(|verb| {
                     name.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper))

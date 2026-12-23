@@ -234,7 +234,7 @@ impl Builder<'_, '_> {
     pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
         let Expr::Local(local) = self.tree.expr(callee) else { return None };
         match self.work.holds[local.index()] {
-            NO_FUNCTION | hints::EMPTY_TABLE => None,
+            NO_FUNCTION | hints::EMPTY_TABLE | CLASS => None,
             function => Some(ProtoId(self.tree.functions[function.index()].proto)),
         }
     }

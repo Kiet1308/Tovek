@@ -34,7 +34,8 @@ pub(super) fn spell(tree: &mut Tree, input: &Input<'_>) {
         class
     };
     let mut taken = FxHashSet::default();
-    for (index, class) in classes.iter().enumerate() {
+    // The outer ones count first: Luau writes them behind those within.
+    for (index, class) in classes.iter().enumerate().rev() {
         let family = outermost(index);
         let fields = usize::from(class.private_fields);
         let all = class.private..class.private + fields + usize::from(class.private_methods);
@@ -117,6 +118,13 @@ impl Said {
                 _ => continue,
             };
             self.offer(field, kind, KIND);
+        }
+        for &(call, _) in &namer.census.calls {
+            if let Expr::Call { callee, .. } = tree.expr(call)
+                && let Expr::Field { name, .. } = tree.expr(callee)
+            {
+                self.offer(name, "callback", KIND + 1);
+            }
         }
         for statement in &tree.stmts {
             if let &Stmt::Compound { op: Binary::Add | Binary::Sub, target, value } = statement

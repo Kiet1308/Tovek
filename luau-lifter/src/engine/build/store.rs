@@ -102,7 +102,8 @@ impl Builder<'_, '_> {
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.work.locals[var.index()];
-        let only = self.work.stores[var.index()] == 1;
+        // What closures share is stored by one of them.
+        let only = self.work.stores[var.index()] == 1 && !self.plan.vars[var.index()].shared;
         if only && self.program.exact {
             self.work.folded.note(local, self.tree.expr(expr));
         }
@@ -118,6 +119,9 @@ impl Builder<'_, '_> {
         }
         if let Expr::Class(class) = self.tree.expr(expr) {
             self.holds_class(local, class);
+            if only {
+                self.work.holds[local.index()] = CLASS;
+            }
         }
         if self.declares(value, at) {
             let names = self.names(&[local]);

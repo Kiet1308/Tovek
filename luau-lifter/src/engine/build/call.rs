@@ -142,6 +142,8 @@ impl Builder<'_, '_> {
         match self.tree.expr(call) {
             Expr::Call { callee, marks, .. } => {
                 marks.single
+                    // An object.
+                    || matches!(self.tree.expr(callee), Expr::Local(local) if self.work.holds[local.index()] == CLASS)
                     || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
                     || self.library(callee).is_some_and(builtins::gives_one)
             }
