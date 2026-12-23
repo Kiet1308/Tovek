@@ -14,7 +14,7 @@ use super::{
     ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     tree::{FnId, Local, Tree},
 };
-use crate::deserializer::{chunk::Chunk, constant::Constant};
+use crate::deserializer::chunk::Chunk;
 
 pub(in crate::engine) struct Settings<'a> {
     pub key: u8,
@@ -316,17 +316,14 @@ fn trace(ir: &Ir, plan: &decide::Plan, first: Local, origins: &mut Origins) {
 
 /// How the constants of a chunk are written.
 fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::Names) -> print::Spelling {
-    let numbers = program.chunk.functions.iter().flat_map(|function| &function.constants).filter_map(|constant| match *constant {
-        // A whole number is written as it is.
-        Constant::Number(number) if number.fract() != 0.0 => Some(number),
-        _ => None,
-    });
+    let vectors = !tree.vectors.is_empty();
     // No variable has that name.
-    let math = program.is_library(b"math")
+    let math = (vectors || !tree.fractions.is_empty())
+        && program.is_library(b"math")
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
-    let game = program.key == 203 && program.is_library(b"Vector3");
+    let game = vectors && program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    let mut spelling = print::Spelling::new(math, vector, true, numbers);
+    let mut spelling = print::Spelling::new(math, vector, true, tree.fractions.iter().copied());
     spelling.compact = settings.compact;
     spelling
 }

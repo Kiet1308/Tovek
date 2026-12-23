@@ -22,7 +22,7 @@ pub(in crate::engine) use value::is_backtick;
 use super::{names::Names, tree::*};
 use lines::{Source, Start};
 use spelling::Place;
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 /// A line is broken where it would pass this column...
 const WIDTH: usize = 120;
@@ -152,6 +152,9 @@ struct Printer<'a, const SEEN: bool> {
     chain: Vec<Operand>,
     steps: Vec<Id>,
     rows: Vec<Start>,
+    /// By string of the chunk: whether source can call something so, once that
+    /// is asked.
+    legal: Vec<Cell<Option<bool>>>,
 }
 
 /// The text of a tree. None: it is longer than `limit` bytes.
@@ -313,6 +316,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             chain: Vec::new(),
             steps: Vec::new(),
             rows: Vec::new(),
+            legal: vec![Cell::new(None); strings.len()],
         }
     }
 

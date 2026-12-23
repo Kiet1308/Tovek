@@ -82,7 +82,7 @@ impl Builder<'_, '_> {
                         self.fail(op, "a captured value without a variable");
                         continue;
                     }
-                    var => self.work.locals[var.index()],
+                    var => self.local_of(var),
                 },
                 Capture::Parent(slot) => self.upvalue(slot),
             };
