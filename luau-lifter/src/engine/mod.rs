@@ -3,53 +3,33 @@
 //! The old public options struct is still accepted by value. New policy
 //! lives here so existing exhaustive struct literals continue to compile.
 
-mod analysis;
-mod bridge;
-#[allow(dead_code)]
-mod calls;
-#[allow(dead_code)]
-mod check;
-#[allow(dead_code)]
+mod budget;
 mod build;
-#[allow(dead_code)]
+mod calls;
+mod check;
 mod decide;
+mod flags;
+mod input;
 #[doc(hidden)]
 pub mod lab;
-#[allow(dead_code)]
-mod program;
-#[allow(dead_code)]
-mod ssa;
-#[allow(dead_code)]
-mod tree;
 mod names;
-#[allow(dead_code)]
 mod print;
-mod budget;
-mod driver;
-mod facts;
-mod flags;
-pub use flags::Flags;
-mod input;
-mod ir;
-mod observe;
-mod plan;
-mod present;
-mod recover;
+mod program;
 mod report;
 mod request;
-#[allow(dead_code)]
 mod run;
 pub(crate) mod schedule;
-mod scratch;
-pub use schedule::BatchLimits;
-mod verify;
+mod ssa;
+mod tree;
 
 pub use budget::Limits;
+pub use flags::Flags;
+pub(crate) use input::validate_graph;
 #[doc(hidden)]
 pub use names::script_module_hint;
 pub(crate) use program::is_name;
-pub(crate) use input::validate_graph;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
+pub use schedule::BatchLimits;
 
 use crate::{DecompileArtifact, DecompileFailure, DecompileOptions};
 

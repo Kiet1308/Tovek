@@ -9,27 +9,17 @@ use crate::{
 };
 
 #[derive(Debug, Default)]
-pub(crate) struct CaptureEffects {
+pub(super) struct CaptureEffects {
+    /// By prototype and upvalue slot. Empty when the analysis refused.
     pub readonly: Vec<Vec<bool>>,
-    /// Per prototype and upvalue slot: whether it or a closure it passes the
-    /// slot on to (UPVAL) assigns it. Empty when the analysis refused.
-    pub written: Vec<Vec<bool>>,
     pub refusal: Option<&'static str>,
 }
 
 impl CaptureEffects {
     pub fn build(chunk: &Chunk) -> Self {
         match analyze(chunk) {
-            Ok((readonly, written)) => Self {
-                readonly,
-                written,
-                refusal: None,
-            },
-            Err(reason) => Self {
-                readonly: Vec::new(),
-                written: Vec::new(),
-                refusal: Some(reason),
-            },
+            Ok(readonly) => Self { readonly, refusal: None },
+            Err(reason) => Self { readonly: Vec::new(), refusal: Some(reason) },
         }
     }
 
@@ -57,15 +47,7 @@ impl CaptureEffects {
     }
 }
 
-#[cfg(test)]
-fn compute(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
-    analyze(chunk).map(|(readonly, _)| readonly)
-}
-
-/// Per prototype and slot: readonly incoming cells and assigned slots.
-type SlotTables = (Vec<Vec<bool>>, Vec<Vec<bool>>);
-
-fn analyze(chunk: &Chunk) -> Result<SlotTables, &'static str> {
+fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
     // Every version decoded captures and assigns upvalues alike.
     if !(4..=14).contains(&chunk.version) {
         return Err("unsupported bytecode version");
@@ -211,8 +193,7 @@ fn analyze(chunk: &Chunk) -> Result<SlotTables, &'static str> {
             }
         }
     }
-    let per_prototype = |slots: &[bool]| offsets.windows(2).map(|range| slots[range[0]..range[1]].to_vec()).collect();
-    Ok((per_prototype(&readonly), per_prototype(&writes)))
+    Ok(offsets.windows(2).map(|range| readonly[range[0]..range[1]].to_vec()).collect())
 }
 
 #[cfg(test)]
@@ -304,15 +285,15 @@ mod tests {
     #[test]
     fn copied_roots_forward_but_descendant_writes_and_refs_refuse() {
         assert_eq!(
-            compute(&chain(0, false)).unwrap(),
+            analyze(&chain(0, false)).unwrap(),
             vec![vec![], vec![true], vec![true]]
         );
         assert_eq!(
-            compute(&chain(0, true)).unwrap(),
+            analyze(&chain(0, true)).unwrap(),
             vec![vec![], vec![false], vec![false]]
         );
         assert_eq!(
-            compute(&chain(1, false)).unwrap(),
+            analyze(&chain(1, false)).unwrap(),
             vec![vec![], vec![false], vec![false]]
         );
     }
@@ -325,10 +306,10 @@ mod tests {
             make(OpCode::LOP_DUPCLOSURE, 0),
             bc(OpCode::LOP_CAPTURE, 0, 1),
         ]);
-        assert!(compute(&data).unwrap()[2][0]);
+        assert!(analyze(&data).unwrap()[2][0]);
         *data.functions[0].instructions.last_mut().unwrap() = bc(OpCode::LOP_CAPTURE, 1, 1);
-        assert!(!compute(&data).unwrap()[1][0]);
-        assert!(!compute(&data).unwrap()[2][0]);
+        assert!(!analyze(&data).unwrap()[1][0]);
+        assert!(!analyze(&data).unwrap()[2][0]);
     }
 
     #[test]
@@ -337,17 +318,17 @@ mod tests {
         external.functions[0].num_upvalues = 1;
         external.functions[0].instructions[1] = bc(OpCode::LOP_CAPTURE, 2, 0);
         assert_eq!(
-            compute(&external).unwrap(),
+            analyze(&external).unwrap(),
             vec![vec![false], vec![false], vec![false]]
         );
         let missing = chunk(vec![
             function(0, vec![], vec![]),
             function(1, vec![], vec![]),
         ]);
-        assert!(!compute(&missing).unwrap()[1][0]);
+        assert!(!analyze(&missing).unwrap()[1][0]);
         let mut cyclic = chain(0, false);
         cyclic.functions[1].functions[0] = 1;
-        assert!(!compute(&cyclic).unwrap()[1][0]);
+        assert!(!analyze(&cyclic).unwrap()[1][0]);
     }
 
     #[test]

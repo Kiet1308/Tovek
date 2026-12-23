@@ -9,7 +9,8 @@
 //! again in their new place, one after the other. So nothing walks a finished
 //! function, and what is moved gets less nested each time.
 
-pub(in crate::engine) mod again;
+#[cfg(test)]
+mod again;
 mod alike;
 #[cfg(test)]
 pub(super) mod tests;

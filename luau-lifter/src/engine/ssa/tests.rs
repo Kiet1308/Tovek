@@ -459,14 +459,6 @@ fn registers_a_call_ran_over_hold_nothing() {
     assert_eq!([0, 1, 2, 3].map(|read| after(concat, read)), [Ok(()), gone, gone, Ok(())]);
 }
 
-#[test]
-fn nils_behind_a_call_in_a_header_are_told_from_its_results() {
-    see(&read(SHAPES), "plain", |ir| {
-        let headers: Vec<_> = ops(ir, LOP_FORGPREP).map(|header| ir.explicit_nils(header)).collect();
-        assert_eq!(headers, [true, false]);
-    });
-}
-
 /// The names of the variables the values are, in the order of the values.
 fn variables(chunk: &Chunk<'_>, id: u32) -> Vec<Option<(u8, u32)>> {
     let program = Program::new(chunk, 1, false);

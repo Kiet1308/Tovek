@@ -3943,6 +3943,7 @@ mod tests {
 
     /// Plain mode writes the output directly, as a new file: a hard link left
     /// at the output path keeps its old contents instead of taking the write.
+    #[test]
     fn source_fallback_without_analysis_writes_a_fresh_file() {
         let temp = TestDir::new("fallback-direct-write");
         let input = temp.0.join("input.lua");

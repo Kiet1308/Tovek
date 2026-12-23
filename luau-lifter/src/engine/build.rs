@@ -22,7 +22,6 @@ mod table;
 mod tests;
 mod value;
 
-pub(in crate::engine) use shape::again::again;
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
@@ -75,7 +74,7 @@ enum Open {
     Test { end: End, head: OpId, last: BlockId, choice: ChoiceId },
     Scope { last: OpId, start: usize },
     /// Between the exits and the place they go to.
-    Tail { id: TailId, start: usize, body: Option<usize> },
+    Tail { id: TailId, body: Option<usize> },
 }
 
 /// Storage that goes from function to function.
@@ -374,7 +373,7 @@ impl Builder<'_, '_> {
         }
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
-            let name = crate::type_hint_from_bytecode(typed.type_tag, &self.program.chunk.userdata_type_names);
+            let name = super::names::type_hint(typed.type_tag, &self.program.chunk.userdata_type_names);
             let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
@@ -518,7 +517,7 @@ impl Builder<'_, '_> {
                     self.fail(self.op, "a choice that does not end");
                     self.work.open.pop();
                 }
-                Open::Tail { id, start, ref mut body } => {
+                Open::Tail { id, ref mut body } => {
                     let tail = self.plan.tails[id.index()];
                     if block < tail.tail {
                         break;
@@ -538,7 +537,7 @@ impl Builder<'_, '_> {
                         break;
                     }
                     self.work.open.pop();
-                    self.close_tail(id, start, body);
+                    self.close_tail(id, body);
                 }
                 Open::Scope { .. } => {
                     let open = self.work.open.len();
@@ -691,13 +690,12 @@ impl Builder<'_, '_> {
     fn leave_past(&mut self, id: TailId, test: NodeId, op: OpId) {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
-        if let How::Flag(var) | How::Further(var) = tail.how {
-            let flag = self.work.locals[var.index()];
-            self.tree.locals[flag.index()].assigned = true;
-            let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
-            let (targets, values) = (self.list(&[target]), self.list(&[value]));
-            self.draft(Stmt::Assign { targets, values }, Lines::default(), 1, false);
-        }
+        let (How::Flag(var) | How::Further(var)) = tail.how;
+        let flag = self.work.locals[var.index()];
+        self.tree.locals[flag.index()].assigned = true;
+        let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
+        let (targets, values) = (self.list(&[target]), self.list(&[value]));
+        self.draft(Stmt::Assign { targets, values }, Lines::default(), 1, false);
         // The loop the exit leaves is the innermost one around it.
         let looped = self.work.open.iter().rev().find_map(|open| match *open {
             Open::Loop { .. } | Open::For { .. } => Some(true),
@@ -730,18 +728,18 @@ impl Builder<'_, '_> {
         let start = self.work.drafts.len();
         let mut at = self.work.open.len();
         while at > 0
-            && let Open::Tail { id: inner, body: Some(body), .. } = &mut self.work.open[at - 1]
+            && let Open::Tail { id: inner, body: Some(body) } = &mut self.work.open[at - 1]
             && tails[inner.index()].tail == block
             && tails[inner.index()].join <= tail.tail
         {
             *body = start;
             at -= 1;
         }
-        self.work.open.insert(at, Open::Tail { id, start, body: None });
+        self.work.open.insert(at, Open::Tail { id, body: None });
     }
 
     /// `drafts[body..]` is what the exits skip.
-    fn close_tail(&mut self, id: TailId, start: usize, body: usize) {
+    fn close_tail(&mut self, id: TailId, body: usize) {
         match self.plan.tails[id.index()].how {
             How::Flag(var) => {
                 let value = self.local(self.work.locals[var.index()]);
