@@ -90,7 +90,7 @@ fn names(program: &Program, id: ProtoId) -> Vec<usize> {
     let named = |word: &Word| match *word {
         Word { code: LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_GETGLOBAL | LOP_SETGLOBAL, aux, .. } => string(aux as usize),
         Word { code: LOP_GETIMPORT, aux, .. } => string((aux >> 20 & 1023) as usize),
-        Word { code: LOP_LOADK, d, .. } => string(d as usize),
+        Word { code: LOP_LOADK, .. } => string(word.d() as usize),
         _ => None,
     };
     let mut names = Vec::new();

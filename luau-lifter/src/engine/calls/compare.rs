@@ -1389,7 +1389,7 @@ pub(super) fn load<'a>(side: &Side<'a>, value: ValueId) -> Option<Const<'a>> {
     match side.ir.op(maker).code {
         LOP_LOADNIL => Some(Const::Nil),
         LOP_LOADB => Some(Const::Boolean(word.b != 0)),
-        LOP_LOADN => Some(Const::number(f64::from(word.d))),
+        LOP_LOADN => Some(Const::number(f64::from(word.d()))),
         LOP_LOADK => side.constant(maker).map(Pool::constant),
         _ => None,
     }

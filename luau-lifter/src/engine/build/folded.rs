@@ -95,7 +95,7 @@ pub(super) fn loops(program: &Program) -> Vec<(usize, usize)> {
     let mut loops: Vec<(usize, usize)> = Vec::new();
     for (pc, word) in program.function(program.main()).instructions.iter().enumerate() {
         let back = match *word {
-            Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, d, .. } => d,
+            Word { code: LOP_JUMPBACK | LOP_FORNLOOP | LOP_FORGLOOP | LOP_JUMPX, .. } => word.d(),
             _ => continue,
         };
         let Some(head) = (pc + 1).checked_add_signed(back as isize).filter(|&head| head <= pc) else { continue };

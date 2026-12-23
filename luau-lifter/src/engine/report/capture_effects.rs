@@ -98,10 +98,9 @@ fn analyze(chunk: &Chunk) -> Result<Vec<Vec<bool>>, &'static str> {
                 } => return Err("orphan capture"),
                 Word {
                     code: op @ (OpCode::LOP_NEWCLOSURE | OpCode::LOP_DUPCLOSURE),
-                    d,
                     ..
                 } => {
-                    let index = usize::try_from(d).map_err(|_| "negative constructor index")?;
+                    let index = usize::try_from(parent.instructions[pc].d()).map_err(|_| "negative constructor index")?;
                     let child_id = if op == OpCode::LOP_NEWCLOSURE {
                         *parent.functions.get(index).ok_or("child index")?
                     } else {

@@ -328,10 +328,13 @@ pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<R
             Form::For { step, .. } if inside(ir.op(step).pc.index()) != here => return None,
             _ if word.code == LOP_LOADB => word.c != 0,
             Form::Boolean(_) | Form::Dead | Form::Restored(_) => false,
-            _ => word.d != 0 && !matches!(word.code, LOP_LOADN | LOP_LOADK | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_GETIMPORT),
+            _ => word.d() != 0 && matches!(word.code, LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT
+                | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT
+                | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_FORNPREP | LOP_FORNLOOP
+                | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP),
         };
         if jumps {
-            let to = target(ir, op.pc.index(), if word.code == LOP_LOADB { i32::from(word.c) } else { word.d });
+            let to = target(ir, op.pc.index(), if word.code == LOP_LOADB { i32::from(word.c) } else { word.d() });
             if here != inside(to) && to != last.index() && !(to == first.index() && !here) || !here && to != first.index() && inside(to) {
                 return None;
             }
@@ -426,7 +429,7 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
         match word.code {
             LOP_NOP | LOP_COVERAGE | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
             | LOP_FASTCALL3 | LOP_FASTPCALL => pc += 1 + usize::from(word.code.has_aux()),
-            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d) > pc => pc = target(ir, pc, word.d),
+            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d()) > pc => pc = target(ir, pc, word.d()),
             LOP_RETURN => return (if word.b == 1 { 0 } else { u32::from(word.a) }, 1 << 16 | u32::from(word.b)),
             _ => return (pc as u32, 0),
         }
@@ -437,7 +440,7 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
 fn target(ir: &Ir<'_>, pc: usize, offset: i32) -> usize {
     let near = (pc + 1).wrapping_add_signed(offset as isize);
     match ir.code[near] {
-        Word { code: LOP_JUMPX, d, .. } if offset == -2 => (near + 1).wrapping_add_signed(d as isize),
+        far if far.code == LOP_JUMPX && offset == -2 => (near + 1).wrapping_add_signed(far.d() as isize),
         _ => near,
     }
 }
@@ -483,27 +486,27 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
         let right = match (op.form, word.code, edges) {
             (Form::Boolean(_) | Form::Dead | Form::Restored(_), _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             (Form::For { step, numeric, .. }, _, [exit, body]) => {
-                let to = target(ir, op.pc.index(), word.d);
+                let to = target(ir, op.pc.index(), word.d());
                 let behind = ir.op(step).end.index();
                 falls(body) && starts(exit) == behind && if numeric { follow(ir, to) == follow(ir, behind) } else { to == ir.op(step).pc.index() }
             }
             (Form::Step, LOP_FORNLOOP | LOP_FORGLOOP, [back, exit]) => {
                 let head = ir.ops.iter().find(|op| matches!(op.form, Form::For { step, .. } if step == end)).ok_or("no header")?;
                 falls(exit) && back.kind == EdgeKind::Back && starts(back) == head.end.index()
-                    && jumps(back, target(ir, op.pc.index(), word.d))
+                    && jumps(back, target(ir, op.pc.index(), word.d()))
             }
-            (Form::Step, LOP_JUMPBACK, [back]) => back.kind == EdgeKind::Back && starts(back) == target(ir, op.pc.index(), word.d),
+            (Form::Step, LOP_JUMPBACK, [back]) => back.kind == EdgeKind::Back && starts(back) == target(ir, op.pc.index(), word.d()),
             (Form::Plain, LOP_RETURN, []) => op.code == LOP_RETURN,
             (Form::Plain, LOP_RETURN, [jump]) => op.code == LOP_JUMP && follow(ir, starts(jump)) == follow(ir, op.pc.index()),
             (Form::Plain, LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK, [jump]) => {
-                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d))
+                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d()))
             }
             (Form::Plain, LOP_LOADB, [jump]) if word.c != 0 => {
                 jump.kind == EdgeKind::Jump && starts(jump) == op.pc.index() + 1 + usize::from(word.c)
             }
             (Form::Plain, _, [taken, next]) => {
                 taken.kind == EdgeKind::Taken && next.kind == EdgeKind::Fallthrough && falls(next)
-                    && jumps(taken, target(ir, op.pc.index(), word.d))
+                    && jumps(taken, target(ir, op.pc.index(), word.d()))
             }
             (Form::Plain, _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             // Nothing gets to the last word, which leads nowhere.
