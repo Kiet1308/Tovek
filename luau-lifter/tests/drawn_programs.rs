@@ -1,4 +1,4 @@
-//! Programs that `scripts/grammar_fuzz.py` drew and the output did not match,
+//! Programs drawn from a grammar that the output did not match,
 //! or was refused for, reduced to what each was about.
 
 fn function(name: &str) -> String {

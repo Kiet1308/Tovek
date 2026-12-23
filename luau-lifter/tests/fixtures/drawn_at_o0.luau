@@ -1,4 +1,4 @@
--- What scripts/grammar_fuzz.py found, without optimizations: `if true then cell
+-- What drawn programs showed, without optimizations: `if true then cell
 -- else cell` is read before the call that stores in `cell`, `cell` alone behind it.
 -- luau-compile --binary -O0 -g0
 local cell = 1

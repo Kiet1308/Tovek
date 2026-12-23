@@ -1,4 +1,4 @@
--- What scripts/grammar_fuzz.py found where Luau copies functions.
+-- What drawn programs showed where Luau copies functions.
 -- luau-compile --binary -O2 -g2
 -- The table is in `state` before `Beta.Item` is looked up, and `show` has it.
 local function make(unused)

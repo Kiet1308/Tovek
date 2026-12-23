@@ -1,8 +1,7 @@
 name: Nightly fuzz
 
-# Typed random programs checked against their own bytecode, a new seed range
-# every night: the bug classes reviews found, searched for before a review
-# has to find them. A failure keeps its reduced program as an artifact.
+# Programs nobody wrote, run beside their own bytecode, a new seed range every
+# night. A failure keeps its reduced program as an artifact.
 on:
   schedule:
     - cron: "17 3 * * *"
@@ -10,11 +9,11 @@ on:
     inputs:
       seeds:
         description: Seeds to run
-        default: "5000"
+        default: "20000"
 
 jobs:
   fuzz:
-    name: Typed fuzz round-trips
+    name: Drawn programs
     runs-on: ubuntu-24.04
     timeout-minutes: 120
     permissions:
@@ -37,55 +36,36 @@ jobs:
       - name: Build lifter
         run: cargo +nightly-2026-06-15 build --release -p luau-lifter
 
-      - name: Build official Luau compiler (pinned) and benchmark VM
+      - name: Build the runner with the pinned Luau
         env:
           # The same Luau release the acceptance job pins.
           LUAU_COMMIT: c2ec0d4e5ca50796ba174a7565298f59aa572268
         run: |
           git clone https://github.com/luau-lang/luau.git "$RUNNER_TEMP/luau"
           git -C "$RUNNER_TEMP/luau" checkout --quiet "$LUAU_COMMIT"
-          cmake -S "$RUNNER_TEMP/luau" -B "$RUNNER_TEMP/luau-build" -DCMAKE_BUILD_TYPE=Release
-          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI Luau.Ast.CLI --parallel 4
-          cmake -S scripts/benchmark_vm -B "$RUNNER_TEMP/benchmark-vm" \
+          cmake -S scripts/program_fuzz -B "$RUNNER_TEMP/program-fuzz" \
             -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
-          cmake --build "$RUNNER_TEMP/benchmark-vm" --target benchmark-vm --parallel 4
-          cmake -S scripts/mock_world -B "$RUNNER_TEMP/mock-world" \
-            -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
-          cmake --build "$RUNNER_TEMP/mock-world" --target mock-world --parallel 4
+          cmake --build "$RUNNER_TEMP/program-fuzz" --target program-fuzz --parallel 4
 
+      # All levels of -O and -g, by seed. Half of the seeds with all flags of
+      # Luau on, which makes other bytecode.
       - name: Fuzz a new seed range
         env:
-          SEEDS: ${{ github.event.inputs.seeds || '5000' }}
+          SEEDS: ${{ github.event.inputs.seeds || '20000' }}
         run: |
-          python3 scripts/fuzz_roundtrip.py \
-            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
-            --lifter target/release/luau-lifter \
-            --seed-start "$(( 100000 + ${{ github.run_number }} * SEEDS ))" --seeds "$SEEDS" \
-            --mutate --reduce \
-            --work "$RUNNER_TEMP/fuzz" --report "$RUNNER_TEMP/fuzz.json"
-
-      - name: Fuzz in the mock Roblox
-        if: ${{ !cancelled() }}
-        env:
-          SEEDS: ${{ github.event.inputs.seeds || '5000' }}
-        run: |
-          python3 scripts/mock_fuzz.py \
-            --tool "target/release/luau-lifter {input}" \
-            --mock "$RUNNER_TEMP/mock-world/mock-world" \
-            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
-            --ast "$RUNNER_TEMP/luau-build/luau-ast" \
-            --source luau-lifter/tests/fixtures \
-            --seed-start "$(( 1000000 + ${{ github.run_number }} * SEEDS ))" --seeds "$SEEDS" \
-            --work "$RUNNER_TEMP/mock-fuzz" --report "$RUNNER_TEMP/mock-fuzz.json"
+          from=$(( 10000000 + ${{ github.run_number }} * SEEDS ))
+          failed=0
+          for flags in 0 1; do
+            python3 scripts/program_fuzz.py \
+              --lifter target/release/luau-lifter --runner "$RUNNER_TEMP/program-fuzz/program-fuzz" \
+              --start $(( from + flags * SEEDS / 2 )) --seeds $(( SEEDS / 2 )) --flags $flags \
+              --work "$RUNNER_TEMP/fuzz" || failed=1
+          done
+          exit $failed
 
       - name: Upload failures and reduced programs
         if: failure()
         uses: actions/upload-artifact@v6
         with:
           name: fuzz-failures
-          path: |
-            ${{ runner.temp }}/fuzz.json
-            ${{ runner.temp }}/fuzz/seed*/**
-            ${{ runner.temp }}/mock-fuzz.json
-            ${{ runner.temp }}/mock-fuzz/failures/**
+          path: ${{ runner.temp }}/fuzz/failures/**

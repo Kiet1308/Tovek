@@ -109,7 +109,7 @@ What finds mistakes nobody thought of, in the order of what they cost:
 | `scripts/semantic_roundtrip.py` | Runs each program in `docs/failure_fixtures/semantic_roundtrip` before and after, at `-O0` to `-O2`, any `-g`, as version 9 (public Luau) or 14 (Roblox); `--newest`: by the newest Luau with all its features on. |
 | `scripts/check_deep_review.py` | The same for programs with a driver around them, and for patched bytecode that has to be refused. |
 | `scripts/mock_sources.py`, `scripts/mock_world` | Runs a script and its output in a made-up Roblox and compares every call, store and error in order. Works for any script, also for one that prints nothing. |
-| `scripts/fuzz_roundtrip.py`, `scripts/grammar_fuzz.py`, `scripts/mock_fuzz.py` | The same for programs nobody wrote. |
+| `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
 | `scripts/public_source_roundtrip.py` | 1,383 pinned builds of open source modules: all of them decompile, parse and compile, and what was once proven equal stays so ([source-validation.md](engine-v3/source-validation.md)). |
 | `scripts/check_inline_corpus.py`, `scripts/check_engine_calls.py` | Holds the calls that were put back against what a labeled compiler says it copied. |
 
