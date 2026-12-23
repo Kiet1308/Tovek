@@ -290,6 +290,8 @@ pub(in crate::engine) struct Operands {
     pub uses: Vec<u32>,
     /// Beside [`Ir::values`]: the last operation it is an operand of.
     pub reader: Vec<OpId>,
+    /// Beside [`Ir::values`]: what its reader tells about it at once.
+    pub told: Vec<u8>,
     /// Beside [`Ir::values`]: in a variable that closures share.
     pub shared: Vec<bool>,
     /// Beside [`Ir::values`]: a closure has it.

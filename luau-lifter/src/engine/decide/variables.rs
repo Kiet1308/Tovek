@@ -560,6 +560,11 @@ impl Variables {
         self.joint = joint;
     }
 
+    /// Whether some copy only says that its variable has the value already.
+    pub(super) fn copies_directly(&self) -> bool {
+        !self.direct.is_empty()
+    }
+
     pub(super) fn takes_several(&self, var: VarId) -> bool {
         self.counts.get(var.index()).is_some_and(|&count| count > 1)
     }
