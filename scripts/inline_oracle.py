@@ -18,7 +18,8 @@ import tempfile
 
 PIN = "c2ec0d4e5ca50796ba174a7565298f59aa572268"
 SOURCE = Path("Compiler/src/Compiler.cpp")
-DIGEST = "891a979f1abf1b9e78bf6a7c1eff833bac8946c182a5a9266a45330408c45582"
+DIGESTS = ("891a979f1abf1b9e78bf6a7c1eff833bac8946c182a5a9266a45330408c45582",  # PIN
+           "ae73605942de49eeaaf2da2e79452ebe9b0cfc354d0f355fe779e54e6295fe01")  # release 0.751
 FIELDS = ("owner", "lexical", "helper", "depth", "line", "column", "end_line",
           "end_column", "pc_before", "pc_after", "result_count")
 
@@ -28,8 +29,8 @@ def digest(raw: bytes) -> str:
 
 
 def patched(source: str) -> str:
-    if digest(source.encode()) != DIGEST:
-        raise ValueError(f"expected an unmodified Compiler.cpp from {PIN}")
+    if digest(source.encode()) not in DIGESTS:
+        raise ValueError(f"expected an unmodified Compiler.cpp from {PIN} or release 0.751")
 
     def after(anchor, insertion):
         nonlocal source
@@ -63,13 +64,13 @@ def prepare(source: Path, destination: Path) -> None:
     (destination / SOURCE).write_bytes(code.encode())
 
 
-def compile_labeled(compiler, labeled, path, opt, debug):
-    flags = ["--binary", "--fflags=false", f"-O{opt}", f"-g{debug}", path]
+def compile_labeled(compiler, labeled, path, opt, debug, fast_flags=("--fflags=false",)):
+    flags = ["--binary", *fast_flags, f"-O{opt}", f"-g{debug}", path]
     stock, instrumented = [
         subprocess.run([exe, *flags], capture_output=True, timeout=45, check=True)
         for exe in (compiler, labeled)
     ]
-    if not stock.stdout or stock.stdout[0] != 9 or stock.stdout != instrumented.stdout:
+    if not stock.stdout or stock.stdout[0] not in (9, 14) or stock.stdout != instrumented.stdout:
         raise ValueError(f"labels changed the execution input: {path}")
     events = []
     for line in instrumented.stderr.decode().splitlines():
