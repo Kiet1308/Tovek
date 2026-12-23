@@ -5,13 +5,12 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide,
-    lab::stages::{Stage, timed},
-    names, print,
+    CallFrames, build, calls, check, decide, names, print,
     program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    stages::{Stage, timed},
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
@@ -89,8 +88,8 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
-        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
         ir.asked = calls.asked_in(ir.proto());
+        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
         ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
@@ -153,7 +152,6 @@ impl Calls {
                         asked.push((home, (inner, pc)));
                         copied(program, &recovered, inner, home, call.helper, &mut named);
                     }
-                    Callee::Own => named.extend(program.creation(id).map(|made| Named { home: made.home, pc: made.pc, here: false })),
                 }
             }
         }
@@ -161,10 +159,10 @@ impl Calls {
         named.sort_unstable();
         named.dedup_by_key(|named| (named.home, named.pc));
         held.sort_unstable();
-        helpers.sort_unstable();
         asked.sort_unstable();
         asked.dedup();
         let (homes, asked) = asked.into_iter().unzip();
+        helpers.sort_unstable();
         Self { recovered, named, homes, asked, held, copied: helpers }
     }
 

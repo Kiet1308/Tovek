@@ -342,7 +342,7 @@ impl Variables {
                     if reg < usize::from(ir.parameters) {
                         operands.forced[value] |= operands.reader[value].known() && !self.is_inner(value) && !part;
                     }
-                    if (keeps || op.code == LOP_MOVE || self.held[reg].0.known())
+                    if (keeps || op.code == LOP_MOVE || webs.any() && self.held[reg].0.known())
                         && self.replaces(program, ir, operands, webs, plan, ranges, OpId(id as u32), range, keeps)
                     {
                         operands.forced[value] = true;

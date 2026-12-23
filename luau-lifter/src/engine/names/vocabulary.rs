@@ -1,7 +1,8 @@
 //! The words the rules know, as numbers: `w::Parent` is the word `Parent`. One
 //! that a rule wants to use stands here; the compiler tells if it does not.
 
-#![allow(non_upper_case_globals)]
+// The keywords are known whether a rule names one or not.
+#![allow(dead_code, non_upper_case_globals)]
 
 use super::pool::Word;
 

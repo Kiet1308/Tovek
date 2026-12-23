@@ -327,18 +327,6 @@ fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
     assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
 }
 
-/// No statement stands between the items of a list, so what is stored there is
-/// a call, however little of the function is left. Built with
-/// `luau-compile --binary -O2 -g0`.
-#[test]
-fn a_store_between_the_items_of_a_list_is_a_call() {
-    let bytecode = include_bytes!("fixtures/stores_between_items.luaubc");
-    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
-    let list = "\treturn {\n\t\t[key] = 9,\n\t\tlater = fn2(), -- inferred equivalent call\n\t\tif fn3() then 1 else 2, -- inferred \
-        equivalent call\n\t\tfn(), -- inferred equivalent call\n\t\tcallback(),\n\t}\n";
-    assert!(source.contains(list), "{source}");
-}
-
 /// Luau copies no function that is in a variable something stores in, and by the
 /// time code like it runs that name means another one.
 #[test]
@@ -364,4 +352,16 @@ fn code_like_a_function_of_a_loop_is_no_call_behind_the_loop() {
     assert_eq!(source.matches("-- inferred equivalent call").count(), 4, "{source}");
     assert!(source.contains("local v = x * 2 + Offset.Size\n") && source.contains("local v = x / 2 + Offset.Size\n"), "{source}");
     assert!(source.contains("local v = count * 2 + Offset.Size\n"), "{source}");
+}
+
+/// No statement stands between the items of a list, so what is stored there is
+/// a call, however little of the function is left. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_store_between_the_items_of_a_list_is_a_call() {
+    let bytecode = include_bytes!("fixtures/stores_between_items.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let list = "\treturn {\n\t\t[key] = 9,\n\t\tlater = fn2(), -- inferred equivalent call\n\t\tif fn3() then 1 else 2, -- inferred \
+        equivalent call\n\t\tfn(), -- inferred equivalent call\n\t\tcallback(),\n\t}\n";
+    assert!(source.contains(list), "{source}");
 }
