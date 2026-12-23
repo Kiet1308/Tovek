@@ -474,7 +474,7 @@ impl Shaper<'_> {
         let last = self.drafts.len().max(start + 1) - 1;
         if last > start
             && let Some(until) = self.breaks(last)
-            && self.goes_round_once(start, last)
+            && self.never_continues(start, last)
         {
             self.drafts.pop();
             return self.enclose(start, Around::Repeat, until, |body| Stmt::Repeat { body, until });
@@ -490,13 +490,13 @@ impl Shaper<'_> {
         (self.tree.block(body) == [Stmt::Break]).then_some(test)
     }
 
-    /// No `break` and no `continue` of this loop stands in `drafts[from..to]`:
-    /// a `continue` in a `repeat` would run its test.
-    fn goes_round_once(&mut self, from: usize, to: usize) -> bool {
+    /// No `continue` of this loop stands in `drafts[from..to]`: in a `repeat` it
+    /// would run the test.
+    fn never_continues(&mut self, from: usize, to: usize) -> bool {
         self.lists.clear();
         let visit = |stmt: Stmt, arms: &[Arm], lists: &mut Vec<List>| {
             match stmt {
-                Stmt::Break | Stmt::Continue => return false,
+                Stmt::Continue => return false,
                 Stmt::Do(body) => lists.push(body),
                 Stmt::If { other, .. } => {
                     lists.push(other);

@@ -68,9 +68,10 @@ int main(int argc, char** argv)
                         "       benchmark-vm --chunks driver.luaubc module.luaubc ...\n");
         return 2;
     }
-    // Match --fflags=false, enabling only execution of serialized CALLFB.
+    // Match --fflags=false, enabling only execution of serialized CALLFB, and of classes for bytecode that has them (version 100).
+    bool classes = !chunks && read(argv[1]).substr(0, 1) == "\x64";
     for (auto* flag = Luau::FValue<bool>::list; flag; flag = flag->next)
-        flag->value = strcmp(flag->name, "LuauCallFeedback") == 0;
+        flag->value = strcmp(flag->name, "LuauCallFeedback") == 0 || (classes && strcmp(flag->name, "DebugLuauUserDefinedClassesRuntime") == 0);
     Budget budget;
     lua_State* state = lua_newstate(allocate, &budget);
     if (!state) return 3;

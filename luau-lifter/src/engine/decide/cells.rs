@@ -85,7 +85,7 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
                     }
                 }
                 if op.closure.known() {
-                    for capture in &ir.captures[ir.closures[op.closure.index()].captures.range()] {
+                    for capture in ir.taken(op) {
                         if let Capture::Shared(value) = *capture
                             && let Some(place) = place(ir.value(value).reg)
                         {

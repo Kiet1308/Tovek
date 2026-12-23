@@ -573,7 +573,7 @@ impl<'a> Compare<'_, 'a, '_> {
         }
         let words = [Const::Nil, Const::Boolean(true), Const::Boolean(false)];
         words.into_iter().chain((0..=64).map(|small| Const::number(f64::from(small)))).find(|&small| {
-            self.evaluate(entry, Some((parameter, small))) == Some(result)
+            self.evaluate(entry, Some((parameter, small))) == Some(result) && self.tests_hold(Some((parameter, small)))
         })
     }
 

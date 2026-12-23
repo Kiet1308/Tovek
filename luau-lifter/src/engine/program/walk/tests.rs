@@ -11,6 +11,7 @@ fn ad(code: OpCode, a: u8, d: i32, aux: u32) -> Word {
 fn chunk(instructions: Vec<Word>, constants: Vec<Constant>) -> Chunk<'static> {
     let is_vararg = instructions[0].code == LOP_PREPVARARGS;
     Chunk { version: 9, main: 0, bytes: &[], string_table: vec![b"assert", b"pcall"], userdata_type_names: vec![],
+        classes: vec![], first_classes: false,
         functions: vec![Function { max_stack_size: 8, is_vararg, instructions, constants, ..Function::default() }] }
 }
 
@@ -61,6 +62,20 @@ fn refuses_nonliteral_constant_operands() {
     assert!(check(vec![ad(LOP_LOADK, 0, 0, 0), bc(LOP_RETURN, 0, 2, 0)], vec![Constant::Number(1.0)]).is_ok());
 }
 
+/// The VM reads the constant of an import, or the path beside it.
+#[test]
+fn refuses_an_import_with_two_paths() {
+    let import = |path| check(
+        vec![ad(LOP_GETIMPORT, 0, 1, 1 << 30 | 9), bc(LOP_NOP, 0, 0, 0), bc(LOP_RETURN, 0, 2, 0)],
+        vec![Constant::String(1), Constant::Import(path), Constant::String(2)],
+    );
+    // What stands behind the names is no part of it.
+    assert!(import(1 << 30).is_ok());
+    for other in [1 << 30 | 2 << 20, 2 << 30] {
+        assert!(import(other).unwrap_err().contains("import path"));
+    }
+}
+
 #[test]
 fn requires_one_matching_prep_per_generic_step() {
     let nop = || bc(LOP_NOP, 0, 0, 0);
@@ -97,20 +112,20 @@ fn refuses_open_results_without_a_same_block_producer() {
 fn open_calls_cannot_cross_operations_without_a_tuple_order_proof() {
     let nop = || bc(LOP_NOP, 0, 0, 0);
     let ret = || bc(LOP_RETURN, 0, 0, 0);
-    let import = || ad(LOP_GETIMPORT, 0, 0, 1 << 30);
-    let import_into = |register| ad(LOP_GETIMPORT, register, 0, 1 << 30);
+    let import = || ad(LOP_GETIMPORT, 0, 1, 1 << 30);
+    let import_into = |register| ad(LOP_GETIMPORT, register, 1, 1 << 30);
     for operation in [import(), bc(LOP_GETGLOBAL, 0, 0, 0),
         bc(LOP_GETTABLE, 0, 0, 1), bc(LOP_MOVE, 0, 1, 0)] {
         let aux = matches!(operation.code, LOP_GETIMPORT | LOP_GETGLOBAL);
         let mut code = vec![bc(LOP_CALL, 2, 1, 0), operation];
         if aux { code.push(nop()); }
         code.extend([bc(LOP_CALL, 0, 0, 0), ret()]);
-        assert!(check(code, vec![Constant::String(1)]).unwrap_err()
+        assert!(check(code, vec![Constant::String(1), Constant::Import(1 << 30)]).unwrap_err()
             .contains("cannot preserve open call results across an operation without a tuple-order proof"));
     }
     // Pure varargs do not run code before the intervening lookup.
     assert!(check(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 2, 0, 0), import(), nop(),
-        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(1)]).is_ok());
+        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
     // An adjacent native consumer retains every result, including zero or nil.
     for consumer in [bc(LOP_CALL, 0, 0, 0), ret(),
         bc(LOP_SETLIST, 0, 1, 0).with_aux(1)] {
@@ -122,21 +137,22 @@ fn open_calls_cannot_cross_operations_without_a_tuple_order_proof() {
         assert!(check(code, vec![]).is_ok());
     }
     assert!(check(vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_CLOSEUPVALS, 0, 0, 0),
-        bc(LOP_FASTCALL, 0, 0, 0), bc(LOP_CALL, 0, 0, 0), ret()], vec![]).is_ok());
+        bc(LOP_FASTCALL, 0, 0, 2), import_into(0), nop(), bc(LOP_CALL, 0, 0, 0), ret()],
+        vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
     // `assert(f())`: the fallback loads only the consuming CALL's callee.
     let fallback = |target| vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_FASTCALL, 1, 0, 2), import_into(target), nop(),
         bc(LOP_CALL, 0, 0, 0), ret()];
-    assert!(check(fallback(0), vec![Constant::String(1)]).is_ok());
-    assert!(check(fallback(1), vec![Constant::String(1)]).is_err());
+    assert!(check(fallback(0), vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
+    assert!(check(fallback(1), vec![Constant::String(1), Constant::Import(1 << 30)]).is_err());
     // `pcall(g, f())` is the same through FASTPCALL, and `m.max(f())` of a
     // `local m = math` loads the callee from the alias below the arguments.
     assert!(check(vec![bc(LOP_CALL, 3, 1, 0), bc(LOP_FASTPCALL, 0, 0, 2), import(), nop(),
-        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(2)]).is_ok());
+        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(2), Constant::Import(1 << 30)]).is_ok());
     let member = |target| vec![bc(LOP_CALL, 3, 1, 0), bc(LOP_FASTCALL, 18, 0, 2),
         bc(LOP_GETTABLEKS, target, 0, 0), nop(), bc(LOP_CALL, 1, 0, 0), bc(LOP_RETURN, 1, 0, 0)];
-    assert!(check(member(1), vec![Constant::String(1)]).is_ok());
-    assert!(check(member(2), vec![Constant::String(1)]).is_err());
+    assert!(check(member(1), vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
+    assert!(check(member(2), vec![Constant::String(1), Constant::Import(1 << 30)]).is_err());
     // NAMECALL performs its lookup after the spreading argument in source too.
     assert!(check(vec![bc(LOP_CALL, 2, 1, 0), bc(LOP_NAMECALL, 0, 1, 0), nop(),
-        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(1)]).is_ok());
+        bc(LOP_CALL, 0, 0, 0), ret()], vec![Constant::String(1), Constant::Import(1 << 30)]).is_ok());
 }

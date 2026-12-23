@@ -17,7 +17,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, Values},
     pool::{COUNTED, GENERATED, Pool, Sparse, Word},
-    uses::Home,
+    uses::{Declared, Home},
     vocabulary as w, words,
 };
 use crate::engine::tree::{FnId, Id, Local, NONE, Text};
@@ -59,10 +59,16 @@ pub(super) struct Workspace {
     names: Sparse<Name>,
     /// When something happens to a name, and one above the next event of it.
     events: Vec<(u32, u32)>,
+    /// Who cannot be called what.
+    banned: Vec<(Word, Local)>,
     open: Vec<Open>,
 }
 
 impl Workspace {
+    fn word(&self, local: Local) -> Word {
+        Word(self.names.number(self.spelled[local.index()]))
+    }
+
     /// The texts of all names. `new` makes one that the script has not.
     pub fn texts(&mut self, mut new: impl FnMut(Word) -> Text) -> Vec<Text> {
         let names = &mut self.names;
@@ -86,8 +92,45 @@ struct Speller<'n, 'w> {
     unique: bool,
 }
 
-/// Spells every variable. The functions that are written as methods.
-pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<FnId> {
+/// Spells every variable. The functions that are written as methods, or none if
+/// no names are right.
+pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Option<Vec<FnId>> {
+    work.banned.clear();
+    let census = namer.census;
+    let words: Vec<_> = census.classes.iter().map(|class| class_name(namer, class)).collect();
+    loop {
+        let methods = spell_all(namer, work, unique);
+        // Where the variable of a class is called otherwise, the class keeps its
+        // name in a block of its own, and nothing else has that within.
+        let before = work.banned.len();
+        for (&Declared { local, start, end, .. }, &(text, word)) in census.classes.iter().zip(&words) {
+            let Some(word) = word.filter(|&word| local.0 != u32::MAX && work.word(local) != word) else { continue };
+            let within = |at: u32| (start..end).contains(&at);
+            let spelled = |text| namer.source.bytes(text);
+            if census.globals.iter().any(|&(global, at)| within(at) && spelled(global) == spelled(text)) {
+                return None;
+            }
+            for &local in &census.order {
+                if work.word(local) == word
+                    && census.bindings[local.index()].visible < start
+                    && census.uses(local).iter().any(|used| within(used.at))
+                {
+                    work.banned.push((word, local));
+                }
+            }
+        }
+        if work.banned.len() == before {
+            return Some(methods);
+        }
+    }
+}
+
+fn class_name(namer: &mut Namer<'_>, declared: &Declared) -> (Text, Option<Word>) {
+    let name = namer.tree.classes[declared.class as usize].name;
+    (name, namer.pool.spelled(namer.source, name))
+}
+
+fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<FnId> {
     work.names.clear();
     work.open.clear();
     work.events.clear();
@@ -114,7 +157,11 @@ pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -
             }
         }
         let named = speller.namer.on.named[local.index()];
-        if named.rank >= FUNCTION {
+        if speller.namer.tree.locals[local.index()].exported {
+            // Nothing else has its name.
+            let place = speller.place(named.name);
+            speller.take(local, place, None);
+        } else if named.rank >= FUNCTION {
             speller.settle(local, named.name, named.rank == RECORDED);
         } else if unread && binding.unread() {
             match speller.unread(local) {
@@ -153,6 +200,11 @@ impl Speller<'_, '_> {
         // `getfenv(1)["not a name"]`.
         if missing {
             self.block(w::getfenv);
+        }
+        for &exported in &self.namer.tree.exported {
+            if let Some(word) = self.namer.pool.spelled(self.namer.source, exported) {
+                self.block(word);
+            }
         }
         // A vector constant is printed as a call of one of the two.
         if census.vectors {
@@ -206,7 +258,7 @@ impl Speller<'_, '_> {
         let below = within(&mut name.recorded);
         let name = *name;
         let loops = matches!(binding.home, Home::Counter(_) | Home::Each(..));
-        if name.blocked || used || self.unique && name.used && !loops {
+        if name.blocked || used || self.unique && name.used && !loops || self.on.banned.contains(&(Word(self.on.names.number(place)), local)) {
             return false;
         }
         if name.holder != 0 {

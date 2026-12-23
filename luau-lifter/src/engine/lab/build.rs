@@ -37,11 +37,11 @@ pub(super) fn refusal(stop: Stop) -> String {
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let settings = settings(mode, "new", job)?;
-    Some(job.input(|VerifiedChunk { chunk, facts }| {
+    Some(job.input(|VerifiedChunk { mut chunk, facts }| {
         let start = Instant::now();
         // What a panic leaves behind is no good for the next file.
         let mut work = WORK.take();
-        let done = run::source(&chunk, facts, &settings, &mut work);
+        let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
         WORK.set(work);
         TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
         done.map_err(refusal)

@@ -111,9 +111,9 @@ impl Builder<'_, '_> {
     fn key(&mut self, store: OpId) -> Key {
         let ir = self.ir;
         match ir.op(store).code {
-            LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(Word::from(ir.word(store))))),
+            LOP_SETTABLEKS => Key::Name(self.name(store, value::key_of(ir.word(store)))),
             LOP_SETTABLEN => {
-                let index = f64::from(Word::from(ir.word(store)).c) + 1.0;
+                let index = f64::from(ir.word(store).c) + 1.0;
                 Key::Value(self.tree.leaf(Expr::Number(index)))
             }
             _ => {
@@ -142,7 +142,7 @@ impl Builder<'_, '_> {
                 self.tree.items.push(Item { key, value, line });
                 continue;
             }
-            let first = (Word::from(ir.word(store)).aux as usize).wrapping_sub(1);
+            let first = (ir.word(store).aux as usize).wrapping_sub(1);
             if first < listed || first - listed > LONGEST_GAP {
                 self.fail(store, "a SETLIST index far past the array its constructor fills");
                 break;

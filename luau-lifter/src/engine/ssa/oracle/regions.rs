@@ -53,6 +53,15 @@ pub(in crate::engine::ssa) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Opt
         if fast && (group.contains(&first.0) || group.contains(&last.0)) {
             return None;
         }
+        // Nor is `f { ... }` from the table it makes.
+        if word.code == LOP_FINCONSTRUCT && ir.block(op.block).live {
+            let call = ir.by_pc[op.pc.index() + 1];
+            let made = ir.maker(ir.operands(call)[1]).map_or(op.pc, |table| ir.op(table).pc);
+            let group = made.0 + 1..=op.pc.0 + 1;
+            if group.contains(&first.0) || group.contains(&last.0) {
+                return None;
+            }
+        }
         // A pack belongs to one side.
         if op.produces.known() && here && !ir.packs[op.produces.index()].consumer.index().lt(&end.index()) && ir.packs[op.produces.index()].consumer.known() {
             return None;

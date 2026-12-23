@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
     /// The register behind the last one that open results start in.
     fn end_of_open(&self, id: OpId) -> usize {
         let producer = self.ir.packs[self.ir.op(id).consumes.index()].producer;
-        usize::from(Word::from(self.ir.word(producer)).a) + 1
+        usize::from(self.ir.word(producer).a) + 1
     }
 
     /// Notes the arguments of the call built last that start lines of their own.

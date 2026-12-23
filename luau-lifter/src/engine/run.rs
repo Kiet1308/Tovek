@@ -5,8 +5,8 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, names, print,
-    program::{Facts, Program},
+    CallFrames, build, calls, check, decide, input, names, print,
+    program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
@@ -222,6 +222,22 @@ fn copied(
     }
 }
 
+/// `write` a chunk. If it refuses a function, once more with the blocks of the
+/// functions in the order of the compiler that somebody had moved.
+pub(in crate::engine) fn in_order<T>(
+    chunk: &mut Chunk,
+    facts: Facts,
+    mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+) -> Result<T, Stop> {
+    match write(chunk, facts) {
+        Err(Stop::Refused(proto, fault)) if input::mend(chunk) => {
+            let again = program::facts(chunk).ok().and_then(|facts| write(chunk, facts).ok());
+            again.ok_or(Stop::Refused(proto, fault))
+        }
+        done => done,
+    }
+}
+
 /// The source of a chunk.
 pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
     let program = timed(Stage::Facts, || Program::with(chunk, facts, settings.key, settings.replaceable));
@@ -263,6 +279,7 @@ pub(in crate::engine) fn named(
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
+    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -281,6 +298,10 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
     let mut tree = std::mem::take(tree);
+    if recovered.texts.is_empty() {
+        // Those get their names last.
+        (0..program.chunk.private_count()).for_each(|_| tree.texts.push(""));
+    }
     std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;

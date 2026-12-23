@@ -1,0 +1,652 @@
+//! Code whose blocks lie in an order no compiler has, though control goes ways
+//! that a source has words for: somebody moved them. They are put where Luau
+//! would have them: an arm behind its test, a loop in one piece with the jump
+//! back at its end, and what follows behind that. No operation changes, only
+//! where it lies, and blocks nothing leads to are gone. A loop with two
+//! entries has no such order and stays as it is.
+//!
+//! Asked for only once a chunk was refused.
+
+use crate::{
+    deserializer::chunk::Chunk,
+    instruction::Word,
+    op_code::OpCode::{self, *},
+};
+use rustc_hash::FxHashMap;
+
+const NONE: u32 = u32::MAX;
+
+/// Put the blocks of a chunk in order. False if they are.
+pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
+    let mut some = false;
+    for function in &mut chunk.functions {
+        let Some(code) = Blocks::read(&function.instructions).and_then(Blocks::lay) else { continue };
+        if code == function.instructions {
+            continue;
+        }
+        some = true;
+        function.instructions = code;
+        // They are by word.
+        function.lines = None;
+        function.debug_locals.clear();
+        function.moved = true;
+        if let Some(types) = &mut function.type_info {
+            types.local_types.clear();
+        }
+    }
+    some
+}
+
+/// Where control goes behind an operation.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Way {
+    On,
+    Goto,
+    Test,
+    /// The header of a `for`, and its step.
+    Enter,
+    Step,
+    Leave,
+}
+
+impl Way {
+    fn of(word: Word) -> Self {
+        match word.code {
+            LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK => Self::Goto,
+            LOP_LOADB if word.c != 0 => Self::Goto,
+            LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => Self::Enter,
+            LOP_FORNLOOP | LOP_FORGLOOP => Self::Step,
+            LOP_RETURN => Self::Leave,
+            code if turned(code).is_some() => Self::Test,
+            _ => Self::On,
+        }
+    }
+}
+
+/// The test that jumps where another one goes on. Those with a constant say
+/// themselves which way they are.
+fn turned(code: OpCode) -> Option<OpCode> {
+    Some(match code {
+        LOP_JUMPIF => LOP_JUMPIFNOT,
+        LOP_JUMPIFNOT => LOP_JUMPIF,
+        LOP_JUMPIFEQ => LOP_JUMPIFNOTEQ,
+        LOP_JUMPIFNOTEQ => LOP_JUMPIFEQ,
+        LOP_JUMPIFLT => LOP_JUMPIFNOTLT,
+        LOP_JUMPIFNOTLT => LOP_JUMPIFLT,
+        LOP_JUMPIFLE => LOP_JUMPIFNOTLE,
+        LOP_JUMPIFNOTLE => LOP_JUMPIFLE,
+        LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => code,
+        _ => return None,
+    })
+}
+
+/// Where the jump of an operation goes: never into another one.
+fn target(code: &[Word], pc: usize) -> Option<usize> {
+    let word = code[pc];
+    let offset = if word.code == LOP_LOADB { i32::from(word.c) } else { word.d() };
+    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len() && (to == 0 || !code[to - 1].code.has_aux()))
+}
+
+/// How a block ends, by the numbers of other blocks.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Exit {
+    Goto(u32),
+    Test { word: Word, taken: u32, next: u32 },
+    /// Into the body or past the loop. `step`: where it ends.
+    Enter { word: Word, body: u32, step: u32, out: u32 },
+    /// Back to the body or out of the loop.
+    Step { word: Word, body: u32, out: u32 },
+    Leave,
+}
+
+#[derive(Clone, Copy)]
+struct Block {
+    /// Its words but for the jump at its end.
+    start: u32,
+    end: u32,
+    exit: Exit,
+}
+
+struct Blocks<'c> {
+    code: &'c [Word],
+    /// Behind those of the code one in front of the body of each `for`, and one
+    /// for the jump back of every other loop.
+    all: Vec<Block>,
+}
+
+impl<'c> Blocks<'c> {
+    fn read(code: &'c [Word]) -> Option<Self> {
+        let words = |pc: usize| 1 + usize::from(code[pc].code.has_aux());
+        let mut leads = vec![false; code.len() + 1];
+        leads[0] = true;
+        let mut pc = 0;
+        while pc < code.len() {
+            let way = Way::of(code[pc]);
+            if way != Way::On {
+                leads[(pc + words(pc)).min(code.len())] = true;
+                if way != Way::Leave {
+                    leads[target(code, pc)?] = true;
+                }
+            }
+            pc += words(pc);
+        }
+        // By word: the block there, or the last one before.
+        let mut at = Vec::with_capacity(code.len());
+        let mut count = 0;
+        for &leads in &leads[..code.len()] {
+            count += u32::from(leads);
+            at.push(count - 1);
+        }
+        let mut all = Vec::with_capacity(count as usize);
+        let mut pc = 0;
+        while pc < code.len() {
+            let start = pc as u32;
+            let mut block = Block { start, end: start, exit: Exit::Leave };
+            loop {
+                let (word, next) = (code[pc], pc + words(pc));
+                // The last block has to end the function.
+                let on = || at.get(next).copied();
+                let to = |pc: usize| Some(at[target(code, pc)?]);
+                block.end = pc as u32;
+                block.exit = match Way::of(word) {
+                    Way::On if !leads[next] => {
+                        pc = next;
+                        if pc == code.len() {
+                            return None;
+                        }
+                        continue;
+                    }
+                    Way::On => {
+                        block.end = next as u32;
+                        Exit::Goto(on()?)
+                    }
+                    Way::Goto => {
+                        // The boolean is loaded before it.
+                        block.end += u32::from(word.code == LOP_LOADB);
+                        Exit::Goto(to(pc)?)
+                    }
+                    Way::Test => Exit::Test { word, taken: to(pc)?, next: on()? },
+                    Way::Enter if word.code == LOP_FORNPREP => Exit::Enter { word, body: on()?, step: NONE, out: to(pc)? },
+                    // It jumps right to the step, which knows the body.
+                    Way::Enter => Exit::Enter { word, body: NONE, step: to(pc)?, out: NONE },
+                    Way::Step => Exit::Step { word, body: to(pc)?, out: on()? },
+                    Way::Leave => Exit::Leave,
+                };
+                pc = next;
+                break;
+            }
+            all.push(block);
+        }
+        let mut this = Self { code, all };
+        this.thread();
+        this.pair()?;
+        Some(this)
+    }
+
+    /// Send jumps to where an empty block goes on.
+    fn thread(&mut self) {
+        let land = |mut at: u32| {
+            for _ in 0..self.all.len() {
+                match self.all[at as usize] {
+                    Block { start, end, exit: Exit::Goto(to) } if start == end && to != at => at = to,
+                    _ => break,
+                }
+            }
+            at
+        };
+        let sent = |exit: Exit| match exit {
+            Exit::Goto(to) => Exit::Goto(land(to)),
+            Exit::Test { word, taken, next } => Exit::Test { word, taken: land(taken), next: land(next) },
+            Exit::Enter { word, body, step, out } => {
+                Exit::Enter { word, body: if body == NONE { NONE } else { land(body) }, step, out: if out == NONE { NONE } else { land(out) } }
+            }
+            Exit::Step { word, body, out } => Exit::Step { word, body: land(body), out: land(out) },
+            Exit::Leave => Exit::Leave,
+        };
+        let sent: Vec<Exit> = self.all.iter().map(|block| sent(block.exit)).collect();
+        self.all.iter_mut().zip(sent).for_each(|(block, exit)| block.exit = exit);
+    }
+
+    /// Find the step of each `for`, and give both a block of their own where the
+    /// body begins: what is there may begin another loop.
+    fn pair(&mut self) -> Option<()> {
+        let mut steps: FxHashMap<(u8, u32), u32> = FxHashMap::default();
+        for (at, block) in self.all.iter().enumerate() {
+            if let Exit::Step { word, body, .. } = block.exit
+                && word.code == LOP_FORNLOOP
+                && steps.insert((word.a, body), at as u32).is_some()
+            {
+                return None;
+            }
+        }
+        let mut paired = vec![false; self.all.len()];
+        for at in 0..self.all.len() {
+            let Exit::Enter { word: head, body: first, step, out: skipped } = self.all[at].exit else { continue };
+            let step = if step == NONE { *steps.get(&(head.a, first))? } else { step };
+            let Block { start, end, exit: Exit::Step { word, body, out } } = self.all[step as usize] else { return None };
+            let fits = match head.code {
+                LOP_FORNPREP => word.code == LOP_FORNLOOP && body == first && self.is_same(out, skipped),
+                _ => word.code == LOP_FORGLOOP && start == end,
+            };
+            if !fits || word.a != head.a || std::mem::replace(&mut paired[step as usize], true) {
+                return None;
+            }
+            let top = self.all.len() as u32;
+            self.all.push(Block { start: 0, end: 0, exit: Exit::Goto(body) });
+            self.all[at].exit = Exit::Enter { word: head, body: top, step, out };
+            self.all[step as usize].exit = Exit::Step { word, body: top, out };
+        }
+        Some(())
+    }
+
+    /// Whether two blocks are one, or both the same `return`: Luau has one for
+    /// each jump that would go to it.
+    fn is_same(&self, a: u32, b: u32) -> bool {
+        let given = |at: u32| match self.all[at as usize] {
+            Block { start, end, exit: Exit::Leave } if start == end => Some(self.code[end as usize]),
+            _ => None,
+        };
+        a == b || given(a).is_some() && given(a) == given(b)
+    }
+
+    /// Where control goes behind a block: what is nearest to it comes last.
+    fn ways(&self, at: u32) -> [u32; 2] {
+        match self.all[at as usize].exit {
+            Exit::Goto(to) => [NONE, to],
+            Exit::Test { taken, next, .. } => [taken, next],
+            Exit::Enter { body, out, .. } | Exit::Step { body, out, .. } => [out, body],
+            Exit::Leave => [NONE; 2],
+        }
+    }
+
+    fn lay(mut self) -> Option<Vec<Word>> {
+        let flow = Flow::of(&self)?;
+        self.join_ends(&flow);
+        let order = Flow::of(&self)?.lay(&self)?;
+        self.write(&order)
+    }
+
+    /// Every loop but a `for` goes back from one block, which does only that.
+    fn join_ends(&mut self, flow: &Flow) {
+        let mut ends: FxHashMap<u32, u32> = FxHashMap::default();
+        for &at in &flow.order {
+            for head in self.ways(at).into_iter().filter(|&to| to != NONE && flow.is_back(at, to)) {
+                if matches!(self.all[at as usize].exit, Exit::Step { body, .. } if body == head) {
+                    continue;
+                }
+                let end = *ends.entry(head).or_insert_with(|| {
+                    self.all.push(Block { start: 0, end: 0, exit: Exit::Goto(head) });
+                    self.all.len() as u32 - 1
+                });
+                let sent = |to: &mut u32| *to = if *to == head { end } else { *to };
+                match &mut self.all[at as usize].exit {
+                    Exit::Goto(to) | Exit::Enter { out: to, .. } | Exit::Step { out: to, .. } => sent(to),
+                    Exit::Test { taken, next, .. } => {
+                        sent(taken);
+                        sent(next);
+                    }
+                    Exit::Leave => {}
+                }
+            }
+        }
+        // Nothing may lead to the step of a `for`, but it leaves where the
+        // header does.
+        for at in 0..self.all.len() {
+            if let Exit::Enter { step, out: to, .. } = self.all[at].exit
+                && let Exit::Step { out, .. } = &mut self.all[step as usize].exit
+            {
+                *out = to;
+            }
+        }
+    }
+
+    /// The words of the blocks in an order.
+    fn write(&self, order: &[u32]) -> Option<Vec<Word>> {
+        let mut out: Vec<Word> = Vec::with_capacity(self.code.len());
+        let mut place = vec![NONE; self.all.len()];
+        // Behind the step of a `for`, where its header goes if there is no turn.
+        let mut behind = vec![NONE; self.all.len()];
+        let mut jumps: Vec<(usize, Goal)> = Vec::new();
+        for (index, &at) in order.iter().enumerate() {
+            place[at as usize] = out.len() as u32;
+            let Block { start, end, exit } = self.all[at as usize];
+            out.extend_from_slice(&self.code[start as usize..end as usize]);
+            // Those that skip words belong to a jump that is written anew.
+            if let Some(last) = out.last_mut().filter(|last| end > start && last.code == LOP_LOADB) {
+                last.c = 0;
+            }
+            let next = order.get(index + 1).copied();
+            let mut jump = |out: &mut Vec<Word>, word: Word, goal: Goal| {
+                jumps.push((out.len(), goal));
+                out.push(word);
+                out.extend(word.code.has_aux().then_some(Word::NOP));
+            };
+            let goto = Word::bc(LOP_JUMP, 0, 0, 0);
+            match exit {
+                Exit::Goto(to) if place[to as usize] != NONE => jump(&mut out, Word { code: LOP_JUMPBACK, ..goto }, Goal::Block(to)),
+                Exit::Goto(to) if next != Some(to) => {
+                    if !self.loads_boolean(at, to, &order[index + 1..]) {
+                        jump(&mut out, goto, Goal::Block(to));
+                    } else if let Some(last) = out.last_mut() {
+                        last.c = 1;
+                    }
+                }
+                Exit::Goto(_) | Exit::Leave => {
+                    if exit == Exit::Leave {
+                        out.push(self.code[end as usize]);
+                    }
+                }
+                Exit::Test { word, taken, next: on } => {
+                    if next == Some(taken) && on != taken {
+                        let constant = matches!(word.code, LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS);
+                        let aux = if constant { word.aux ^ 1 << 31 } else { word.aux };
+                        jump(&mut out, Word { code: turned(word.code)?, aux, ..word }, Goal::Block(on));
+                    } else {
+                        jump(&mut out, word, Goal::Block(taken));
+                        if next != Some(on) {
+                            jump(&mut out, goto, Goal::Block(on));
+                        }
+                    }
+                }
+                Exit::Enter { word, step, .. } => {
+                    jump(&mut out, word, if word.code == LOP_FORNPREP { Goal::Behind(step) } else { Goal::Block(step) });
+                }
+                Exit::Step { word, body, out: leaves } => {
+                    jump(&mut out, word, Goal::Block(body));
+                    behind[at as usize] = out.len() as u32;
+                    if next != Some(leaves) {
+                        jump(&mut out, goto, Goal::Block(leaves));
+                    }
+                }
+            }
+        }
+        for (pc, goal) in jumps {
+            let to = match goal {
+                Goal::Block(at) => place[at as usize],
+                Goal::Behind(at) => behind[at as usize],
+            };
+            let [b, c] = i16::try_from(i64::from(to) - pc as i64 - 1).ok()?.to_le_bytes();
+            (out[pc].b, out[pc].c) = (b, c);
+        }
+        Some(out)
+    }
+
+    /// `LOADB r x +1; LOADB r y`: a comparison as a value.
+    fn loads_boolean(&self, at: u32, to: u32, rest: &[u32]) -> bool {
+        let last = |at: u32| {
+            let Block { start, end, .. } = self.all[at as usize];
+            self.code[start as usize..end as usize].last().filter(|word| word.code == LOP_LOADB).map(|word| word.a)
+        };
+        let &[other, behind, ..] = rest else { return false };
+        let Block { start, end, exit } = self.all[other as usize];
+        behind == to && exit == Exit::Goto(to) && end - start == 1 && last(at).is_some() && last(at) == last(other)
+    }
+}
+
+#[derive(Clone, Copy)]
+enum Goal {
+    Block(u32),
+    /// The word behind the jump of a block.
+    Behind(u32),
+}
+
+/// How control goes through the blocks.
+struct Flow {
+    /// The blocks something leads to, each behind the first way there.
+    order: Vec<u32>,
+    /// By block: its place in there.
+    place: Vec<u32>,
+    /// By block: the last one that every way there goes through.
+    above: Vec<u32>,
+    into: Vec<Vec<u32>>,
+    /// By block: the innermost loop it is in; of the first block of a loop the
+    /// one around that.
+    inside: Vec<u32>,
+    /// By the first block of a loop: a block that jumps back there.
+    back: Vec<u32>,
+}
+
+impl Flow {
+    fn of(blocks: &Blocks<'_>) -> Option<Self> {
+        let count = blocks.all.len();
+        let mut this = Self {
+            order: Vec::with_capacity(count),
+            place: vec![NONE; count],
+            above: vec![NONE; count],
+            into: vec![Vec::new(); count],
+            inside: vec![NONE; count],
+            back: vec![NONE; count],
+        };
+        // Down the ways, the farther one first: the nearer one comes right
+        // behind the block once the order is turned round.
+        let mut seen = vec![false; count];
+        let mut open = vec![(0, 0)];
+        seen[0] = true;
+        while let Some((at, way)) = open.last_mut() {
+            match blocks.ways(*at).get(*way) {
+                Some(&to) => {
+                    *way += 1;
+                    if to != NONE && !std::mem::replace(&mut seen[to as usize], true) {
+                        open.push((to, 0));
+                    }
+                }
+                None => {
+                    this.order.push(*at);
+                    open.pop();
+                }
+            }
+        }
+        this.order.reverse();
+        for (place, &at) in this.order.iter().enumerate() {
+            this.place[at as usize] = place as u32;
+            blocks.ways(at).into_iter().filter(|&to| to != NONE).for_each(|to| this.into[to as usize].push(at));
+        }
+        this.above[0] = 0;
+        let mut more = true;
+        while more {
+            more = false;
+            for &at in &this.order[1..] {
+                let known = this.into[at as usize].iter().copied().filter(|&from| this.above[from as usize] != NONE);
+                let above = known.reduce(|a, b| this.meet(a, b)).unwrap_or(NONE);
+                more |= std::mem::replace(&mut this.above[at as usize], above) != above;
+            }
+        }
+        this.find_loops().then_some(this)
+    }
+
+    fn meet(&self, mut a: u32, mut b: u32) -> u32 {
+        while a != b {
+            if self.place[a as usize] > self.place[b as usize] {
+                a = self.above[a as usize];
+            } else {
+                b = self.above[b as usize];
+            }
+        }
+        a
+    }
+
+    /// Whether every way to a block goes through another one.
+    fn is_above(&self, first: u32, at: u32) -> bool {
+        self.meet(first, at) == first
+    }
+
+    fn is_back(&self, from: u32, to: u32) -> bool {
+        self.place[to as usize] <= self.place[from as usize]
+    }
+
+    /// Which blocks are in which loop, inner loops first. False if one has two
+    /// entries.
+    fn find_loops(&mut self) -> bool {
+        for index in (0..self.order.len()).rev() {
+            let head = self.order[index];
+            let mut todo: Vec<u32> = self.into[head as usize].iter().copied().filter(|&from| self.is_back(from, head)).collect();
+            if todo.iter().any(|&from| !self.is_above(head, from)) {
+                return false;
+            }
+            self.back[head as usize] = todo.first().copied().unwrap_or(NONE);
+            while let Some(mut at) = todo.pop() {
+                while self.inside[at as usize] != NONE {
+                    at = self.inside[at as usize];
+                }
+                if at != head {
+                    self.inside[at as usize] = head;
+                    todo.extend(self.into[at as usize].iter().copied().filter(|&from| !self.is_back(from, at)));
+                }
+            }
+        }
+        true
+    }
+
+    /// The innermost loop of a block, by the first block of it.
+    fn loop_of(&self, at: u32) -> u32 {
+        if self.back[at as usize] != NONE { at } else { self.inside[at as usize] }
+    }
+
+    fn is_in(&self, head: u32, at: u32) -> bool {
+        let mut lasting = self.loop_of(at);
+        while lasting != head && lasting != NONE {
+            lasting = self.inside[lasting as usize];
+        }
+        lasting == head
+    }
+
+    /// By loop: the blocks outside that something in it leads to.
+    fn exits(&self, blocks: &Blocks<'_>) -> FxHashMap<u32, Vec<u32>> {
+        let mut exits: FxHashMap<u32, Vec<u32>> = FxHashMap::default();
+        for &at in &self.order {
+            for to in blocks.ways(at).into_iter().filter(|&to| to != NONE) {
+                let mut lasting = self.loop_of(at);
+                while lasting != NONE && !self.is_in(lasting, to) {
+                    let known = exits.entry(lasting).or_default();
+                    if !known.contains(&to) {
+                        known.push(to);
+                    }
+                    lasting = self.inside[lasting as usize];
+                }
+            }
+        }
+        exits
+    }
+
+    /// Where the program goes on behind a loop: at the block that most of the
+    /// ways out of it lead to, the first of those. A lone `return` is an arm of
+    /// the body if there is another one.
+    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32]) -> u32 {
+        let end = self.back[head as usize];
+        if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
+            return out;
+        }
+        if exits.len() < 2 {
+            return exits.first().copied().unwrap_or(NONE);
+        }
+        let mut reach: FxHashMap<u32, u64> = exits.iter().zip(0..64).map(|(&exit, bit)| (exit, 1 << bit)).collect();
+        let first = exits.iter().map(|&exit| self.place[exit as usize]).min().unwrap_or(0);
+        let returns = |at: u32| matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
+        // The condition of a `while` or `until`.
+        let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
+        // The body of a `for` that always leaves on its first turn.
+        let is_body = |at: u32| self.into[at as usize].iter().any(|&from| matches!(blocks.all[from as usize].exit, Exit::Enter { body, .. } if body == at));
+        let mut best = ((0, false, false), NONE);
+        for &at in &self.order[first as usize..] {
+            let Some(&ways) = reach.get(&at) else { continue };
+            for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
+                *reach.entry(to).or_default() |= ways;
+            }
+            if is_body(at) {
+                continue;
+            }
+            let this = (ways.count_ones(), !returns(at), self.into[at as usize].iter().any(|&from| is_test(from)));
+            if this > best.0 {
+                best = (this, at);
+            }
+        }
+        best.1
+    }
+
+    /// The blocks as Luau has them: each behind all that lead to it, and of
+    /// those that may come next the one that is nearest to the last. What
+    /// follows a loop waits for its end.
+    fn lay(&self, blocks: &Blocks<'_>) -> Option<Vec<u32>> {
+        let count = blocks.all.len();
+        let mut expected = self.order.len();
+        let mut waits = vec![0_u32; count];
+        let mut frees: Vec<Vec<u32>> = vec![Vec::new(); count];
+        let mut follow = vec![NONE; count];
+        // By the first block of a `for`: its end, if nothing leads there.
+        let mut lone = vec![NONE; count];
+        let mut wait = |to: u32, from: u32| {
+            frees[from as usize].push(to);
+            waits[to as usize] += 1;
+        };
+        for &at in &self.order {
+            blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)).for_each(|to| wait(to, at));
+            if let Exit::Enter { body, step, out, .. } = blocks.all[at as usize].exit
+                && self.place[step as usize] == NONE
+            {
+                lone[body as usize] = step;
+                wait(out, step);
+                expected += 1;
+            }
+        }
+        for (head, exits) in self.exits(blocks) {
+            let next = self.follow(blocks, head, &exits);
+            follow[head as usize] = next;
+            let beyond = exits.into_iter().filter(|&exit| exit != next && !self.is_above(head, exit));
+            for behind in beyond.chain((next != NONE).then_some(next)) {
+                wait(behind, self.back[head as usize]);
+            }
+        }
+        let mut order = Vec::with_capacity(expected);
+        let mut ready = vec![0];
+        while let Some(at) = ready.pop() {
+            order.push(at);
+            if lone[at as usize] != NONE {
+                ready.push(lone[at as usize]);
+            }
+            let lasting = if self.place[at as usize] == NONE { NONE } else { self.loop_of(at) };
+            // What leaves the loop for good stands behind it, and an arm that
+            // leaves it in the end right here.
+            let near = |to: u32| match () {
+                _ if lasting == NONE || self.is_in(lasting, to) => 1,
+                _ if follow[lasting as usize] == to || !self.is_above(lasting, to) => 0,
+                _ => 2,
+            };
+            let first = ready.len();
+            for &to in &frees[at as usize] {
+                waits[to as usize] -= 1;
+                if waits[to as usize] == 0 {
+                    ready.push(to);
+                }
+            }
+            ready[first..].sort_by_key(|&to| near(to));
+        }
+        (order.len() == expected).then_some(order)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn lay(code: &[Word]) -> Option<Vec<Word>> {
+        Blocks::read(code).and_then(Blocks::lay)
+    }
+
+    /// `while` with its test behind the body, as no version of Luau has it.
+    #[test]
+    fn a_loop_begins_with_its_test_and_ends_with_the_jump_back() {
+        let test = |d| Word::ad(LOP_JUMPIFNOT, 0, d);
+        let body = Word::ad(LOP_LOADN, 1, 7);
+        let done = Word::bc(LOP_RETURN, 0, 1, 0);
+        let moved = [Word::ad(LOP_JUMP, 0, 1), body, test(1), Word::ad(LOP_JUMP, 0, -3), done];
+        assert_eq!(lay(&moved), Some(vec![test(2), body, Word::ad(LOP_JUMPBACK, 0, -3), done]));
+    }
+
+    /// Control enters it at the test and in the middle of the body.
+    #[test]
+    fn a_loop_with_two_entries_has_no_order() {
+        let set = |to| Word::ad(LOP_LOADN, 1, to);
+        let test = |d| Word::ad(LOP_JUMPIF, 0, d);
+        assert_eq!(lay(&[test(1), set(1), set(2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]), None);
+    }
+}

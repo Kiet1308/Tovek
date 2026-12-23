@@ -1,4 +1,4 @@
-use super::{Read, Reader};
+use super::{Read, Reader, bytecode::CLASSES};
 
 const CONSTANT_NIL: u8 = 0;
 const CONSTANT_BOOLEAN: u8 = 1;
@@ -27,8 +27,38 @@ pub enum Constant {
     // A DUPTABLE template that also carries constant values: (key index, constant index).
     TableWithConstants(Vec<(usize, i32)>),
     Integer(i64),
-    ClassShape,
+    ClassShape(Box<ClassShape>),
     VectorD(f64, f64, f64, f64),
+}
+
+/// What a class has; its methods are given to it by the code.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ClassShape {
+    /// The constant with the name.
+    pub name: usize,
+    /// Constants with the names of the public fields and methods.
+    pub fields: Vec<usize>,
+    pub methods: Vec<usize>,
+    /// How many are private. They have no names.
+    pub private_fields: u8,
+    pub private_methods: u8,
+    /// The class it is one of in `Chunk::classes`.
+    pub class: usize,
+}
+
+impl ClassShape {
+    fn parse(reader: &mut Reader<'_>, version: u8) -> Read<Self> {
+        let name = reader.number()?;
+        let [private_fields, private_methods] = if version == CLASSES { reader.array()? } else { [0; 2] };
+        let (fields, methods) = (reader.number()?, reader.number()?);
+        let public = |all: usize, private: u8| all.checked_sub(private.into()).ok_or(&"a class with too few members");
+        let (fields, methods) = (public(fields, private_fields)?, public(methods, private_methods)?);
+        if fields.checked_add(methods).is_none_or(|members| members > reader.rest().len()) {
+            return Err(&"a list is longer than the bytecode");
+        }
+        let mut names = |count| (0..count).map(|_| reader.number()).collect::<Read<Vec<_>>>();
+        Ok(Self { name, fields: names(fields)?, methods: names(methods)?, private_fields, private_methods, class: 0 })
+    }
 }
 
 impl Constant {
@@ -71,16 +101,7 @@ impl Constant {
                 }
                 Self::Integer(if negative { (magnitude as i64).wrapping_neg() } else { magnitude as i64 })
             }
-            // class name id, property count, method count, then one varint per member
-            CONSTANT_CLASS_SHAPE => {
-                reader.number()?;
-                let (properties, methods) = (reader.number()?, reader.number()?);
-                let members = properties.checked_add(methods).filter(|&members| members <= reader.rest().len());
-                for _ in 0..members.ok_or(&"a list is longer than the bytecode")? {
-                    reader.number()?;
-                }
-                Self::ClassShape
-            }
+            CONSTANT_CLASS_SHAPE => Self::ClassShape(Box::new(ClassShape::parse(reader, version)?)),
             _ => return Err(&"a constant of an unknown kind"),
         })
     }

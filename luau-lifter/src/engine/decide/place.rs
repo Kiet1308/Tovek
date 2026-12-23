@@ -141,6 +141,9 @@ impl Walk<'_, '_> {
             };
             return Some((straight || steady()).then_some(false));
         }
+        if ir.op(maker).code == LOP_NEWCLASS {
+            return Some(Some(false));
+        }
         if self.operands.seen_through(value) {
             return Some((ir.op(maker).code == LOP_GETUPVAL).then_some(false));
         }

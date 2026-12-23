@@ -141,6 +141,15 @@ impl Pool {
         })
     }
 
+    /// What a table of such things is called: `buttonsByName`, or `buttons`.
+    pub fn many_by(&mut self, value: Word, key: Option<Word>) -> Option<Word> {
+        let many = self.many(value)?;
+        let said = self.str(many).to_ascii_lowercase();
+        let Some(key) = key.filter(|&key| key != value && !said.ends_with(&self.str(key).to_ascii_lowercase())) else { return Some(many) };
+        let name = format!("{}By{}", self.str(many), capitalized(self.str(key)));
+        Some(self.word(&name))
+    }
+
     pub fn singular(&mut self, name: Word) -> Option<Word> {
         self.draft(|pool, one| write_singular(pool.str(name), one))
     }
@@ -644,7 +653,7 @@ fn adds_es(many: &str) -> bool {
     ends(many, "es")
         && (one_of(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
             && !one_of(&["caches", "aches", "axes"])
-            || many.len() > 4 && ends(many, "uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
+            || many.len() > 4 && ends(many, "uses") && !many.ends_with("Uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
 }
 
 /// Writes one element of a collection: `part` of `parts`, `module` of
@@ -675,7 +684,7 @@ pub(super) fn write_element(collection: &str, one: &mut String) -> bool {
         return camel_case(&uncapitalized(&base[at + 2..]), one);
     }
     // `local seedData = SeedData[seed]`
-    if bytes[0].is_ascii_uppercase() && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
+    if base.starts_with(upper) && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
         return camel_case(base, one);
     }
     let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table", "Stack", "Queue", "Pool"].iter()

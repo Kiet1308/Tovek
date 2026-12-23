@@ -246,6 +246,75 @@ impl Operands {
         if listed { Act::Place } else { Act::Store }
     }
 
+    /// A class is a statement: `local class A`, or `class A` where it goes to a
+    /// variable or global at once. And what it extends has a name.
+    pub(super) fn classes(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate().filter(|(_, op)| op.code == LOP_NEWCLASS) {
+            if op.writes.is_empty() || plan.acts[at] == Act::Nothing {
+                continue;
+            }
+            let (id, value) = (OpId(at as u32), op.writes.start as usize);
+            let Reading { uses, reader, captured, shared, .. } = self.of[value];
+            let alone = uses == 1 && ir.values[value].joined == 0 && !captured && !shared;
+            let goes_on = alone && !ir.values[value].range.known() && reader.0 == id.0 + 1 && ir.op(reader).block == op.block && {
+                let name = |constant: Option<&Constant>| match constant {
+                    Some(&Constant::String(name)) => Some(name),
+                    _ => None,
+                };
+                match ir.op(reader).code {
+                    LOP_MOVE => plan.acts[reader.index()] == Act::Store,
+                    LOP_SETUPVAL => true,
+                    LOP_SETGLOBAL => matches!(ir.constant(id), Some(Constant::ClassShape(shape))
+                        if name(ir.constants.get(shape.name)) == name(ir.constant(reader))),
+                    _ => false,
+                }
+            };
+            // No register says more of it.
+            (self.of[value].forced, self.of[value].told) = (!goes_on, 0);
+            plan.acts[at] = if goes_on { Act::Place } else { Act::Store };
+            if ir.evaluated(op) != 0 {
+                self.name_of(ir, plan, ir.operands(id)[0], 2);
+            }
+        }
+    }
+
+    /// `export function f` is stored in the table of the module at the end.
+    pub(super) fn exports(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        for (at, op) in ir.ops.iter().enumerate().filter(|(_, op)| op.closure.known() && op.writes.len() == 1) {
+            let of = &mut self.of[op.writes.start as usize];
+            let later = of.reader.known() && of.reader.0 > at as u32 + 1;
+            if of.uses == 1 && later && ir.op(of.reader).code == LOP_SETTABLEKS && plan.acts[at] == Act::Place {
+                (of.forced, of.told) = (true, 0);
+                plan.acts[at] = Act::Store;
+            }
+        }
+    }
+
+    /// Whatever has not so many names at most is a variable.
+    fn name_of(&mut self, ir: &Ir<'_>, plan: &mut Plan, value: ValueId, names: u32) {
+        if self.of[value.index()].forced || ir.value(value).definition == Definition::Parameter {
+            return;
+        }
+        let maker = ir.maker(value);
+        let word = maker.map(|maker| ir.word(maker));
+        let named = maker.is_some_and(|maker| match ir.op(maker).code {
+            LOP_GETGLOBAL | LOP_GETUPVAL => true,
+            LOP_GETIMPORT => word.is_some_and(|word| word.aux >> 30 <= names),
+            LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETTABLEN if names == 2 => {
+                self.name_of(ir, plan, ir.operands(maker)[0], 1);
+                true
+            }
+            _ => false,
+        });
+        if named && plan.acts[maker.expect("it was looked at").index()] == Act::Place {
+            return;
+        }
+        self.of[value.index()].forced = true;
+        if let Some(maker) = maker {
+            plan.acts[maker.index()] = Act::Store;
+        }
+    }
+
     /// Who reads a copy of a variable can read the variable, unless that is
     /// stored in between, which the order finds out. An upvalue nothing writes
     /// any more is such a variable, too.

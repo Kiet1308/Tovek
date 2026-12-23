@@ -38,8 +38,8 @@ fn a_text_for_a_key_cannot_raise() {
 #[test]
 fn a_break_goes_on_out_of_the_loop_around_it() {
     let source = function("breaks_in_a_row");
-    assert!(source.contains("\n\t\tlocal found = false\n\t\twhile true do\n"), "{source}");
-    assert!(source.contains("\n\t\tif found then\n\t\t\tbreak\n\t\tend\n\tend\n"), "{source}");
+    // As the source has it, one `break` behind the other and no flag between them.
+    assert!(source.contains("\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n\tcallback(1)\n") && !source.contains("found"), "{source}");
 }
 
 #[test]
@@ -56,6 +56,24 @@ fn a_choice_between_a_variable_and_itself_reads_it_where_it_stands() {
     let bytecode = include_bytes!("fixtures/drawn_at_o0.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
     assert!(source.contains("print((if true then count else count) + fn(), count)"), "{source}");
+}
+
+/// A list behind a loop without an end has no operands to look at. Compiled at
+/// `-O2 -g0`.
+#[test]
+fn a_list_nothing_gets_to_is_no_place_for_a_call() {
+    let bytecode = include_bytes!("fixtures/list_nothing_reaches.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\t\tp += p * 2\n"), "{source}");
+}
+
+/// `fn` gives one value until a closure stores another function in it. Compiled
+/// at `-O1 -g1`.
+#[test]
+fn a_function_a_closure_replaces_can_give_more() {
+    let bytecode = include_bytes!("fixtures/function_stored_by_a_closure.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("print((fn()))") && source.contains("return { (fn()) }"), "{source}");
 }
 
 /// Copied into place, a table is in a variable that a closure has before its

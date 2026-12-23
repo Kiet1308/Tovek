@@ -94,8 +94,8 @@ fn a_variable_of_a_loop_body_is_new_on_every_turn() {
 fn a_constant_moved_up_is_not_replaced_by_the_copy_below_it() {
     outputs(include_bytes!("fixtures/constant_over_a_waiting_copy.luaubc"), |source| {
         // What the constants decide is not said.
-        assert!(source.contains("local v = \"ready\"\n") && source.contains("while count < 1 do\n"), "{source}");
-        assert!(source.contains("local v2 = 1e300\n") && source.contains("shop, item, v2, owner)"), "{source}");
+        assert!(source.contains("local text = \"ready\"\n") && source.contains("while count < 1 do\n"), "{source}");
+        assert!(source.contains("local v = 1e300\n") && source.contains("shop, item, v, owner)"), "{source}");
     });
 }
 

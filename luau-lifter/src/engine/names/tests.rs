@@ -35,9 +35,12 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,
         userdata_type_names: Vec::new(),
+        classes: Vec::new(),
+        first_classes: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default());
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default())
+        .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
@@ -990,6 +993,8 @@ fn a_table_nothing_names_is_called_by_its_kind() {
         ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
         ("local a = { Head = true } print(a[f()])", "set"),
         ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        // Cleared by a new one.
+        ("local a = {} a[x.Name] = g() local function f() a = {} end f()", "byName f"),
         // A record, not a list.
         ("local a = {} a[1] = f() a.kind = g() x(a)", "v"),
     ]);
@@ -1004,6 +1009,7 @@ fn what_a_function_of_the_script_gives() {
         ("local function localRoot() end local a = localRoot() print(a.z)", "localRoot localRoot2"),
         ("local function attr(a, b) end local c = attr(\"FADE_TIME\", 1) print(c)", "attr _ _ fadeTime"),
         ("local function deepCopy(a) end local b = deepCopy(\"hello\") print(b)", "deepCopy _ copy"),
+        ("local function hivePhase(a) end local b = hivePhase(x) if b == \"Idle\" then f() elseif b == \"Busy\" then g() end", "hivePhase _ hivePhase2"),
         ("local function rgbToLuv(a) end local b = rgbToLuv(x) print(b)", "rgbToLuv _ v"),
         ("local function vec(a) end local b = vec(x) print(b)", "vec _ v"),
     ]);
@@ -1017,5 +1023,32 @@ fn a_start_a_length_and_a_key_everybody_knows() {
         ("local Data = require(x.Data) local a = x[Data] print(a.z)", "Data data"),
         ("local a = require(x.GlobalConfig).get() print(a.z)", "globalConfig"),
         ("local function f(a) return { hidden = not not a } end", "f hidden"),
+        ("local a = x.GameId == y.staging_game_id print(a)", "isStagingGame"),
+        ("local a = x.player == LocalPlayer print(a)", "flag"),
+        ("local a = f() and \"x\" or \"\" print(a)", "text"),
+        ("local a if f() then a = \"x\" elseif g() then a = \"y\" end print(a)", "text"),
+        ("local a = f() and \"x\" or 1 print(a)", "v"),
+        ("local a = {} for b in x do table.insert(a, b) end print(#a)", "keys key"),
     ]);
+}
+
+/// Whatever a key, a method or a text is, taking it apart for a name does not
+/// fail: `data["123"]` has no first letter.
+#[test]
+fn no_word_is_too_odd() {
+    let parts = ["", "a", "B", "1", "_", "-", "é", "s", "is", "get", "On", "By", "To", "Id", "Data", "List", "MAX"];
+    let count = parts.len();
+    for at in 0..count.pow(3) {
+        let word = [at / count / count, at / count % count, at % count].map(|part| parts[part]).concat();
+        let mut source = format!(
+            "local a = x[\"{word}\"] print(a) for _, b in x[\"{word}\"] do print(b.z) end \
+             local c = x:Get(\"{word}\") print(c) local d = f(\"{word}\") print(d) local e = {{}} e[\"{word}\"] = 1 print(e) \
+             local g = {{ \"{word}\", \"{word}\" }} print(g[f()]) x[\"{word}\"] = function(h) print(h) end \
+             local i = x[\"{word}\"].Name print(i) local j = #x[\"{word}\"] print(j)"
+        );
+        if crate::engine::program::is_name(word.as_bytes()) {
+            source += &format!(" local k = x.{word}(1) print(k) x.{word}:Connect(function(l) print(l) end) local m = x:{word}() print(m)");
+        }
+        run(Box::leak(source.into_boxed_str()), None, false);
+    }
 }

@@ -578,7 +578,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let ir = &home.ir;
             let made = ir.by_pc[creation.pc.index()];
             let value = ValueId(ir.op(made).writes.start);
-            ir.op(made).closure.known() && !home.changes(value) && self.stays(home, value, made)
+            // The variable of a class has none of its methods.
+            ir.op(made).pc == creation.pc && ir.op(made).closure.known() && !home.changes(value) && self.stays(home, value, made)
         })
     }
 
@@ -1141,7 +1142,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn marks(&self, id: ProtoId) -> &[u64] {
         self.known[id.index()].marks.get_or_init(|| {
             let captures = self.site(id).map_or(&[][..], |site| {
-                self.raw(site.home).map_or(&[], |home| home.captures(home.ir.by_pc[site.pc.index()]))
+                self.raw(site.home).map_or(&[], |home| home.ir.given(site.pc))
             });
             self.variables(id).iter().enumerate().map(|(slot, &variable)| match (variable, captures.get(slot)) {
                 (Some(Identity::Value(home, held)), _) => mark([home.0, 0, held.value.0, held.epoch]),
@@ -1159,7 +1160,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let own = self.site(id).and_then(|site| {
                 let home = self.raw(site.home)?;
                 let made = home.ir.by_pc[site.pc.index()];
-                Some(home.captures(made).iter().map(|&of| match of {
+                Some(home.ir.given(site.pc).iter().map(|&of| match of {
                     // With calls put back values have other numbers.
                     Capture::Value(value) if !again => Some(start::before(home, value, home.before(made))),
                     Capture::Parent(_) => None,
@@ -1175,10 +1176,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let creation = self.site(helper)?;
         if creation.home == caller {
             let made = side.ir.by_pc[creation.pc.index()];
-            return Some(side.captures(made).iter().map(|&capture| match capture {
+            return Some(side.ir.given(creation.pc).iter().map(|&capture| match capture {
                 Capture::Value(value) => Variable::Value(side.read(value, side.before(made))),
                 Capture::Shared(value) => Variable::Cell(side.ir.value(value).reg),
                 Capture::Parent(slot) => Variable::Slot(self.slots(caller)[usize::from(slot)]),
+                Capture::Hidden(_) => Variable::Unknown,
             }).collect());
         }
         if self.program.slots(helper).is_empty() {
@@ -1199,7 +1201,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             };
             let made = home.ir.by_pc[site.pc.index()];
             let at = home.before(made);
-            let captures = home.captures(made).iter();
+            let captures = home.ir.given(site.pc).iter();
             let variables = captures.map(|&capture| match capture {
                 Capture::Value(value) => Some(Identity::Value(site.home, home.read(value, at))),
                 Capture::Shared(value) => {
@@ -1207,6 +1209,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     Some(Identity::Cell(site.home, reg, home.opening(reg, at)))
                 }
                 Capture::Parent(slot) => self.variables(site.home)[usize::from(slot)],
+                Capture::Hidden(_) => None,
             });
             // Code nothing leads to captures nothing.
             variables.chain(std::iter::repeat(None)).take(count).collect()
@@ -1282,7 +1285,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
                 continue;
             }
-            let from = Word::from(ir.word(op)).b;
+            let from = ir.word(op).b;
             let places = places.get_or_insert_with(|| self.places(ir.proto(), side, copy.helper).unwrap_or_default());
             let slots = places.iter().enumerate().filter(|(_, place)| matches!(place, Variable::Cell(reg) if reg.0 == from));
             held.extend(slots.map(|(slot, _)| slot as u8));

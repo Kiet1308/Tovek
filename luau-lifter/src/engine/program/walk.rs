@@ -10,6 +10,7 @@ mod tests;
 
 use super::*;
 use crate::{
+    classes,
     deserializer::chunk::Chunk,
     engine::{budget::Expansion, input::{Guarded, validate_graph}},
 };
@@ -23,6 +24,8 @@ pub(in crate::engine) struct Refused {
 
 /// The chunk holds copies the VM made, which [`crate::engine::input`] takes out.
 pub(in crate::engine) const GUARDED: &str = "guarded";
+/// A loop does not end where Luau has its end.
+pub(in crate::engine) const MISPLACED: &str = "loop_layout";
 
 /// In a box, so that an answer fits the registers.
 type Checked<T> = Result<T, Box<Refused>>;
@@ -69,10 +72,11 @@ const LOOK: [Look; 256] = {
             | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKN
             | LOP_JUMPXEQKS | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_NEWTABLE | LOP_LOADB
             | LOP_GETUPVAL | LOP_SETUPVAL | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_CALL | LOP_CALLFB | LOP_SETLIST | LOP_LOADN
-            | LOP_LOADNIL => (true, false, false),
+            | LOP_LOADNIL | LOP_FINCONSTRUCT => (true, false, false),
             LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_GETUDATAKS | LOP_SETUDATAKS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK
             | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK | LOP_MOVE | LOP_NOT | LOP_MINUS | LOP_LENGTH
-            | LOP_GETTABLEN | LOP_SETTABLEN | LOP_NAMECALL | LOP_NAMECALLUDATA => (true, true, false),
+            | LOP_GETTABLEN | LOP_SETTABLEN | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_CONSTRUCT | LOP_GETPRIVATEFIELD
+            | LOP_SETPRIVATEFIELD => (true, true, false),
             LOP_SUBRK | LOP_DIVRK | LOP_NEWCLASSMEMBER => (true, false, true),
             LOP_CONCAT | LOP_GETTABLE | LOP_SETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_AND
             | LOP_OR | LOP_IDIV => (true, true, true),
@@ -209,6 +213,11 @@ impl<'c> Walk<'c> {
     }
 
     #[cold]
+    fn misplaced(&self, pc: usize, what: &str) -> Box<Refused> {
+        Box::new(Refused { code: MISPLACED, message: format!("prototype {}, pc {pc}: {what}", self.id) })
+    }
+
+    #[cold]
     fn of_function(&self, what: &str) -> Box<Refused> {
         refused(format!("prototype {}: {what}", self.id))
     }
@@ -253,15 +262,7 @@ impl<'c> Walk<'c> {
         let size = u16::from(function.max_stack_size);
         let mut pc = 0;
         while pc < code.len() {
-            let word = code[pc];
-            let look = LOOK[word.code as usize];
-            self.proto.ops.insert(word.code);
-            // Counted from one, so that none is 0.
-            let of = |field: u8, mask: u16| (u16::from(field) + 1) & mask;
-            if of(word.a, look.a).max(of(word.b, look.b)).max(of(word.c, look.c)) > size {
-                return Err(self.error(pc, "register"));
-            }
-            pc = self.operation(pc, pc + usize::from(look.words), word)?;
+            pc = self.word(pc, size)?;
         }
         if pc != code.len() {
             return Err(self.of_function(&format!("missing AUX at {}", pc - 2)));
@@ -270,7 +271,7 @@ impl<'c> Walk<'c> {
             return Err(self.jumped_into(at));
         }
         if let Some(&open) = self.headers.last() {
-            return Err(self.error(self.facts.jumps[open].pc as usize, "FORGPREP/FORGLOOP pair"));
+            return Err(self.misplaced(self.facts.jumps[open].pc as usize, "invalid FORGPREP/FORGLOOP pair"));
         }
         if !self.prepared.is_empty() {
             self.generators()?;
@@ -285,6 +286,21 @@ impl<'c> Walk<'c> {
         Ok(())
     }
 
+    /// The operation at a word, in a function of `size` registers. The word
+    /// behind it.
+    #[inline(always)]
+    fn word(&mut self, pc: usize, size: u16) -> Checked<usize> {
+        let word = self.code[pc];
+        let look = LOOK[word.code as usize];
+        self.proto.ops.insert(word.code);
+        // Counted from one, so that none is 0.
+        let of = |field: u8, mask: u16| (u16::from(field) + 1) & mask;
+        if of(word.a, look.a).max(of(word.b, look.b)).max(of(word.c, look.c)) > size {
+            return Err(self.error(pc, "register"));
+        }
+        self.operation(pc, pc + usize::from(look.words), word)
+    }
+
     /// What nothing may jump to, as a person would call it.
     #[cold]
     fn jumped_into(&self, at: usize) -> Box<Refused> {
@@ -295,7 +311,9 @@ impl<'c> Walk<'c> {
         // Not the second word of the one it belongs to.
         start -= usize::from(start > 0 && self.code[start - 1].code.has_aux());
         self.error(start, match self.code[start].code {
-            LOP_NAMECALL | LOP_NAMECALLUDATA => "method call",
+            LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_GETPRIVATEFIELD => "method call",
+            LOP_NEWCLASS => "class",
+            LOP_FINCONSTRUCT => "constructor call",
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => "closure capture list",
             _ => "open result list",
         })
@@ -303,15 +321,16 @@ impl<'c> Walk<'c> {
 
     /// Every string is there, and every number has a spelling.
     fn constants(&self) -> Checked<()> {
-        let strings = self.chunk.string_table.len();
-        // Texts and numbers come mixed, but nearly all of them are right.
-        let odd = |constant: &Constant| match *constant {
-            Constant::String(name) => name > strings,
-            Constant::Number(value) => value.is_nan(),
-            Constant::Vector(..) | Constant::VectorD(..) => true,
-            _ => false,
-        };
-        if !self.function.constants.iter().fold(false, |odds, constant| odds | odd(constant)) {
+        let strings = self.chunk.string_table.len() + self.chunk.private_count();
+        // Nearly all of them are right, but texts and numbers come mixed: so each
+        // is asked for all at once, whatever it is.
+        let (mut last, mut odd) = (0, false);
+        for constant in &self.function.constants {
+            last = last.max(if let Constant::String(name) = *constant { name } else { 0 });
+            odd |= if let Constant::Number(value) = *constant { value.is_nan() } else { false };
+            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..));
+        }
+        if last <= strings && !odd {
             return Ok(());
         }
         for constant in &self.function.constants {
@@ -399,10 +418,10 @@ impl<'c> Walk<'c> {
     /// it: `next`, or behind the words that belong to it.
     #[inline(always)]
     fn operation(&mut self, pc: usize, next: usize, word: Word) -> Checked<usize> {
-        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d());
+        let (a, b, c) = (usize::from(word.a), usize::from(word.b), usize::from(word.c));
         let aux = word.aux as usize;
         match word.code {
-            LOP_LOADK => self.literal(pc, d as usize)?,
+            LOP_LOADK => self.literal(pc, word.d() as usize)?,
             LOP_LOADKX => self.literal(pc, aux)?,
             LOP_GETTABLEKS | LOP_SETTABLEKS => drop(self.string(pc, aux)?),
             LOP_GETUDATAKS | LOP_SETUDATAKS => drop(self.string(pc, aux & 0xffff)?),
@@ -415,9 +434,12 @@ impl<'c> Walk<'c> {
                 self.global(name, WRITTEN);
             }
             LOP_GETIMPORT => {
-                self.constant(pc, d as usize)?;
                 let count = word.aux >> 30;
-                if count == 0 {
+                // The VM looks at the constant or at the path. Below the names
+                // Roblox has bits that mean nothing.
+                let names = |path: usize| path as u32 >> (30 - 10 * count);
+                let same = matches!(self.constant(pc, word.d() as usize)?, &Constant::Import(path) if names(path) == names(aux));
+                if count == 0 || !same {
                     return Err(self.error(pc, "import path"));
                 }
                 let name = self.string(pc, aux >> 20 & 1023)?;
@@ -491,9 +513,9 @@ impl<'c> Walk<'c> {
                 }
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(pc, word),
-            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT => self.jumps(pc, d)?,
+            LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT => self.jumps(pc, word.d())?,
             LOP_JUMPX => {
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
                 if is_trampoline(self.code, pc) {
                     // It is the jump of the operation behind it, and the word
                     // before only passes it.
@@ -538,17 +560,18 @@ impl<'c> Walk<'c> {
                     return Err(self.error(pc, "table size"));
                 }
             }
-            LOP_DUPTABLE => self.template(pc, d as usize)?,
+            LOP_DUPTABLE => self.template(pc, word.d() as usize)?,
+            LOP_CONSTRUCT => self.template(pc, aux)?,
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
                 self.fast_call(pc, word)?;
             }
             LOP_FORNPREP | LOP_FORNLOOP => {
                 self.register(pc, a + 2)?;
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
             }
             LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT => {
                 self.register(pc, a + 2)?;
-                self.jumps(pc, d)?;
+                self.jumps(pc, word.d())?;
                 self.headers.push(self.facts.jumps.len() - 1);
                 if word.code != LOP_FORGPREP {
                     self.prepared.push(pc);
@@ -556,7 +579,26 @@ impl<'c> Walk<'c> {
             }
             LOP_FORGLOOP => self.step(pc, word)?,
             LOP_CAPTURE => return Err(self.error(pc, "capture outside a closure")),
-            LOP_NEWCLASSMEMBER => drop(self.string(pc, aux)?),
+            LOP_NEWCLASS => return self.class(pc),
+            // One for each method, right behind what makes the class.
+            LOP_NEWCLASSMEMBER => return Err(self.error(pc, "class member outside of its class")),
+            LOP_FINCONSTRUCT => match self.code.get(next) {
+                Some(&Word { code: LOP_CALL, a: callee, b: 2, .. }) if usize::from(callee) + 1 == a && c == 0 => self.inner.set(next),
+                _ => return Err(self.error(pc, "constructor call")),
+            },
+            LOP_GETPRIVATEFIELD | LOP_SETPRIVATEFIELD => {
+                self.upvalue(pc, c)?;
+                if aux >> if word.code == LOP_GETPRIVATEFIELD { 10 } else { 8 } != 0 {
+                    return Err(self.error(pc, "private member"));
+                }
+                if aux & classes::NAMECALL != 0 {
+                    self.register(pc, a + 1)?;
+                    match self.code.get(next) {
+                        Some(call) if matches!(call.code, LOP_CALL | LOP_CALLFB) && call.a == word.a => self.inner.set(next),
+                        _ => return Err(self.error(pc, "method call")),
+                    }
+                }
+            }
             LOP_PREPVARARGS if pc != 0 => return Err(self.error(pc, "PREPVARARGS")),
             LOP_BREAK => return Err(self.error(pc, "debugger BREAK (original instruction unavailable)")),
             LOP_CMPPROTO => return Err(Box::new(Refused { code: GUARDED, message: String::new() })),
@@ -631,7 +673,8 @@ impl<'c> Walk<'c> {
             let known = match capture.a {
                 0 | 1 => from < self.size,
                 2 => from < usize::from(function.num_upvalues),
-                _ => false,
+                // What `classes::lower` left of one.
+                _ => !self.chunk.classes.is_empty(),
             };
             if !known {
                 return Err(self.error(pc + 1 + at, "capture operand"));
@@ -647,6 +690,19 @@ impl<'c> Walk<'c> {
         }
         let home = ProtoId(self.id as u32);
         self.facts.creations.push(Creation { home, child: ProtoId(child as u32), pc: Pc(pc as u32), next: NONE });
+        Ok(end)
+    }
+
+    /// A class with its methods, which the lifter reads as one.
+    #[cold]
+    fn class(&mut self, pc: usize) -> Checked<usize> {
+        let end = classes::declaration(self.chunk, self.function, pc)
+            .map_err(|what| refused(format!("prototype {}, pc {pc}: {what}", self.id)))?;
+        let mut at = pc + 2;
+        while at < end {
+            at = if self.code[at].code == LOP_NEWCLASSMEMBER { at + 2 } else { self.word(at, self.size as u16)? };
+        }
+        (pc + 2..end).for_each(|at| self.inner.set(at));
         Ok(end)
     }
 
@@ -700,11 +756,11 @@ impl<'c> Walk<'c> {
         self.register(pc, usize::from(word.a) + 2 + count)?;
         self.jumps(pc, word.d())?;
         let Some(header) = self.headers.pop() else {
-            return Err(refused(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id)));
+            return Err(self.misplaced(pc, "FORGLOOP without FORGPREP"));
         };
         let Jump { pc: header, target } = self.facts.jumps[header];
         if self.code[header as usize].a != word.a || target as usize != pc {
-            return Err(self.error(header as usize, "FORGPREP/FORGLOOP pair"));
+            return Err(self.misplaced(header as usize, "invalid FORGPREP/FORGLOOP pair"));
         }
         Ok(())
     }
@@ -737,6 +793,11 @@ impl<'c> Walk<'c> {
                 // in the source too.
                 LOP_NAMECALL | LOP_NAMECALLUDATA
                     if matches!(self.code.get(pc + 2), Some(Word { code: LOP_CALL | LOP_CALLFB, b: 0, .. })) =>
+                {
+                    return Ok(());
+                }
+                LOP_GETPRIVATEFIELD
+                    if matches!(self.code.get(pc + 2), Some(Word { code: LOP_CALL | LOP_CALLFB, a, b: 0, .. }) if *a == self.code[pc].a) =>
                 {
                     return Ok(());
                 }

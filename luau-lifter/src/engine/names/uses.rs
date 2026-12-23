@@ -69,6 +69,8 @@ pub(super) enum Kind {
     /// [`INSTANCE`], [`OPTIONAL`] and [`GIVEN`]; or with one of the things in
     /// it: [`ELEMENT`], stored under `name`.
     Inner,
+    /// `class ... extends x`.
+    Extended,
     Other,
 }
 
@@ -159,6 +161,10 @@ pub(super) enum Home {
 }
 
 impl Home {
+    pub fn is_local(self) -> bool {
+        matches!(self, Self::Local { .. })
+    }
+
     pub fn is_parameter(self) -> bool {
         matches!(self, Self::Parameter(_))
     }
@@ -224,6 +230,16 @@ pub(super) struct Made {
     pub renders: bool,
 }
 
+/// When the methods of a class are written.
+#[derive(Clone, Copy, Debug)]
+pub(super) struct Declared {
+    pub class: u32,
+    /// The variable it goes to, or no variable of the tree.
+    pub local: Local,
+    pub start: u32,
+    pub end: u32,
+}
+
 /// What the walk notes. Its storage goes from script to script.
 #[derive(Default)]
 pub(super) struct Census {
@@ -234,6 +250,7 @@ pub(super) struct Census {
     /// As they are declared.
     pub order: Vec<Local>,
     pub functions: Vec<Made>,
+    pub classes: Vec<Declared>,
     pub calls: Vec<(Id, u32)>,
     /// The calls that connect a function to an event.
     pub connections: Vec<Id>,
@@ -285,6 +302,7 @@ impl Census {
         self.order.clear();
         self.functions.clear();
         self.functions.resize(tree.functions.len(), Made::default());
+        self.classes.clear();
         self.calls.clear();
         self.connections.clear();
         self.metatables.clear();
@@ -420,6 +438,9 @@ impl Walk<'_> {
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
         }
+        if id.0 == 0 {
+            self.tree.hoisted().for_each(|local| self.declare(local, Home::Local { top: true }, visible));
+        }
         self.out.functions[id.index()].falls = self.statements(function.body);
         self.close(outer.3);
         (self.function, self.loops, self.top) = (outer.0, outer.1, outer.2);
@@ -458,6 +479,19 @@ impl Walk<'_> {
                 let values = tree.list(values);
                 let names = &tree.bindings[names.range()];
                 if let (&[name], &[value]) = (names, values)
+                    && let Expr::Class(class) = tree.expr(value)
+                {
+                    // So can the methods of a class make its objects.
+                    self.extended(class);
+                    if !tree.first_classes {
+                        let visible = self.tick();
+                        self.declare(name, Home::Local { top: self.top }, visible);
+                    }
+                    self.set(name, value, node, 0, DECLARED);
+                    self.methods(value, class, name);
+                    return true;
+                }
+                if let (&[name], &[value]) = (names, values)
                     && let Expr::Function(function) = tree.expr(value)
                 {
                     // `local function f` can call itself.
@@ -481,6 +515,27 @@ impl Walk<'_> {
             }
             Stmt::Assign { targets, values } => {
                 let (targets, values) = (tree.list(targets), tree.list(values));
+                if let (&[target], &[value]) = (targets, values)
+                    && let Expr::Class(class) = tree.expr(value)
+                {
+                    self.extended(class);
+                    match tree.expr(target) {
+                        Expr::Local(local) => {
+                            self.methods(value, class, local);
+                            self.set(local, value, node, 0, 0);
+                        }
+                        // It is called like the class.
+                        _ => {
+                            self.methods(value, class, Local(u32::MAX));
+                            if let Expr::Global(name) = tree.expr(target) {
+                                self.out.defined.push((name, value));
+                            }
+                            self.target(target, value);
+                            self.drain(base);
+                        }
+                    }
+                    return true;
+                }
                 for (index, &value) in values.iter().enumerate() {
                     match targets.get(index).map(|&target| tree.expr(target)) {
                         Some(Expr::Local(local)) => self.operand(value, Use::new(Kind::Copied, Id(local.0))),
@@ -979,6 +1034,30 @@ impl Walk<'_> {
             }
             _ => None,
         }
+    }
+
+    fn extended(&mut self, class: u32) {
+        if let Some(base) = self.tree.classes[class as usize].base() {
+            let from = self.out.stack.len();
+            self.operand(base, Use::new(Kind::Extended, NONE));
+            self.drain(from);
+        }
+    }
+
+    /// The methods of a class that goes to a variable, if it does.
+    fn methods(&mut self, id: Id, class: u32, local: Local) {
+        let tree = self.tree;
+        let start = self.tick();
+        for member in &tree.members[tree.classes[class as usize].members.range()] {
+            if member.method != NONE
+                && let Expr::Function(function) = tree.expr(member.method)
+            {
+                self.out.functions[function.index()].place = Place::Entry(id, member.name);
+                self.function(function);
+            }
+        }
+        let end = self.tick();
+        self.out.classes.push(Declared { class, local, start, end });
     }
 
     /// `base.name`, which is `id`.

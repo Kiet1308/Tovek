@@ -115,6 +115,11 @@ pub(super) trait Values {
     /// The one value a variable ever holds.
     fn behind(&self, variable: Self::Value) -> Option<Self::Value>;
 
+    /// Whether calling something makes an object of a class of Luau.
+    fn is_class(&self, _callee: Self::Value) -> bool {
+        false
+    }
+
     /// Whether two values are one variable.
     fn same(&self, one: Self::Value, other: Self::Value) -> bool;
 }
@@ -465,6 +470,9 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
     let first = of.argument(value, 0);
     let literal = string(of, first);
     let what = of.is(callee);
+    if of.is_class(callee) {
+        return constructed(of, callee);
+    }
     let known = member_of(of, callee, what);
     if known == Some((w::NOTHING, w::require)) && count == 1 {
         return made(module(of, first?), 70).or(own(w::module, 50));
@@ -588,6 +596,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::NOTHING, w::next)) => return own(w::key, 40),
         Some((w::NOTHING, w::r#typeof | w::r#type)) if count == 1 => return own(w::typeName, 60),
         Some((w::NOTHING, w::getmetatable)) => return own(w::metatable, 60),
+        Some((w::NOTHING, w::newproxy)) => return own(w::proxy, 12),
         Some((w::NOTHING, w::select)) if string(of, first).is_some() => return own(w::count, 40),
         // One letter of a text.
         Some((w::string, w::sub)) if count == 3 && is_one_place(of, value, 1) => return own(w::char, 40),
@@ -1024,7 +1033,7 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
                     };
                 }
             }
-            if op == Binary::Equal { is_item(of, left, right) } else { None }
+            if op == Binary::Equal { is_item(of, left, right).or_else(|| is_one(of, left, right)) } else { None }
         }
         _ => None,
     }
@@ -1233,6 +1242,27 @@ fn is_item<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own
     let kind = if item.len() < 3 { words::capitalized(kind) } else { String::new() };
     let name = format!("is{kind}{}", words::capitalized(item));
     own(pool.word(&name), 60)
+}
+
+/// `player == LocalPlayer` is `isLocalPlayer`, `game.GameId ==
+/// Places.staging_game_id` is `isStagingGame`: one of the things on the left.
+fn is_one<S: Values>(of: &mut S, left: S::Value, right: S::Value) -> Option<Own> {
+    let mut named = |value| match of.is(value) {
+        Is::Field { key, .. } => of.pool().of_key(key).ok(),
+        Is::Variable => of.called(value).map(|(name, _)| name).filter(|&name| !super::state::vague(of.pool(), name)),
+        _ => None,
+    };
+    let (any, one) = (named(left)?, named(right)?);
+    let pool = of.pool();
+    // `production_game_id` is said in the same way as `GameId`.
+    let said = |name| words::of_title(pool.str(name)).map(|name| words::capitalized(&name));
+    let (any, one) = (said(any)?, said(one)?);
+    if one.len() == any.len() || one.len() > 24 || !one.ends_with(&any) {
+        return None;
+    }
+    let one = one.strip_suffix("Id").unwrap_or(&one);
+    let name = "is".to_owned() + one;
+    own(pool.word(&name), 44)
 }
 
 /// The thing a value was taken from, by its name: `rootPart` of

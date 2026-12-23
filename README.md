@@ -122,6 +122,11 @@ for scope, methodology and remaining regressions.
   elsewhere.
 - **Bytecode versions 4 to 14**, with the fast calls, call feedback and `FASTPCALL` of
   Roblox. A call that the VM had rewritten while the script ran (`CMPPROTO`) is the call it was.
+- **Classes** of Luau, which are still behind a flag there (`DebugLuauUserDefinedClasses`, bytecode
+  version 100): `class Dog extends Animal` with its fields, methods and private members, and
+  `Dog { name = "Rex" }`. The bytecode has only numbers for private members, so each is named after
+  what the class does with it: `getBalance` returns `self._balance`. `export local`,
+  `export function` and `export class` come back as well.
 - **The same bytes** for any number of threads. A folder is decompiled in parallel; an
   optional cache makes repeated runs of a folder fast.
 

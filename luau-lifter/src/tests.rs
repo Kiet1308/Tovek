@@ -337,6 +337,53 @@ fn fastcall_fallback_naming_another_function_is_refused() {
     }
 }
 
+/// Its fast path reads registers and a constant of its own.
+#[test]
+fn a_fast_path_with_other_arguments_is_refused() {
+    let import = 1u32 << 30;
+    let constants = |name: u64| vec![const_string(name), [&[4][..], &import.to_le_bytes()].concat(), {
+        let mut number = vec![2u8];
+        number.extend(12f64.to_le_bytes());
+        number
+    }];
+    let one_with = |at: usize, word: u32| {
+        let mut words = vec![
+            abc(LOP_FASTCALL1, 40, 0, 3),
+            abc(LOP_MOVE, 3, 0, 0),
+            ad(LOP_GETIMPORT, 2, 1),
+            import,
+            abc(LOP_CALL, 2, 2, 2),
+            abc(LOP_RETURN, 2, 2, 0),
+        ];
+        words[at] = word;
+        build_chunk(6, 1, &["type"], &[Proto { max_stack: 4, num_params: 2, words, constants: constants(1), ..Default::default() }], 0)
+    };
+    let one = |read: u8| one_with(0, abc(LOP_FASTCALL1, 40, read, 3));
+    assert!(decompile(&one(0), 1, None).is_ok());
+    assert!(decompile(&one(1), 1, None).unwrap_err().contains("other arguments"));
+    // One that ends before the call, one that leaves out more than loads, and
+    // one whose call calls what was there before.
+    for (at, word) in [(0, abc(LOP_FASTCALL1, 40, 0, 2)), (1, abc(LOP_NOT, 3, 0, 0)), (2, ad(LOP_GETIMPORT, 3, 1))] {
+        let error = decompile(&one_with(at, word), 1, None).unwrap_err();
+        assert!(error.contains("fast path of a call"), "{error}");
+    }
+    let folded = |loaded: i16| {
+        let words = vec![
+            abc(LOP_FASTCALL2K, 50, 0, 5), // `rawget`
+            2,
+            abc(LOP_MOVE, 3, 0, 0),
+            ad(LOP_LOADN, 4, loaded),
+            ad(LOP_GETIMPORT, 2, 1),
+            import,
+            abc(LOP_CALL, 2, 3, 2),
+            abc(LOP_RETURN, 2, 2, 0),
+        ];
+        build_chunk(6, 1, &["rawget"], &[Proto { max_stack: 5, num_params: 2, words, constants: constants(1), ..Default::default() }], 0)
+    };
+    assert!(decompile(&folded(12), 1, None).is_ok(), "{:?}", decompile(&folded(12), 1, None));
+    assert!(decompile(&folded(13), 1, None).unwrap_err().contains("other arguments"));
+}
+
 /// FORNPREP keeps limit and step in registers a source `for` has no name
 /// for: crafted bytecode reading the limit register after the loop must
 /// not become `for _ = 1, 3 do end; local v; return v`.
@@ -882,7 +929,7 @@ fn v11_callfb_lifts_identically_to_call() {
 
 #[test]
 fn v11_newclassmember_is_refused() {
-    // A member of a class is no field, and nothing else in Luau's grammar yet.
+    // A member of a class is no field, and here is no class.
     let proto = Proto {
         max_stack: 2,
         words: vec![
@@ -897,7 +944,7 @@ fn v11_newclassmember_is_refused() {
         ..Default::default()
     };
     let blob = build_chunk(11, 1, &["method"], &[proto], 0);
-    assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: an operation that is no statement");
+    assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: invalid class member outside of its class");
 }
 
 /// The VM asks whether a register holds a closure of one function. Where that is
@@ -961,7 +1008,7 @@ fn v10_newclassmember_without_feedback_vector() {
     };
     let blob = build_chunk(10, 1, &["method"], &[proto], 0);
     // Refused for the class, not for bytes read as something else.
-    assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: an operation that is no statement");
+    assert_eq!(decompile(&blob, 1, None).unwrap_err(), "prototype 0, pc 3: invalid class member outside of its class");
 }
 
 #[test]

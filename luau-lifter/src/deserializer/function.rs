@@ -1,5 +1,5 @@
-use super::{Read, Reader, constant::Constant};
-use crate::instruction::Word;
+use super::{Read, Reader, bytecode::CLASSES, constant::Constant};
+use crate::{instruction::Word, op_code::OpCode::LOP_CONSTRUCT};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct DebugLocal {
@@ -17,6 +17,8 @@ pub(crate) const LPF_NATIVE_MODULE: u8 = 1 << 0;
 /// A function with the `@native` attribute.
 pub(crate) const LPF_NATIVE_FUNCTION: u8 = 1 << 2;
 const LPF_INLINABLE: u8 = 1 << 3;
+/// The script has `export` in it.
+pub(crate) const LPF_USES_EXPORT: u8 = 1 << 4;
 
 /// Bytecode type tags (`LuauBytecodeType` in Luau's `Bytecode.h`).
 pub const LBC_TYPE_NIL: u8 = 0;
@@ -152,6 +154,23 @@ pub struct Function<'a> {
     /// Compiler-recorded type information (bytecode version >= 4, types
     /// version 2/3), when the prototype carries any.
     pub type_info: Option<FunctionTypeInfo>,
+    /// The words were put in the order of the compiler, and what is known by
+    /// word is gone.
+    pub moved: bool,
+}
+
+/// Kinds of [slots](Function::parse) for what a running program learns.
+const FEEDBACK_CALL: u8 = 0;
+const FEEDBACK_CONSTRUCT: u8 = 1;
+
+/// CONSTRUCT names a slot, and that the constant it is about.
+fn name_templates(code: &mut [Word], templates: &[(usize, usize)]) -> Read<()> {
+    for word in code.iter_mut().filter(|word| word.code == LOP_CONSTRUCT) {
+        let at = templates.binary_search_by_key(&(word.aux as usize), |&(slot, _)| slot);
+        let template = at.ok().and_then(|at| u32::try_from(templates[at].1).ok());
+        word.aux = template.ok_or(&"an object without a template")?;
+    }
+    Ok(())
 }
 
 impl<'a> Function<'a> {
@@ -163,7 +182,7 @@ impl<'a> Function<'a> {
             return Err(&"a function without code");
         }
         let code = reader.take(words.checked_mul(4).ok_or(&"a list is longer than the bytecode")?)?;
-        let instructions = Word::read_all(code.as_chunks().0, encode_key)?;
+        let mut instructions = Word::read_all(code.as_chunks().0, encode_key)?;
         let constants = reader.list(|reader| Constant::parse(reader, version))?;
         let functions = reader.list(Reader::number)?;
         let line_defined = reader.number()?;
@@ -187,24 +206,29 @@ impl<'a> Function<'a> {
             })?;
             debug_upvalue_name_indices = reader.list(Reader::number)?;
         }
-        // Bytecode v11+ appends a per-proto "feedback vector" (runtime call-target
-        // profiling) here, after debuginfo. It carries no source-level meaning, but the
-        // bytes must be consumed or the next proto / the main-id varint will desync.
-        // Layout (lvmload.cpp): varint count, then per slot a raw u8 slot type
-        // (LFT_CALLTARGET == 0) followed by a varint pc. Only LFT_CALLTARGET exists today;
-        // fail loudly on anything else rather than risk misreading an unknown slot layout.
+        // v11+: what the running program learns, by slots. Only the template of an
+        // object that is made says something of the source.
         if version >= 11 {
-            for _ in 0..reader.count()? {
-                if reader.byte()? != 0 {
-                    return Err(&"feedback of an unknown kind");
+            let mut templates = Vec::new();
+            for slot in 0..reader.count()? {
+                match (reader.byte()?, reader.number()?) {
+                    (FEEDBACK_CALL, _) => {}
+                    (FEEDBACK_CONSTRUCT, template) if version == CLASSES => templates.push((slot, template)),
+                    _ => return Err(&"feedback of an unknown kind"),
                 }
-                reader.number()?;
+            }
+            if !templates.is_empty() {
+                name_templates(&mut instructions, &templates)?;
             }
         }
         // v12+ stores a cost-model varint for inlinable prototypes. It has no
         // source-level meaning, but must be consumed before the next prototype.
         if version >= 12 && flags & LPF_INLINABLE != 0 {
             reader.wide()?;
+        }
+        // The two forms of classes have one number.
+        if version == CLASSES && !reader.rest().is_empty() {
+            return Err(&"a function that ends too early");
         }
         Ok(Self {
             max_stack_size,
@@ -222,6 +246,7 @@ impl<'a> Function<'a> {
             debug_locals,
             debug_upvalue_name_indices,
             type_info,
+            moved: false,
         })
     }
 }

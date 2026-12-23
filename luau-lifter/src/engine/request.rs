@@ -40,7 +40,7 @@ pub(super) fn run<'a>(
     if limits.attempts == 0 {
         return Err(budget::exceeded("attempts"));
     }
-    let VerifiedChunk { chunk, facts } = input;
+    let VerifiedChunk { mut chunk, facts } = input;
     // `getfenv(1)["a b"]` reads another global than the one that is meant.
     if facts.hidden && names_the_environment(&chunk) {
         return Err(DecompileFailure::message("a global name no identifier spells, in a chunk that names getfenv or setfenv"));
@@ -62,11 +62,12 @@ pub(super) fn run<'a>(
     // Taken, not borrowed: what a panic leaves behind is no good for the next.
     let mut work = WORK.take().unwrap_or_default();
     if !request.analysis && report.is_none() && !stats::enabled() {
-        let done = run::source(&chunk, facts, &settings, &mut work);
+        let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
         WORK.set(Some(work));
         return done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal);
     }
-    let done = run::seen(&chunk, facts, &settings, options.compact_annotations, &mut work);
+    let brief = options.compact_annotations;
+    let done = run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, &mut work));
     WORK.set(Some(work));
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
