@@ -114,7 +114,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             *range = range.start + 1..range.end + 1;
             // It has none if it is empty.
             if let What::Function { name, .. } = what
-                && !name.is_empty()
+                && name.start != name.end
             {
                 *name = name.start + 1..name.end + 1;
             }
