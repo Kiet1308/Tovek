@@ -1,6 +1,6 @@
 //! Roblox's compiler gives the register of a dead local to the next local of
-//! the source; the stock compiler only ever stores into a used register for
-//! an assignment to the local in it. The same instructions therefore mean
+//! the source; the stock compiler before bytecode version 14 only ever stores
+//! into a used register for an assignment to the local in it. The same instructions therefore mean
 //! `services = setmetatable(...)` in stock bytecode and a new local in
 //! Roblox's, which no name fits when printed as one variable (about one game
 //! script in six had such a variable: `local v = game:GetService(...)`,
