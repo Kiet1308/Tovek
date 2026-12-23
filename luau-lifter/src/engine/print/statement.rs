@@ -56,7 +56,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     tight = told.is_none() && !self.leads(at - 1, at);
                 }
             }
-            let (start, events) = (self.at.line, self.events.len());
+            let start = self.at.line;
             let join = self.join(at..range.end, bare);
             let next = at
                 + match join {

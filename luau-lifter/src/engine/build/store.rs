@@ -145,7 +145,7 @@ impl Builder<'_, '_> {
             return self.draft(Stmt::Compound { op, target: left, value: right }, lines, 1, false);
         }
         self.note_store(target);
-        let target = self.push(target, Lines::default());
+        let target = self.place(target, Lines::default());
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, lines, 1, false);
     }
@@ -209,7 +209,7 @@ impl Builder<'_, '_> {
                 for at in 1..op.reads.len() {
                     let value = self.read(id, at);
                     let base = self.read(id, 0);
-                    let key = self.push(Expr::Number(f64::from(first) + at as f64 - 1.0), Lines::default());
+                    let key = self.tree.leaf(Expr::Number(f64::from(first) + at as f64 - 1.0));
                     self.assign(Expr::Index { base, key }, value, lines);
                 }
             }
@@ -278,7 +278,7 @@ impl Builder<'_, '_> {
             } else {
                 self.target(store)
             };
-            let target = self.push(target, Lines::default());
+            let target = self.place(target, Lines::default());
             self.work.list.push(target);
         }
         let targets = self.take_list(base);

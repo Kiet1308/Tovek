@@ -2,73 +2,51 @@
 //! stands where that was: the place of a word in the list is its place in the
 //! bytecode.
 
+#[cfg(test)]
+use crate::op_code::OpCode::LOP_LOADN;
 use crate::op_code::{
     ALL,
-    OpCode::{self, *},
+    OpCode::{self, LOP_COVERAGE, LOP_JUMPX, LOP_NOP},
 };
 
-/// The fields of a word, whatever its layout: those it has not are 0.
+/// A word with its opcode decoded, and the one behind it if that belongs to it.
+/// Which of the fields mean something depends on the operation.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Word {
     pub code: OpCode,
     pub a: u8,
     pub b: u8,
     pub c: u8,
-    /// The offset of a jump, a small number or an index.
-    pub d: i32,
-    /// The second word.
+    /// The second word, or 0.
     pub aux: u32,
 }
 
-/// How the fields of an operation lie in its word.
-#[derive(Clone, Copy)]
-struct Layout {
-    code: OpCode,
-    known: bool,
-    aux: bool,
-    /// What there is of `a`, `b` and `c`, as a mask.
-    fields: u32,
-    /// `d` has all bits above so many.
-    shift: u8,
-    /// All of it or nothing.
-    offset: i32,
-}
-
-/// By the number of the operation. Without the ones only a running program has
-/// nothing is known of a number.
-const LAYOUTS: [Layout; 256] = {
-    let none = Layout { code: LOP_NOP, known: false, aux: false, fields: 0, shift: 0, offset: 0 };
-    let mut all = [none; 256];
+/// By the number of the operation: what it is, unless there is none.
+const CODES: [Option<OpCode>; 256] = {
+    let mut all = [None; 256];
     let mut at = 0;
     while at < ALL.len() {
-        let code = ALL[at];
-        let (fields, shift, offset) = match code {
-            LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_NEWCLOSURE | LOP_JUMP | LOP_JUMPBACK | LOP_JUMPIF | LOP_JUMPIFNOT
-            | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_DUPTABLE
-            | LOP_FORNPREP | LOP_FORNLOOP | LOP_FORGLOOP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORGPREP
-            | LOP_DUPCLOSURE | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS | LOP_CMPPROTO => (0xff00, 16, -1),
-            LOP_JUMPX | LOP_COVERAGE => (0, 8, -1),
-            _ => (0xffff_ff00, 0, 0),
-        };
-        all[at] = Layout { code, known: true, aux: code.has_aux(), fields, shift, offset };
+        all[at] = Some(ALL[at]);
         at += 1;
     }
-    // A debugger put it over another one.
-    all[97] = Layout { known: true, ..none };
     all
 };
+
+/// A debugger put it over another one.
+const PATCHED: usize = 97;
 
 impl Word {
     /// What stands for the second word of an operation.
     pub const NOP: Self = Self::bc(LOP_NOP, 0, 0, 0);
 
     pub const fn bc(code: OpCode, a: u8, b: u8, c: u8) -> Self {
-        Self { code, a, b, c, d: 0, aux: 0 }
+        Self { code, a, b, c, aux: 0 }
     }
 
     #[cfg(test)]
-    pub const fn ad(code: OpCode, a: u8, d: i32) -> Self {
-        Self { code, a, b: 0, c: 0, d, aux: 0 }
+    pub fn ad(code: OpCode, a: u8, d: i32) -> Self {
+        let [low, middle, high, _] = d.to_le_bytes();
+        if matches!(code, LOP_JUMPX | LOP_COVERAGE) { Self::bc(code, low, middle, high) } else { Self::bc(code, a, low, middle) }
     }
 
     #[cfg(test)]
@@ -76,30 +54,45 @@ impl Word {
         Self { aux, ..self }
     }
 
+    /// The offset of a jump, a small number or an index: `b` and `c`, or all
+    /// that an operation has in its word.
+    #[inline(always)]
+    pub fn d(self) -> i32 {
+        if matches!(self.code, LOP_JUMPX | LOP_COVERAGE) {
+            i32::from_le_bytes([0, self.a, self.b, self.c]) >> 8
+        } else {
+            i32::from(i16::from_le_bytes([self.b, self.c]))
+        }
+    }
+
     /// The words of a function, each opcode multiplied with `key`.
-    pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static str> {
-        // One more, so that every word has one behind it.
-        let mut all = vec![Self::NOP; words.len() + 1];
-        let mut known = true;
-        let mut at = 0;
-        while let Some(&word) = words.get(at) {
-            let layout = LAYOUTS[usize::from(word[0].wrapping_mul(key))];
-            known &= layout.known;
-            let word = u32::from_le_bytes(word);
-            let [_, a, b, c] = (word & layout.fields).to_le_bytes();
-            let d = word as i32 >> layout.shift & layout.offset;
-            let next = words.get(at + 1).map_or(0, |&next| u32::from_le_bytes(next));
-            let aux = if layout.aux { next } else { 0 };
-            all[at] = Self { code: layout.code, a, b, c, d, aux };
-            at += 1 + usize::from(layout.aux);
+    pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static &'static str> {
+        let mut all = Vec::with_capacity(words.len());
+        let mut words = words.iter();
+        while let Some(&[code, a, b, c]) = words.next() {
+            let code = code.wrapping_mul(key);
+            let Some(code) = CODES[usize::from(code)] else {
+                if usize::from(code) != PATCHED {
+                    return Err(&"an unknown operation");
+                }
+                all.push(Self::NOP);
+                continue;
+            };
+            if code.has_aux() {
+                let &aux = words.next().ok_or(&"the second word of an operation is missing")?;
+                all.extend([Self { code, a, b, c, aux: u32::from_le_bytes(aux) }, Self::NOP]);
+            } else {
+                all.push(Self::bc(code, a, b, c));
+            }
         }
-        if !known {
-            return Err("an unknown operation");
-        }
-        if at != words.len() {
-            return Err("the second word of an operation is missing");
-        }
-        all.pop();
         Ok(all)
+    }
+}
+
+#[test]
+fn offsets_have_all_the_bits_of_their_layout() {
+    for d in [0, 1, -1, 0x7fff, -0x8000] {
+        assert_eq!(Word::ad(LOP_LOADN, 7, d).d(), d);
+        assert_eq!(Word::ad(LOP_JUMPX, 0, d << 8).d(), d << 8);
     }
 }

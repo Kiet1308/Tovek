@@ -205,9 +205,9 @@ impl Builder<'_, '_> {
                     let before = first as usize;
                     let word = code[before];
                     let target = if before > 0 && is_trampoline(code, before - 1) {
-                        first.wrapping_add_signed(code[before - 1].d)
+                        first.wrapping_add_signed(code[before - 1].d())
                     } else {
-                        (first + 1).wrapping_add_signed(word.d)
+                        (first + 1).wrapping_add_signed(word.d())
                     };
                     if target <= pc {
                         return first;
@@ -434,7 +434,7 @@ impl Builder<'_, '_> {
     /// The word a test jumps to in the bytecode.
     fn written_target(&self, test: &Jump) -> u32 {
         let word = self.ir.code[test.pc as usize];
-        let offset = if test.code == LOP_LOADB { i32::from(word.c) } else { word.d };
+        let offset = if test.code == LOP_LOADB { i32::from(word.c) } else { word.d() };
         (test.pc + 1).wrapping_add_signed(offset)
     }
 

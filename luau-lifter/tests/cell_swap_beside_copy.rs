@@ -1,11 +1,9 @@
-//! A captured cell swapped in a loop beside an inlined copy of it.
+//! `a, b = b, a` where `a` is shared with a closure, in a loop beside a copied
+//! function that reads it: `b` is not the same variable as `a`, though it held its
+//! value once.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false cell_swap_beside_copy.luau`.
-//! All versions of a cell are one variable and a read names an earlier
-//! version even after a later write. Destruction took the inlined `D(a)`
-//! copy's value as the cell's for good, so value-based copy coalescing
-//! joined `b` to the cell: `a, b = b, a` printed as `v = v`.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/cell_swap_beside_copy.luaubc");
 

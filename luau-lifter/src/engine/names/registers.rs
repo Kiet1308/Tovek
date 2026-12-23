@@ -2,7 +2,13 @@
 //! [`own`]: a value reads as the operation that makes it. So the plan can ask
 //! whether a value has a name of its own before there is any variable.
 
-use super::own::{self, Is, MEANINGFUL, Own, Values};
+use std::cell::RefCell;
+
+use super::{
+    own::{self, Is, MEANINGFUL, Values},
+    pool::{Pool, Word},
+    vocabulary as w,
+};
 use crate::{
     deserializer::constant::Constant,
     engine::{
@@ -10,33 +16,35 @@ use crate::{
         ssa::{Form, Ir, OpId, ProtoId, ValueId},
         tree::Binary,
     },
-    instruction::Word,
+    instruction::Word as Instruction,
     op_code::OpCode::*,
 };
 
-/// What `value` calls itself, if that is worth a variable. `known` says what a
-/// value without an operation is called: a parameter, a join, an upvalue.
-pub(in crate::engine) fn meaningful(
-    program: &Program<'_>,
-    ir: &Ir<'_>,
-    value: ValueId,
-    known: &dyn Fn(ValueId) -> Option<&'static str>,
-) -> Option<Own> {
-    let registers = Registers { program, ir, known };
-    let own = match ir.maker(value).map(|op| (op, ir.op(op).writes)) {
-        // One of several results.
-        Some((_, writes)) if writes.len() > 1 => {
-            own::result(&registers, Part::Value(ValueId(writes.start)), (value.0 - writes.start) as usize)
-        }
-        _ => own::name(&registers, Part::Value(value)),
-    };
-    own.filter(|own| own.rank >= MEANINGFUL)
+thread_local! {
+    /// Its words are those of one question.
+    static POOL: RefCell<Pool> = RefCell::default();
+}
+
+/// Whether `value` calls itself something that is worth a variable.
+pub(in crate::engine) fn has_name(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> bool {
+    POOL.with_borrow_mut(|pool| {
+        let mut registers = Registers { program, ir, pool };
+        let own = match ir.maker(value).map(|op| ir.op(op).writes) {
+            // One of several results.
+            Some(writes) if writes.len() > 1 => {
+                own::result(&mut registers, Part::Value(ValueId(writes.start)), (value.0 - writes.start) as usize)
+            }
+            _ => own::name(&mut registers, Part::Value(value)),
+        };
+        pool.forget();
+        own.is_some_and(|own| own.rank >= MEANINGFUL)
+    })
 }
 
 struct Registers<'p, 'a> {
     program: &'p Program<'a>,
     ir: &'p Ir<'a>,
-    known: &'p dyn Fn(ValueId) -> Option<&'static str>,
+    pool: &'p mut Pool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -52,10 +60,12 @@ enum Part {
     Helper(ProtoId),
 }
 
-impl<'a> Registers<'_, 'a> {
-    fn constant(&self, op: OpId) -> Is<'a, Part> {
+impl Registers<'_, '_> {
+    fn constant(&mut self, op: OpId) -> Is<Part> {
         match self.ir.constant(op) {
-            Some(&Constant::String(text)) => self.program.string(text).map_or(Is::Other, |text| Is::String(own::text(text))),
+            Some(&Constant::String(text)) => {
+                self.program.string(text).map_or(Is::Other, |text| Is::String(self.pool.short(text)))
+            }
             Some(&Constant::Number(number)) => Is::Number(number),
             Some(&Constant::Boolean(truth)) => Is::Boolean(truth),
             Some(Constant::Nil) => Is::Nil,
@@ -63,21 +73,22 @@ impl<'a> Registers<'_, 'a> {
         }
     }
 
-    fn key(&self, op: OpId) -> &'a str {
+    fn key(&mut self, op: OpId) -> Word {
         match self.constant(op) {
             Is::String(key) => key,
-            _ => "",
+            _ => w::NOTHING,
         }
     }
 
-    fn named(&self, function: ProtoId) -> Is<'a, Part> {
-        Is::Function(self.program.string(self.program.function(function).function_name).map(own::text))
+    fn named(&mut self, function: ProtoId) -> Is<Part> {
+        let name = self.program.string(self.program.function(function).function_name).unwrap_or_default();
+        Is::Function(self.pool.short(name))
     }
 
-    fn import(&self, op: OpId, last: u8) -> Is<'a, Part> {
+    fn import(&mut self, op: OpId, last: u8) -> Is<Part> {
         let aux = self.ir.word(op).aux;
         let name = match self.ir.constants.get((aux >> (20 - 10 * u32::from(last)) & 1023) as usize) {
-            Some(&Constant::String(name)) => own::text(self.program.string(name).unwrap_or_default()),
+            Some(&Constant::String(name)) => self.pool.short(self.program.string(name).unwrap_or_default()),
             _ => return Is::Other,
         };
         match last.checked_sub(1) {
@@ -86,9 +97,10 @@ impl<'a> Registers<'_, 'a> {
         }
     }
 
-    fn made(&self, id: OpId, value: ValueId) -> Is<'a, Part> {
+    fn made(&mut self, id: OpId, value: ValueId) -> Is<Part> {
         let op = self.ir.op(id);
-        let read = |at: usize| Part::Value(self.ir.operands(id)[at]);
+        let operands = self.ir.operands(id);
+        let read = |at: usize| Part::Value(operands[at]);
         let count = op.reads.len().saturating_sub(1);
         if value.0 != op.writes.start {
             return Is::Other;
@@ -103,7 +115,7 @@ impl<'a> Registers<'_, 'a> {
                 return match (self.ir.op(id).code, self.ir.word(id)) {
                     (LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ, _) => Is::Binary(op, read(0), read(1)),
                     (LOP_JUMPXEQKS | LOP_JUMPXEQKN, _) => Is::Binary(op, read(0), Part::Constant(id)),
-                    (LOP_JUMPXEQKB, Word { aux, .. }) => {
+                    (LOP_JUMPXEQKB, Instruction { aux, .. }) => {
                         Is::Binary(op, read(0), Part::Boolean(aux & 1 != 0))
                     }
                     _ => Is::Other,
@@ -116,16 +128,16 @@ impl<'a> Registers<'_, 'a> {
         let binary = |op, left, right| Is::Binary(op, left, right);
         match (op.code, word) {
             (LOP_LOADNIL, _) => Is::Nil,
-            (LOP_LOADB, Word { b, .. }) => Is::Boolean(b != 0),
-            (LOP_LOADN, Word { d, .. }) => Is::Number(d.into()),
+            (LOP_LOADB, Instruction { b, .. }) => Is::Boolean(b != 0),
+            (LOP_LOADN, word) => Is::Number(word.d().into()),
             (LOP_LOADK, _) => self.constant(id),
             (LOP_MOVE, _) => self.is(read(0)),
             (LOP_GETGLOBAL, _) => Is::Global(self.key(id)),
-            (LOP_GETIMPORT, Word { aux, .. }) => self.import(id, (aux >> 30).saturating_sub(1) as u8),
+            (LOP_GETIMPORT, Instruction { aux, .. }) => self.import(id, (aux >> 30).saturating_sub(1) as u8),
             (LOP_GETUPVAL, _) => Is::Variable,
             (LOP_GETTABLEKS, _) => Is::Field { base: read(0), key: self.key(id) },
             (LOP_GETTABLE, _) => Is::Index { base: read(0), key: read(1) },
-            (LOP_GETTABLEN, Word { c, .. }) => {
+            (LOP_GETTABLEN, Instruction { c, .. }) => {
                 Is::Index { base: read(0), key: Part::Number(f64::from(c) + 1.0) }
             }
             (LOP_CALL, _) => Is::Call { callee: read(0), count },
@@ -154,10 +166,10 @@ impl<'a> Registers<'_, 'a> {
     }
 }
 
-impl<'a> Values<'a> for Registers<'_, 'a> {
+impl Values for Registers<'_, '_> {
     type Value = Part;
 
-    fn is(&self, value: Part) -> Is<'a, Part> {
+    fn is(&mut self, value: Part) -> Is<Part> {
         match value {
             Part::Value(value) => self.ir.maker(value).map_or(Is::Variable, |op| self.made(op, value)),
             Part::Import(op, last) => self.import(op, last),
@@ -166,6 +178,10 @@ impl<'a> Values<'a> for Registers<'_, 'a> {
             Part::Boolean(truth) => Is::Boolean(truth),
             Part::Helper(_) => Is::Variable,
         }
+    }
+
+    fn pool(&mut self) -> &mut Pool {
+        self.pool
     }
 
     fn argument(&self, call: Part, index: usize) -> Option<Part> {
@@ -189,11 +205,10 @@ impl<'a> Values<'a> for Registers<'_, 'a> {
         None
     }
 
-    fn called(&self, variable: Part) -> Option<(&str, u8)> {
+    fn called(&mut self, variable: Part) -> Option<(Word, u8)> {
         match variable {
-            Part::Value(value) => (self.known)(value).map(|name| (name, 60)),
             Part::Helper(function) => {
-                self.program.string(self.program.function(function).function_name).map(|name| (own::text(name), 250))
+                self.program.string(self.program.function(function).function_name).map(|name| (self.pool.short(name), 250))
             }
             _ => None,
         }

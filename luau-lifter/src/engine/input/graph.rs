@@ -29,17 +29,9 @@ fn measure(f: &Function, costs: &[Expansion]) -> Option<Expansion> {
     };
     for instruction in &f.instructions {
         let child = match *instruction {
-            Word {
-                code: LOP_NEWCLOSURE,
-                d,
-                ..
-            } => *f.functions.get(d as usize)?,
-            Word {
-                code: LOP_DUPCLOSURE,
-                d,
-                ..
-            } => {
-                let Constant::Closure(child) = f.constants.get(d as usize)? else {
+            Word { code: LOP_NEWCLOSURE, .. } => *f.functions.get(instruction.d() as usize)?,
+            Word { code: LOP_DUPCLOSURE, .. } => {
+                let Constant::Closure(child) = f.constants.get(instruction.d() as usize)? else {
                     return None;
                 };
                 *child
@@ -76,14 +68,14 @@ fn postorder(
             adjacency[parent].push(child);
         }
         for instruction in &function.instructions {
-            let Word { code: op_code, d, .. } = instruction;
+            let (op_code, d) = (instruction.code, instruction.d());
             if !matches!(
                 op_code,
                 crate::op_code::OpCode::LOP_NEWCLOSURE | crate::op_code::OpCode::LOP_DUPCLOSURE
             ) {
                 continue;
             }
-            let index = usize::try_from(*d).map_err(|_| {
+            let index = usize::try_from(d).map_err(|_| {
                 format!(
                     "malformed prototype graph: prototype {parent} has negative {op_code:?} index {d}"
                 )

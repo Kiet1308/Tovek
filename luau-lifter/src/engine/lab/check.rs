@@ -64,13 +64,14 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let (mut plans, mut checks) = (decide::Workspace::default(), check::Workspace::default());
         let mut recovered =
             if calls { calls::recover(&program, Default::default(), &mut values) } else { Default::default() };
-        let mut raw: Vec<_> = (0..chunk.functions.len() as u32).map(|id| recovered.raw(ProtoId(id))).collect();
+        let mut built = std::mem::take(&mut recovered.built);
+        built.resize_with(chunk.functions.len(), || None);
         let restored = run::Calls::new(&program, recovered);
         for id in 0..chunk.functions.len() as u32 {
             let place = |fault: Fault| format!("{} p{id} pc{}", job.name.unwrap_or("?"), fault.pc.0);
             let of = restored.recovered.calls(ProtoId(id));
-            let built = match raw[id as usize].take().filter(|_| of.is_empty()) {
-                Some(ir) => Ok(ir),
+            let built = match built[id as usize].take() {
+                Some(built) => Ok(built.with(&program, ProtoId(id), of)),
                 None => ssa::build(&program, ProtoId(id), of, &mut values),
             };
             let ir = match built {

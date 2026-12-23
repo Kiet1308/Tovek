@@ -6,6 +6,9 @@
 use super::*;
 use crate::{builtins, deserializer::constant::Constant, engine::print};
 
+/// The builtin that makes a vector.
+const VECTOR: u8 = 54;
+
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
         let ir = self.ir;
@@ -50,7 +53,7 @@ impl Builder<'_, '_> {
         let (function, holder) = self.called(id, call);
         let mut callee = self.local(holder);
         if let Some(name) = call.member {
-            callee = self.push(Expr::Field { base: callee, name: Text(name) }, Lines::default());
+            callee = self.tree.around(Expr::Field { base: callee, name: Text(name) }, Lines::default(), callee);
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
@@ -73,7 +76,7 @@ impl Builder<'_, '_> {
                     self.constant(id, constants.get(constant as usize))
                 }
             };
-            let id = self.push(expr, Lines::default());
+            let id = self.tree.leaf(expr);
             self.work.list.push(id);
         }
         // What is not passed is nil. The first one stays: it says that the
@@ -115,7 +118,7 @@ impl Builder<'_, '_> {
             || (single || within.is_some_and(|(_, callee)| self.takes_no_more(callee, count)))
                 && !within.is_some_and(|(call, _)| self.copies_early(call, last));
         if !bare || backtick {
-            let one = self.push(Expr::One(last), Lines::default());
+            let one = self.tree.around(Expr::One(last), Lines::default(), last);
             *self.work.list.last_mut().expect("it was there") = one;
         } else if single {
             self.mark_single(last);
@@ -194,15 +197,18 @@ impl Builder<'_, '_> {
     /// when a later one may have stored into the variable of an earlier one.
     fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
         let op = self.ir.op(id);
+        if op.builtin == Some(VECTOR) {
+            return false;
+        }
         if op.builtin.is_some() {
             // A call of constants Luau works out by itself, whoever replaced
-            // the function. It may copy this one to a place that gives some.
+            // the function. It copies this one to places that give some.
             let constant = |&arg: &Id| match self.tree.expr(arg) {
                 Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::String(_) => true,
-                Expr::Local(local) => self.tree.locals[local.index()].parameter,
+                Expr::Local(local) => self.ir.copied && self.tree.locals[local.index()].parameter,
                 _ => false,
             };
-            return !self.program.standard()
+            return self.program.replaceable
                 && self.program.optimized
                 && !args.is_empty()
                 && self.tree.list(args).iter().all(constant);

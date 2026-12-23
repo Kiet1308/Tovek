@@ -1,12 +1,9 @@
-//! A helper's `return` from inside its `while`, inlined, jumps past the code
-//! after the loop, which the loop's own exits run.
+//! A `return` in a `while` of a copied function jumps past the code behind the loop,
+//! which the other ways out of it run. That code has tests of its own, so it stands
+//! once, under a flag that the `return` sets.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false loop_return_skips_loop_tail.luau`.
-//! The skipped code branches (`if p1 > 2 then print("big") end`, a `for`, a
-//! choice of return value), so no `break` can carry a linear copy of it, and
-//! every such script failed whole ("residual goto/label would be invalid
-//! Luau"). It now runs after the loop under a flag the `return` sets.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/loop_return_skips_loop_tail.luaubc");
 

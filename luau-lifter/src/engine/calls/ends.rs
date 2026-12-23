@@ -135,12 +135,16 @@ impl<'a> Compare<'_, 'a, '_> {
             let seen = self.content(reg, caller.before(op), way)?;
             self.unify(entry, seen)?;
         }
+        // An item of a list is a value, if only nil.
+        let item = lines.is_none() && caller.in_list(self.start);
         for fill in [false, true] {
             self.fill = fill;
-            let fit = self.furthest(trails, first, lines, closing);
-            if fit.is_some() {
+            let mark = self.mark();
+            let fit = self.furthest(trails, first, (lines, item), closing);
+            if fit.as_ref().is_some_and(|fit| !item || !fit.results.is_empty()) {
                 return fit;
             }
+            self.undo(mark);
         }
         None
     }
@@ -149,7 +153,7 @@ impl<'a> Compare<'_, 'a, '_> {
         &mut self,
         trails: &[Trail],
         first: usize,
-        lines: Option<(u32, u32)>,
+        (lines, item): (Option<(u32, u32)>, bool),
         mut closing: bool,
     ) -> Option<Fit> {
         let caller = self.caller;
@@ -160,7 +164,7 @@ impl<'a> Compare<'_, 'a, '_> {
             let moves = match caller.ir.op(op).code {
                 LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => match lines {
                     Some((low, high)) => (low..=high).contains(&caller.ir.recorded(op)),
-                    None => caller.ir.op(op).code != LOP_LOADNIL,
+                    None => item || caller.ir.op(op).code != LOP_LOADNIL,
                 },
                 LOP_CLOSEUPVALS => closing,
                 _ => caller.ir.op(op).form == Form::Dead,
@@ -231,23 +235,24 @@ impl<'a> Compare<'_, 'a, '_> {
         }
 
         let mut results = Results::new(&self.now);
+        let mut seen: Vec<Seen> = Vec::with_capacity(ways.len());
         for value in live {
             let reg = ir.value(value).reg;
             if self.cells.iter().any(|cell| cell.1 == reg) && caller.shared(reg, caller.before(meet)) {
                 continue;
             }
-            let raws = ways.iter().map(|&way| self.raw_along(value, way));
-            let raws: Vec<ValueId> = raws.collect();
-            if raws.iter().all(|&raw| raw == raws[0] && !self.inside(raw)) {
+            let raw = self.raw_along(value, ways[0]);
+            if !self.inside(raw) && ways[1..].iter().all(|&way| self.raw_along(value, way) == raw) {
                 continue;
             }
-            let seen = self.look(value, caller.before(meet));
-            let seen: Vec<Seen> = ways.iter().map(|&way| self.along(seen, way)).collect();
+            let here = self.look(value, caller.before(meet));
+            seen.clear();
+            seen.extend(ways.iter().map(|&way| self.along(here, way)));
             results.place(self, reg, value, &seen)?;
         }
         for index in 0..results.count {
             if results.found[index].0 == NOTHING
-                && let Some(value) = self.handed_back(&results.given, index, end)
+                && let Some(value) = self.handed_back(index, end)
             {
                 results.found[index] = (ir.value(value).reg, value);
             }
@@ -258,9 +263,10 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// An argument that the function returns: `{ sealed(make()) }` leaves it where
     /// it is, in its place in the list. A variable would be moved there.
-    fn handed_back(&self, given: &[Vec<Entry<'a>>], index: usize, end: OpId) -> Option<ValueId> {
+    fn handed_back(&self, index: usize, end: OpId) -> Option<ValueId> {
         let ir = &self.caller.ir;
-        let mut returned = given.iter().map(|given| given.get(index).map(|&entry| self.resolve(entry)));
+        let exits = 0..self.now.exits.len();
+        let mut returned = exits.map(|exit| self.now.returned(exit, index).map(|entry| self.resolve(entry)));
         let first = returned.next()??;
         let Entry::Same(Held { value, epoch: 0 }) = first else { return None };
         let Value { reg, reader, joined: 0, .. } = *ir.value(value) else { return None };
@@ -406,7 +412,7 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// The shared variables the copy stores in, once it is proven that they
     /// hold what the function stores.
-    fn changed_cells(&mut self, end: OpId, meet: OpId, ways: &[u32], results: &Results<'a>) -> Option<Vec<Reg>> {
+    fn changed_cells(&mut self, end: OpId, meet: OpId, ways: &[u32], results: &Results) -> Option<Vec<Reg>> {
         let caller = self.caller;
         for (at, &way) in ways.iter().enumerate() {
             self.stored(self.now.exits[at].spot.cells, caller.before(meet), way)?;
@@ -655,21 +661,25 @@ impl<'a> Compare<'_, 'a, '_> {
 }
 
 /// Which returned value each register takes.
-struct Results<'a> {
-    /// By way out and value.
-    given: Vec<Vec<Entry<'a>>>,
+struct Results {
+    /// The most any way out gives.
     count: usize,
     found: Vec<(Reg, ValueId)>,
     /// Registers that hold nil on every way, whatever is returned.
     more: Vec<(Reg, ValueId)>,
 }
 
-impl<'a> Results<'a> {
-    fn new(state: &State<'a>) -> Self {
-        let given: Vec<Vec<Entry>> =
-            state.exits.iter().map(|exit| state.entries[exit.values.range()].to_vec()).collect();
-        let count = given.iter().map(Vec::len).max().unwrap_or(0);
-        Self { given, count, found: vec![(NOTHING, ValueId::NONE); count], more: Vec::new() }
+impl<'a> State<'a> {
+    /// What a way out gives, if so many.
+    fn returned(&self, exit: usize, index: usize) -> Option<Entry<'a>> {
+        self.exits[exit].values.range().nth(index).map(|at| self.entries[at])
+    }
+}
+
+impl Results {
+    fn new(state: &State<'_>) -> Self {
+        let count = state.exits.iter().map(|exit| exit.values.len()).max().unwrap_or(0);
+        Self { count, found: vec![(NOTHING, ValueId::NONE); count], more: Vec::new() }
     }
 
     fn has(&self, reg: Reg) -> bool {
@@ -677,7 +687,7 @@ impl<'a> Results<'a> {
     }
 
     /// Find the value a register holds, given what it holds on each way.
-    fn place(&mut self, compare: &mut Compare<'_, 'a, '_>, reg: Reg, value: ValueId, seen: &[Seen<'a>]) -> Option<()> {
+    fn place<'a>(&mut self, compare: &mut Compare<'_, 'a, '_>, reg: Reg, value: ValueId, seen: &[Seen<'a>]) -> Option<()> {
         if self.has(reg) {
             return Some(());
         }
@@ -686,8 +696,8 @@ impl<'a> Results<'a> {
                 continue;
             }
             let mark = compare.mark();
-            let same = self.given.iter().zip(seen).all(|(given, &seen)| {
-                compare.unify(given.get(index).copied().unwrap_or(Entry::Own(Const::Nil)), seen).is_some()
+            let same = seen.iter().enumerate().all(|(exit, &seen)| {
+                compare.unify(compare.now.returned(exit, index).unwrap_or(Entry::Own(Const::Nil)), seen).is_some()
             });
             if same {
                 self.found[index] = (reg, value);

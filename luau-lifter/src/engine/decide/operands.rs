@@ -14,12 +14,10 @@ use crate::{
 /// Bits of [`Operands::told`]: the value has its place in the frame of its
 /// reader.
 pub(super) const FRAMED: u8 = 1;
-/// Its one reader stands in the same block and is no copy and no `return`, and
-/// nothing about what makes it asks for a name.
+/// It is no copy, and its one reader stands in the same block and is neither a
+/// copy nor a `return`.
 pub(super) const CLOSE: u8 = 2;
 
-/// Operations whose results may ask for a name.
-const NAMED: Ops = Ops::of(&[LOP_MOVE, LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE]);
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
 /// Operations that take their operands from a row of registers.
@@ -157,10 +155,9 @@ impl Operands {
         match op.code {
             _ if self.forced[id] => Act::Store,
             LOP_MOVE if self.uses[id] == 1 && ir.values[id].joined == 0 => Act::Forward,
-            _ => {
-                if self.uses[id] == 1 && !NAMED.has(op.code) {
-                    let reader = ir.op(self.reader[id]);
-                    self.told[id] |= if reader.block == op.block && !APART.has(reader.code) { CLOSE } else { 0 };
+            code => {
+                if code != LOP_MOVE {
+                    self.tell(ir, op, id);
                 }
                 Act::Place
             }
@@ -172,6 +169,15 @@ impl Operands {
         let id = ir.op(table).writes.start as usize;
         self.uses[id] -= entries;
         self.force(ir, id);
+        self.tell(ir, ir.op(table), id);
+    }
+
+    /// See [`CLOSE`].
+    fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
+        if self.uses[value] == 1 {
+            let reader = ir.op(self.reader[value]);
+            self.told[value] |= if reader.block == maker.block && !APART.has(reader.code) { CLOSE } else { 0 };
+        }
     }
 
     fn force(&mut self, ir: &Ir<'_>, id: usize) {

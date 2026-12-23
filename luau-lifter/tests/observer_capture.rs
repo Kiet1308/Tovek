@@ -1,6 +1,5 @@
-//! A statistics request used to run extra de-inliner rounds on helpers with
-//! no copies, moving an outer constant into a closure. Rebuild the fixture
-//! with luau-compile --binary --fflags=false -O0 -g1 observer_capture.luau.
+//! Asking for statistics changes nothing. The fixture was compiled with
+//! `luau-compile --binary --fflags=false -O0 -g1 observer_capture.luau`.
 
 use std::{fs, process::Command};
 

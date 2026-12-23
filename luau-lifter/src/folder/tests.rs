@@ -51,23 +51,10 @@ fn write_manifest_of(
     )
 }
 
-type Done = (Outcome, Option<AnalysisManifestEntry>, Option<AnalysisUnavailable>, Option<GeneratedSourceRecord>);
-
-pub(super) fn process_one(work: &Work, key: u8, scratch: &mut Vec<u8>, verbose: bool, options: DecompileOptions) -> Outcome {
-    let text = std::fs::read(&work.input).unwrap();
-    process_one_preloaded(work, &text, key, scratch, verbose, options, None, None, None, None).0
-}
-
-pub(super) fn process_one_with_analysis(
-    work: &Work,
-    key: u8,
-    scratch: &mut Vec<u8>,
-    verbose: bool,
-    options: DecompileOptions,
-    analysis_root: &Path,
-) -> Done {
-    let text = std::fs::read(&work.input).unwrap();
-    process_one_preloaded(work, &text, key, scratch, verbose, options, Some(analysis_root), None, None, None)
+/// One script with key 1, as a run writes it.
+pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
+    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: false, analysis, cache: None };
+    process::script(&run, work, &std::fs::read(&work.input).unwrap(), &mut Vec::new(), None, None)
 }
 
 #[test]
@@ -1158,16 +1145,15 @@ fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
     memo.get_or_compute(b"a", || panic!("empty memo cannot hit"), || {
         Ok(luau_lifter::DecompileArtifact { source: "return 1".into(), upvalue_analysis: None })
     }).unwrap();
+    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: false, analysis: None, cache: None };
     let mut scratch = Vec::new();
     // YQ== is canonical for b"a". YR== has nonzero trailing bits; YQ lacks
     // required padding. All wrappers must fail even with a matching decoded
     // artifact already in the memo, and repeated failures remain isolated.
     for text in [b"YR==".as_slice(), b"-- duplicate\nY R==\n", b"YQ", b"bad!"] {
-        let (outcome, entry, unavailable, source) = process_one_preloaded(
-            &work, text, 1, &mut scratch, false, DecompileOptions::default(), None, None, Some(&memo), None,
-        );
-        assert!(matches!(outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
-        assert!(entry.is_none() && unavailable.is_none() && source.is_none());
+        let done = process::script(&run, &work, text, &mut scratch, Some(&memo), None);
+        assert!(matches!(done.outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
+        assert!(done.entry.is_none() && done.unavailable.is_none() && done.record.is_none());
         assert!(!work.output.exists());
     }
 }
