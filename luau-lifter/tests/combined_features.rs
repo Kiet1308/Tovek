@@ -233,3 +233,12 @@ fn a_function_in_dead_code_has_no_value() {
     let source = output(include_bytes!("fixtures/combined_function_in_dead_code.luaubc"));
     assert!(source.starts_with("print(pcall(function() end))"), "{source}");
 }
+
+/// -O2 -g0. Luau makes the table right in `list`, before it reads that for the
+/// first item, so the table holds itself. Nobody can have given it a metatable
+/// by then, and storing the item is the same.
+#[test]
+fn a_new_table_may_be_stored_in_itself() {
+    let source = output(include_bytes!("fixtures/combined_table_that_holds_itself.luaubc"));
+    assert!(source.contains("\tlist = {}\n\tlist[1] = list\n"), "{source}");
+}

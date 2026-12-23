@@ -334,19 +334,19 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
-    /// Whether `t[1] = a t[2] = b` is what a SETLIST does: nothing else had the
-    /// table, which could tell its stores from those of the program.
+    /// Whether `t[1] = a t[2] = b` is what a SETLIST does: nobody can have given
+    /// the new table a metatable. Either nothing else had it, or nothing has run
+    /// since but stores into it, also of itself.
     fn only_filled(&self, id: OpId) -> bool {
         let ir = self.ir;
         let table = ir.operands(id)[0];
-        let maker = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE);
-        maker.is_some_and(|maker| {
-            (maker.0 + 1..id.0).map(OpId).all(|op| {
-                let reads = ir.operands(op);
-                let fills = matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST);
-                !reads[usize::from(fills).min(reads.len())..].contains(&table)
-            })
-        })
+        let Some(maker) = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE) else { return false };
+        let mut between = (maker.0 + 1..id.0).map(OpId);
+        let fills = |op: OpId| {
+            matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST) && ir.operands(op)[0] == table
+        };
+        let takes = |op: OpId| ir.operands(op).iter().skip(usize::from(fills(op))).any(|&read| read == table);
+        between.clone().all(|op| !takes(op)) || between.all(|op| fills(op) || !ir.op(op).effect.acts())
     }
 
     /// `local` in front of a statement for the variables that begin with it.
