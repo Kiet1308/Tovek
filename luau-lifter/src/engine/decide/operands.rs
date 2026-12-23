@@ -4,7 +4,28 @@
 //! nothing, and so reads nothing either.
 
 use super::{Act, LiteralId, Operands, Plan};
-use crate::{deserializer::constant::Constant, engine::ssa::*, instruction::Instruction, op_code::OpCode::*};
+use crate::{
+    deserializer::constant::Constant,
+    engine::{program::Ops, ssa::*},
+    instruction::Instruction,
+    op_code::OpCode::*,
+};
+
+/// Bits of [`Operands::told`]: the value has its place in the frame of its
+/// reader.
+pub(super) const FRAMED: u8 = 1;
+/// Its one reader stands in the same block and is no copy and no `return`, and
+/// nothing about what makes it asks for a name.
+pub(super) const CLOSE: u8 = 2;
+
+/// Operations whose results may ask for a name.
+const NAMED: Ops = Ops::of(&[LOP_MOVE, LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE]);
+/// Copies are looked through, and what is returned has a place of its own.
+const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
+/// Operations that take their operands from a row of registers.
+const FRAMES: Ops = Ops::of(&[
+    LOP_CALL, LOP_NAMECALL, LOP_CONCAT, LOP_SETLIST, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
+]);
 
 impl Operands {
     pub(super) fn reset(&mut self, ir: &Ir<'_>) {
@@ -20,6 +41,7 @@ impl Operands {
             shared: ir.values.len(), false;
             captured: ir.values.len(), false;
             forced: ir.values.len(), false;
+            told: ir.values.len(), 0;
             entry: ir.ops.len(), LiteralId::NONE;
         }
         for capture in &ir.captures {
@@ -59,6 +81,9 @@ impl Operands {
                 self.uses[read.index()] += 1;
                 if !self.reader[read.index()].known() {
                     self.reader[read.index()] = id;
+                    if FRAMES.has(op.code) && framed(ir, id, read) {
+                        self.told[read.index()] = FRAMED;
+                    }
                 }
             }
             plan.acts[at] = match op.writes.len() {
@@ -132,7 +157,13 @@ impl Operands {
         match op.code {
             _ if self.forced[id] => Act::Store,
             LOP_MOVE if self.uses[id] == 1 && ir.values[id].joined == 0 => Act::Forward,
-            _ => Act::Place,
+            _ => {
+                if self.uses[id] == 1 && !NAMED.has(op.code) {
+                    let reader = ir.op(self.reader[id]);
+                    self.told[id] |= if reader.block == op.block && !APART.has(reader.code) { CLOSE } else { 0 };
+                }
+                Act::Place
+            }
         }
     }
 

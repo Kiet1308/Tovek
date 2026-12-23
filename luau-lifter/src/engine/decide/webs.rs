@@ -29,7 +29,4 @@ impl Webs {
         self.parent[a.max(b).index()] = a.min(b).0;
     }
 
-    pub fn same(&mut self, a: ValueId, b: ValueId) -> bool {
-        self.root(a) == self.root(b)
-    }
 }

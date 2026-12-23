@@ -21,7 +21,7 @@ mod restore;
 mod tests;
 mod values;
 
-use super::program::{Ops, Program, Range, opcode};
+use super::program::{self, NOWHERE, Ops, Program, Range, comparison, opcode};
 use crate::{
     deserializer::{constant::Constant, function::Function},
     instruction::Instruction,
@@ -29,6 +29,7 @@ use crate::{
 };
 pub(in crate::engine) use decode::Word;
 use graph::Registers;
+use labels::Jump;
 
 macro_rules! ids {
     ($($(#[$doc:meta])* $name:ident),+ $(,)?) => {$(
@@ -36,6 +37,7 @@ macro_rules! ids {
         #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
         pub(in crate::engine) struct $name(pub u32);
 
+        #[allow(dead_code)] // Not every kind needs all.
         impl $name {
             /// The place of one that is not there.
             pub const NONE: Self = Self(u32::MAX);
@@ -50,6 +52,7 @@ macro_rules! ids {
         }
     )+};
 }
+pub(in crate::engine) use ids;
 ids!(
     ProtoId,
     /// A VM word, AUX words counted.
@@ -147,11 +150,6 @@ pub(in crate::engine) enum Effect {
 }
 
 impl Effect {
-    /// Whether its place among the others can be noticed.
-    pub fn ordered(self) -> bool {
-        !matches!(self, Self::Pure | Self::Allocate)
-    }
-
     /// Whether a script can tell that the operation was left out.
     pub fn acts(self) -> bool {
         !matches!(self, Self::Pure | Self::Allocate | Self::ReadUpvalue(_))
@@ -274,6 +272,38 @@ pub(in crate::engine) struct Op {
     /// [`XPCALL`]. The operations that load the function have it too: the
     /// program loads it behind the arguments, but may say it before them.
     pub builtin: Option<u8>,
+}
+
+/// An operation of no words with nothing in it.
+const EMPTY: Op = Op {
+    pc: Pc(0),
+    end: Pc(0),
+    block: BlockId(0),
+    code: LOP_NOP,
+    effect: Effect::Pure,
+    form: Form::Plain,
+    reads: Span { start: 0, end: 0 },
+    writes: Span { start: 0, end: 0 },
+    produces: PackId::NONE,
+    consumes: PackId::NONE,
+    closure: SiteId::NONE,
+    builtin: None,
+};
+
+/// The constant an operation names, as [`Ir::constant`] has it.
+fn constant_of(word: Word) -> Option<usize> {
+    Some(match word.code {
+        LOP_LOADK | LOP_DUPTABLE => word.d as usize,
+        LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASSMEMBER => {
+            word.aux as usize
+        }
+        // The rest is a cache of the running program.
+        LOP_GETUDATAKS | LOP_SETUDATAKS | LOP_NAMECALLUDATA => word.aux as usize & 0xffff,
+        LOP_JUMPXEQKN | LOP_JUMPXEQKS => word.aux as usize & 0xff_ffff,
+        LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK => usize::from(word.c),
+        LOP_SUBRK | LOP_DIVRK => usize::from(word.b),
+        _ => return None,
+    })
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -521,7 +551,7 @@ impl<'a> Ir<'a> {
             let mut start = call.start.index();
             let line = self.lines[start];
             let loads = |word: Instruction| {
-                matches!(decode::Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
+                matches!(Word::from(word).code, LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL)
             };
             while start > before && self.lines[start - 1] == line && loads(self.code[start - 1]) {
                 start -= 1;
@@ -583,13 +613,6 @@ impl<'a> Ir<'a> {
         }
     }
 
-    /// What a CAPTURE gives: [`crate::engine::program::Root`] names one.
-    pub fn captured(&self, word: Pc) -> Option<Capture> {
-        let op = self.op(self.by_pc[word.index()]);
-        let site = self.closures.get(op.closure.index())?;
-        self.captures[site.captures.range()].get((word.0 - op.pc.0) as usize - 1).copied()
-    }
-
     /// The function a value is, if this one makes it, through copies.
     pub fn function(&self, mut value: ValueId) -> Option<ProtoId> {
         loop {
@@ -609,21 +632,7 @@ impl<'a> Ir<'a> {
         if let Form::Restored(_) = self.op(id).form {
             return None;
         }
-        let word = decode::Word::from(self.word(id));
-        let index = match word.code {
-            LOP_LOADK | LOP_DUPTABLE => word.d as usize,
-            LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL
-            | LOP_NEWCLASSMEMBER => word.aux as usize,
-            // The rest is a cache of the running program.
-            LOP_GETUDATAKS | LOP_SETUDATAKS | LOP_NAMECALLUDATA => word.aux as usize & 0xffff,
-            LOP_JUMPXEQKN | LOP_JUMPXEQKS => word.aux as usize & 0xff_ffff,
-            LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK => {
-                usize::from(word.c)
-            }
-            LOP_SUBRK | LOP_DIVRK => usize::from(word.b),
-            _ => return None,
-        };
-        self.constants.get(index)
+        self.constants.get(constant_of(Word::from(self.word(id)))?)
     }
 
     /// Whether an operand is copied into the frame of the operation, where the
@@ -634,7 +643,7 @@ impl<'a> Ir<'a> {
         match op.code {
             // The fast path of a library call reads a variable in place.
             LOP_CALL if op.builtin.is_some() && index != 0 => {
-                let base = decode::Word::from(self.word(id)).a;
+                let base = Word::from(self.word(id)).a;
                 usize::from(self.value(self.operands(id)[index]).reg.0) == usize::from(base) + index
             }
             LOP_CALL | LOP_CONCAT => true,
@@ -644,31 +653,6 @@ impl<'a> Ir<'a> {
         }
     }
 
-    /// Whether the source writes the nils behind the one function a generic
-    /// `for` goes over: `in f(), nil, nil`. Without them `f` gives all three.
-    pub fn explicit_nils(&self, header: OpId) -> bool {
-        let Form::For { numeric: false, .. } = self.op(header).form else { return false };
-        let &[mut function, state, index] = self.operands(header) else { return false };
-        let base = self.value(state).reg.0 - 1;
-        let maker = |value| self.maker(value).map(|op| self.op(op));
-        let nil = |value| maker(value).is_some_and(|op| op.code == LOP_LOADNIL);
-        // A MOVE from a register above is a call that needed a place of its own;
-        // one from below is a variable.
-        if let Some(copy) = maker(function).filter(|op| op.code == LOP_MOVE) {
-            let copied = self.reads[copy.reads.start as usize];
-            if self.value(copied).reg.0 > base {
-                function = copied;
-            }
-        }
-        nil(state)
-            && nil(index)
-            && self.value(function).reg.0 >= base
-            && maker(function).is_some_and(|op| {
-                matches!(op.code, LOP_CALL | LOP_NAMECALL)
-                    && op.produces.known()
-                    && self.packs[op.produces.index()].demand == Demand::One
-            })
-    }
 }
 
 /// Storage that goes from function to function.
@@ -676,27 +660,29 @@ impl<'a> Ir<'a> {
 pub(in crate::engine) struct Workspace {
     spare: Vec<Ir<'static>>,
     // ---- by word
-    /// A block starts here.
-    lead: Vec<bool>,
-    // ---- by operation
-    /// The word it jumps to, or [`decode::NOWHERE`].
-    exits: Vec<u32>,
-    /// Whether what it returns are variables; empty unless asked.
-    variable: Vec<bool>,
+    /// A bit for each word where a block starts.
+    lead: Vec<u64>,
+    /// By word of [`Self::lead`]: the blocks that start below.
+    rank: Vec<u32>,
     // ---- in order
-    jumps: Vec<decode::Jump>,
+    jumps: Vec<Jump>,
+    /// By jump: whether a `return` gives variables; empty unless asked.
+    variable: Vec<bool>,
     loops: Vec<labels::Loop>,
-    /// The step of each `for` and its header.
-    pairs: Vec<(OpId, OpId)>,
     /// Headers whose step has not come yet.
-    headers: Vec<OpId>,
+    headers: Vec<u32>,
     around: Vec<labels::Loop>,
     over: Vec<labels::Over>,
     waiting: Vec<labels::Waiting>,
     touched: Vec<labels::Touched>,
     todo: Vec<u32>,
     // ---- by block
-    written: Vec<Registers>,
+    /// The first word, and at last the end of the function.
+    starts: Vec<u32>,
+    /// The jump that ends it, or [`graph::NO_JUMP`].
+    ends: Vec<u32>,
+    /// What changes in it, or on a round of the loop it starts; if asked.
+    written: Vec<Option<Registers>>,
     carried: Vec<Registers>,
     part: Vec<u32>,
     /// By block and register: what it holds, at the end of the block once that
@@ -718,7 +704,6 @@ pub(in crate::engine) struct Workspace {
     entered: Vec<restore::Entered>,
     next_range: usize,
     next_entered: usize,
-    next_pair: usize,
     /// The next word where a range begins or a place is noted.
     next_event: u32,
 }
@@ -742,6 +727,8 @@ struct Builder<'x, 'a> {
     function: &'a Function,
     ir: Ir<'a>,
     work: &'x mut Workspace,
+    /// The first block only enters the loop at the first word.
+    entry: bool,
     // ---- where the walk over the values is
     block: BlockId,
     op: OpId,
@@ -751,10 +738,16 @@ struct Builder<'x, 'a> {
     /// [`Workspace::held`], and where the registers of the block are in it.
     held: Vec<values::Held>,
     start: usize,
-    /// The operation read a register that holds nothing.
-    unset: bool,
-    /// See [`super::program::Proto::loads_library`].
-    library: bool,
+    /// The call whose copy comes next.
+    next_copy: usize,
+    /// The library call whose fast path came last.
+    fast: Option<decode::Fast>,
+    /// Results that wait for the operation that takes them.
+    open: Option<values::Open>,
+    /// An operation read a register that holds nothing.
+    unset: Option<Fault>,
+    /// Which bits of [`decode::Usual::more`] count here.
+    telling: u8,
 }
 
 /// Build one function, with `restored` calls in place of the code Luau copied.
@@ -774,10 +767,10 @@ pub(in crate::engine) fn build<'a>(
         None => (Ir::default(), words),
     };
     make_room(&mut spare.ops, words, most);
-    make_room(&mut spare.by_pc, words, most);
+    // One more: see `push`.
+    make_room(&mut spare.by_pc, words + 1, most + 1);
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
-    make_room(&mut work.exits, words, program.longest);
     let lines = program.lines(proto);
     let ir = Ir {
         proto: proto.0,
@@ -801,10 +794,14 @@ pub(in crate::engine) fn build<'a>(
         kind: Kind::Unknown,
         held: Vec::new(),
         start: 0,
-        unset: false,
-        library: false,
+        next_copy: 0,
+        fast: None,
+        open: None,
+        unset: None,
+        telling: 0,
+        entry: false,
     };
-    builder.decode()?;
+    builder.jumps()?;
     builder.unthread()?;
     builder.graph()?;
     builder.values()?;

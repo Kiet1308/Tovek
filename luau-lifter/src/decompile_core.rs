@@ -1,12 +1,6 @@
-//! Shared decompile core used by both `decompile-folder` (`batch.rs`) and
-//! `validate-folder` (`validate.rs`).
-//!
-//! This is the single byte-for-byte decode/decompile/write path: the bash
-//! pipeline `grep -v '^--' | tr -d ' \t\r\n' | base64 -d` followed by an
-//! in-process decompile that appends one trailing `\n` (to match the legacy
-//! single-file `println!` and the `decompile_folder.sh` baseline tree).
-//!
-//! Both drivers MUST go through here so they never drift apart.
+//! What `decompile-folder` and `validate-folder` share: finding the scripts,
+//! decoding them, and writing what they become. A saved script is a text file:
+//! lines of comment that start with `--`, then its bytecode in base64.
 
 use base64::prelude::*;
 use luau_lifter::EngineOptions;
@@ -34,8 +28,8 @@ pub(crate) struct Work {
     /// handle-relative and contained even if a parent path is attacked. Export
     /// manifest work always stores the canonical root.
     pub output_root: PathBuf,
-    /// Path relative to SRC, forward-slashed, *including* the `.lua` extension —
-    /// passed verbatim as `--script-name` to match the bash baseline.
+    /// Path relative to SRC, forward-slashed, with its extension: the name the
+    /// script is decompiled by.
     pub rel: String,
     /// Path relative to OUT, using the selected output extension.
     pub source_rel: String,
@@ -162,8 +156,7 @@ pub(crate) struct DiscoveryFailure {
 
 /// Discover every `*.lua` file under SRC (recursive, sorted), resolve the SRC/OUT
 /// roots, and build the fully-resolved [`Work`] list, with the inputs it could
-/// not include. Returns a process exit code (`Err`) on a fatal path error,
-/// mirroring the original `batch::run` behavior.
+/// not include. An error is the exit code of the process.
 pub(crate) fn build_work(src: &Path, out: &Path) -> Result<(PathBuf, PathBuf, Vec<Work>, Vec<DiscoveryFailure>), i32> {
     build_work_with_extension(src, out, "luau")
 }
@@ -3943,6 +3936,7 @@ mod tests {
 
     /// Plain mode writes the output directly, as a new file: a hard link left
     /// at the output path keeps its old contents instead of taking the write.
+    #[test]
     fn source_fallback_without_analysis_writes_a_fresh_file() {
         let temp = TestDir::new("fallback-direct-write");
         let input = temp.0.join("input.lua");

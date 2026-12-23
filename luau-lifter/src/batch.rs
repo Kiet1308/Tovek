@@ -1,13 +1,5 @@
-//! Parallel folder decompiler — the native replacement for `decompile_folder.sh`.
-//!
-//! Walks SRC for `*.lua` files (each a UniversalSynSaveInstance text wrapper:
-//! `--` comment header lines, then a base64 Luau-bytecode blob), decodes them
-//! exactly like the bash pipeline `grep -v '^--' | tr -d ' \t\r\n' | base64 -d`,
-//! decompiles in parallel with rayon, and mirrors the tree into OUT with every
-//! `.lua` renamed to `.luau`.
-//!
-//! The decode/decompile/write logic lives in [`crate::decompile_core`] so it is
-//! shared byte-for-byte with the `validate-folder` driver.
+//! `decompile-folder`: every saved script of a folder into the same place of
+//! another one, and what a run says of itself there.
 
 use crate::decompile_core::{
     AnalysisManifestEntry, AnalysisUnavailable, ExportManifestInventory, GeneratedSourceRecord,
@@ -427,41 +419,12 @@ fn duplicate_groups(work: &[crate::decompile_core::Work], payloads: &[Option<(u6
     groups
 }
 
-/// Convert the legacy string error into a stable top-level code and preserve
-/// any structured per-function diagnostics appended by the lifter.  The
-/// parser deliberately falls back to a coarse code for older/errors outside
-/// the structuring pipeline, so mixed-version corpus manifests remain useful.
+/// The kind of a failure in the manifest, and what the decompiler said of it.
 fn classify_failure(reason: &str) -> (&'static str, Option<Vec<DecompileDiagnostic>>) {
-    const MARKER: &str = " | diagnostics=";
-    if let Some((_, payload)) = reason.split_once(MARKER) {
-        if let Ok(diagnostics) = serde_json::from_str::<Vec<DecompileDiagnostic>>(payload) {
-            let code = diagnostics
-                .first()
-                .map(|diagnostic| match diagnostic.code.as_str() {
-                    "residual_control_flow" => "residual_control_flow",
-                    "panic" => "panic",
-                    code if code.starts_with("source_like_unsafe_") => "source_like_rejection",
-                    "source_like_unsupported" => "source_like_rejection",
-                    _ => "processing_failed",
-                })
-                .unwrap_or("processing_failed");
-            return (code, Some(diagnostics));
-        }
-    }
-    let code = if reason.starts_with("deserialize:") {
-        "deserialize"
-    } else if reason.starts_with("base64:") {
-        "base64"
-    } else if reason.contains("residual goto/label") {
-        "residual_control_flow"
-    } else if reason.contains("unsupported certified fallback") {
-        "certified_fallback_unavailable"
-    } else if reason.starts_with("formatting failed") {
-        "formatting"
-    } else {
-        "processing_failed"
-    };
-    (code, None)
+    let evidence = reason.split_once(" | diagnostics=").and_then(|(_, json)| serde_json::from_str(json).ok());
+    let kinds = [("deserialize:", "deserialize"), ("base64:", "base64"), ("panicked:", "panic")];
+    let kind = kinds.iter().find(|(start, _)| reason.starts_with(start));
+    (kind.map_or("processing_failed", |&(_, kind)| kind), evidence)
 }
 
 #[derive(Serialize)]
@@ -1844,22 +1807,18 @@ mod tests {
     }
 
     #[test]
-    fn classify_failure_preserves_per_function_structuring_evidence() {
-        let failure = luau_lifter::DecompileFailure {
-            message: "control-flow structuring failed: residual goto/label would be invalid Luau"
-                .to_string(),
-            diagnostics: vec![DecompileDiagnostic {
-                stage: "final_invariant".to_string(),
-                code: "residual_control_flow".to_string(),
-                function: "p3".to_string(),
-                message: "source-like proof rejected: shared tail".to_string(),
-            }],
-        };
-        let rendered = failure.to_string();
-        let (code, evidence) = classify_failure(&rendered);
-        assert_eq!(code, "residual_control_flow");
-        let evidence = evidence.expect("typed diagnostics should survive legacy rendering");
-        assert_eq!(evidence[0].function, "p3");
-        assert_eq!(evidence[0].code, "residual_control_flow");
+    fn a_failure_has_a_kind_and_what_was_said_of_it() {
+        let evidence = vec![DecompileDiagnostic {
+            stage: "core".into(),
+            code: "a jump into another loop".into(),
+            function: "p3".into(),
+            message: "prototype 3, pc 7: a jump into another loop".into(),
+        }];
+        let refused = luau_lifter::DecompileFailure { message: evidence[0].message.clone(), diagnostics: evidence.clone() };
+        assert_eq!(classify_failure(&refused.to_string()), ("processing_failed", Some(evidence)));
+        let unread = luau_lifter::Request::new(&[99, 0], 1).execute().unwrap_err().to_string();
+        assert!(matches!(classify_failure(&unread), ("deserialize", Some(_))), "{unread}");
+        assert_eq!(classify_failure("base64: Invalid padding"), ("base64", None));
+        assert_eq!(classify_failure("panicked: index out of bounds"), ("panic", None));
     }
 }

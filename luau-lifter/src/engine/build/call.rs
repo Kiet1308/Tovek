@@ -8,7 +8,8 @@ use crate::{builtins, deserializer::constant::Constant, engine::print};
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
-        let op = *self.ir.op(id);
+        let ir = self.ir;
+        let op = ir.op(id);
         let lines = self.lines(id);
         let first = self.prefix(id);
         let base = self.work.list.len();
@@ -26,7 +27,6 @@ impl Builder<'_, '_> {
             self.tree.args[list.range()][list.len as usize - 1] = one;
         }
         let expr = if op.code == LOP_NAMECALL {
-            let ir = self.ir;
             Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
         } else {
             let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
@@ -39,7 +39,7 @@ impl Builder<'_, '_> {
         {
             self.tree.args[list.range()][list.len as usize - 1] = last;
         }
-        self.argument_lines(id, call);
+        self.argument_lines(id);
         call
     }
 

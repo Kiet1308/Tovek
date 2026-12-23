@@ -158,11 +158,8 @@ impl Workspace {
             tree.bindings.push(Local(tree.locals.len() as u32));
             tree.locals.push(Variable { debug, register: u8::MAX, ..Variable::default() });
             self.holds.push(id);
-            tree.exprs.push(Expr::Function(id));
-            if !tree.expr_lines.is_empty() {
-                tree.expr_lines.push(Lines::default());
-            }
-            tree.args.push(Id(tree.exprs.len() as u32 - 1));
+            let function = tree.push(Expr::Function(id), Lines::default());
+            tree.args.push(function);
             let last = |all: usize| List { start: all as u32 - 1, len: 1 };
             block.push(Stmt::Declare { names: last(tree.bindings.len()), values: last(tree.args.len()) });
         }
