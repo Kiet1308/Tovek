@@ -624,11 +624,19 @@ fn write_singular(name: &str, one: &mut String) -> bool {
         "focus", "bias", "canvas", "radius", "virus", "this", "kudos", "axes", "bases", "movies", "cookies",
         "zombies", "rookies", "newbies", "selfies", "calories", "brownies",
     ];
-    if let Some((_, irregular)) = IRREGULAR.iter().find(|(many, _)| name.eq_ignore_ascii_case(many)) {
-        one.push_str(irregular);
-        return true;
+    // Of `boneMatrices` the last word has many.
+    let last = words(name).last().unwrap_or(name);
+    if let Some((_, irregular)) = IRREGULAR.iter().find(|(many, _)| last.eq_ignore_ascii_case(many)) {
+        if last.len() == name.len() {
+            one.push_str(irregular);
+            return true;
+        }
+        let rest = if last.starts_with(upper) { capitalized(irregular) } else { (*irregular).to_owned() };
+        return camel_case(&(name[..name.len() - last.len()].to_owned() + &rest), one);
     }
-    if !ends(name, "s") || NO_MANY.iter().any(|word| name.eq_ignore_ascii_case(word)) {
+    // Those of React are no many; the `hiddenProps` of a game are.
+    let props = last.len() != name.len() && ends(last, "props");
+    if !ends(name, "s") || !props && NO_MANY.iter().any(|word| last.eq_ignore_ascii_case(word)) {
         return false;
     }
     if let Some(stem) = name.strip_suffix("ies") {
