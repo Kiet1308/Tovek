@@ -381,6 +381,19 @@ mod tests {
         }
     }
 
+    /// The work a proof may take grows with the script.
+    #[test]
+    fn a_long_script_with_thousands_of_copies_is_read() {
+        let mut chunk = read(REWRITTEN[0]);
+        let (id, _) = *copied(&chunk).last().unwrap();
+        let copies = fold(&mut read(REWRITTEN[0])).unwrap().iter().filter(|call| call.caller == id).count();
+        let more = fold(&mut read(REWRITTEN[0])).unwrap().len();
+        for _ in 0..1000 {
+            chunk.functions.push(read(REWRITTEN[0]).functions.swap_remove(id));
+        }
+        assert_eq!(fold(&mut chunk).unwrap().len(), more + 1000 * copies);
+    }
+
     /// A register the copy leaves with something else matters if the caller
     /// reads it later, and so does code outside that jumps into the copy.
     #[test]
