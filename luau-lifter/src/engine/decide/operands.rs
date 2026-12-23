@@ -17,6 +17,8 @@ pub(super) const FRAMED: u8 = 1;
 /// It is no copy, and its one reader stands in the same block and is neither a
 /// copy nor a `return`.
 pub(super) const CLOSE: u8 = 2;
+/// It is a variable of a `for`.
+pub(super) const COUNTS: u8 = 4;
 
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
@@ -85,7 +87,11 @@ impl Operands {
                 }
             }
             plan.acts[at] = match op.writes.len() {
-                _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
+                _ if matches!(op.form, Form::For { .. }) => {
+                    self.told[op.writes.range()].fill(COUNTS);
+                    Act::Nothing
+                }
+                _ if op.effect == Effect::Control => Act::Nothing,
                 0 if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,

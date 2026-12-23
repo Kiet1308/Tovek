@@ -6,10 +6,12 @@ use crate::engine::ssa::ValueId;
 pub(super) struct Webs {
     /// The one it belongs to; itself for the first value of each.
     parent: Vec<u32>,
+    joined: bool,
 }
 
 impl Webs {
     pub fn reset(&mut self, values: usize) {
+        self.joined = false;
         self.parent.clear();
         self.parent.extend(0..values as u32);
     }
@@ -25,8 +27,14 @@ impl Webs {
     }
 
     pub fn join(&mut self, a: ValueId, b: ValueId) {
+        self.joined = true;
         let (a, b) = (self.root(a), self.root(b));
         self.parent[a.max(b).index()] = a.min(b).0;
+    }
+
+    /// Whether some variable has several values.
+    pub fn any(&self) -> bool {
+        self.joined
     }
 
     pub fn same(&mut self, a: ValueId, b: ValueId) -> bool {
