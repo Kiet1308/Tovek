@@ -223,7 +223,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, chunk.bytes, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text

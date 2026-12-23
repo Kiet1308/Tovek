@@ -7,14 +7,33 @@ use crate::engine::program::is_name;
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
 
+/// Adds a word that lies in `around`. Most are short: so many bytes are copied
+/// always, and what stands behind the word falls off again. A copy that asks
+/// for the size takes three times as long, as no two in a row are alike.
+fn write(out: &mut Vec<u8>, word: &[u8], around: &[u8]) {
+    const SHORT: usize = 16;
+    let at = (word.as_ptr() as usize).wrapping_sub(around.as_ptr() as usize);
+    if word.len() <= SHORT
+        && let Some(wide) = around.get(at..).and_then(|rest| rest.first_chunk::<SHORT>())
+    {
+        let end = out.len() + word.len();
+        out.extend_from_slice(wide);
+        out.truncate(end);
+    } else {
+        out.extend_from_slice(word);
+    }
+}
+
 impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     pub(super) fn text_of(&self, text: Text) -> &'a [u8] {
         self.tree.text(self.strings, text)
     }
 
-    /// Bytes that are known to be plain ASCII.
+    /// A name, as it is.
     pub(super) fn plain(&mut self, text: Text) {
-        self.out.extend_from_slice(self.text_of(text));
+        let around = if text.index() < self.strings.len() { self.bytes } else { self.tree.texts.bytes() };
+        let word = self.text_of(text);
+        write(&mut self.out, word, around);
     }
 
     pub(super) fn local(&mut self, local: Local, role: Role) {
@@ -73,7 +92,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if is_plain(text) {
             self.has_room(text)?;
             self.byte(b'"');
-            self.out.extend_from_slice(text);
+            write(&mut self.out, text, self.bytes);
             self.byte(b'"');
             return Ok(());
         }

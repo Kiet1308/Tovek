@@ -141,6 +141,7 @@ struct Printer<'a, const SEEN: bool> {
     tree: &'a Tree,
     names: &'a Names,
     strings: &'a [&'a [u8]],
+    bytes: &'a [u8],
     spelling: &'a Spelling,
     source: Source<'a>,
     out: Vec<u8>,
@@ -168,16 +169,19 @@ struct Printer<'a, const SEEN: bool> {
     legal: Vec<Cell<Option<bool>>>,
 }
 
-/// The text of a tree. None: it is longer than `limit` bytes.
+/// The text of a tree. None: it is longer than `limit` bytes. `bytes`: where
+/// the strings lie, if anybody knows.
 pub(in crate::engine) fn print(
     tree: &Tree,
     names: &Names,
     strings: &[&[u8]],
+    bytes: &[u8],
     spelling: &Spelling,
     limit: usize,
     work: &mut Workspace,
 ) -> Option<String> {
     let mut printer = Printer::<false>::new(tree, names, strings, spelling, limit, std::mem::take(work));
+    printer.bytes = bytes;
     printer.program().ok()?;
     let (text, _) = printer.text(work);
     Some(text)
@@ -328,6 +332,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             tree,
             names,
             strings,
+            bytes: &[],
             spelling,
             source: Source::new(tree, ends),
             out: Vec::with_capacity((16 * tree.exprs.len()).min(limit)),

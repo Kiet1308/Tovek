@@ -287,7 +287,7 @@ impl Build {
     pub fn spelled(&self, body: &[Line], spelling: &Spelling) -> String {
         self.finish(body);
         let plain =
-            self.with(|tree, names, strings| print(tree, names, strings, spelling, usize::MAX, &mut Workspace::default())).expect("no limit");
+            self.with(|tree, names, strings| print(tree, names, strings, &[], spelling, usize::MAX, &mut Workspace::default())).expect("no limit");
         let seen = self
             .with(|tree, names, strings| print_seen(tree, names, strings, spelling, usize::MAX, false))
             .expect("no limit");

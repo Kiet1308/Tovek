@@ -381,6 +381,11 @@ impl Texts {
         &self.all[self.start(at)..self.ends[at] as usize]
     }
 
+    /// All of them.
+    pub fn bytes(&self) -> &[u8] {
+        self.all.as_bytes()
+    }
+
     pub fn truncate(&mut self, count: usize) {
         self.all.truncate(self.start(count));
         self.ends.truncate(count);
