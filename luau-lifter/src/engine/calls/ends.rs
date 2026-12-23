@@ -696,8 +696,11 @@ impl Results {
         if self.has(reg) {
             return Some(());
         }
+        // `return f()` gives what the caller asks for: no nil behind the values.
+        let open = compare.now.exits.iter().filter(|exit| exit.open);
+        let told = open.map(|exit| exit.values.len()).min().unwrap_or(usize::MAX);
         for index in 0..self.count {
-            if self.found[index].0 != NOTHING {
+            if self.found[index].0 != NOTHING || index >= told {
                 continue;
             }
             let mark = compare.mark();
@@ -729,7 +732,7 @@ impl Results {
                     line != ir.recorded(OpId(maker.0 - 1)) && line == helper.recorded(exit.end)
                 }
         });
-        if (compare.fill || looped() || returned()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
+        if self.count < told && (compare.fill || looped() || returned()) && seen.iter().all(|seen| seen.constant == Some(Const::Nil)) {
             self.more.push((reg, value));
             return Some(());
         }

@@ -240,7 +240,14 @@ impl Variables {
 
     /// One variable for all that a register ever holds, but what closures or
     /// loops have and what stands right before its reader.
-    fn registers(&mut self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs, plan: &Plan) {
+    fn registers(&mut self, ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, plan: &Plan) {
+        // Several results stand at their reader together, or none does.
+        for (at, op) in ir.ops.iter().enumerate().filter(|(_, op)| op.writes.len() > 1) {
+            let reader = operands.of[op.writes.start as usize].reader;
+            if plan.acts[at] == Act::Place && !place::next(ir, plan, OpId(at as u32), reader) {
+                operands.of[op.writes.range()].iter_mut().for_each(|of| of.forced = true);
+            }
+        }
         self.held.clear();
         self.held.resize(256, (ValueId::NONE, 0));
         // By first value: it belongs together with one of those.
