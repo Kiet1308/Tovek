@@ -31,10 +31,13 @@ impl Builder<'_, '_> {
         while let Some(range) = ir.ranges.get(work.next_range).filter(|range| range.start <= pc) {
             let id = RangeId(work.next_range as u32);
             work.next_range += 1;
-            if range.owner != id || range.end <= pc || in_copy(self.program, ir.restored, ir.ranges, id) {
+            let gone = range.end <= pc && range.start < pc;
+            if range.owner != id || gone || in_copy(self.program, ir.restored, ir.ranges, id) {
                 continue;
             }
-            work.active[usize::from(range.reg.0)] = id;
+            if range.start < range.end {
+                work.active[usize::from(range.reg.0)] = id;
+            }
             // Native code counts the initializer as inside.
             if !range.native {
                 match self.regs.get(range.reg.0) {

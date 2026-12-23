@@ -29,13 +29,16 @@ impl Builder<'_, '_> {
             let one = self.push(Expr::One(last), Lines::default());
             self.tree.args[list.range()][list.len as usize - 1] = one;
         }
+        let guarded = self.guarded(id, first);
         let expr = if op.code == LOP_NAMECALL {
-            Expr::Method { object: first, name: self.name(id, value::key_of(Word::from(ir.word(id)))), args: list.start, count }
+            let name = self.name(id, value::key_of(Word::from(ir.word(id))));
+            Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }
         } else {
-            let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
+            let marks = CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), single: false };
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
+        self.tree.restored.extend(guarded.map(|function| (call, function)));
         // Any other call takes it as it was.
         if let Some(last) = shown
             && !print::is_backtick(self.tree, &self.program.chunk.string_table, call)
@@ -44,6 +47,23 @@ impl Builder<'_, '_> {
         }
         self.argument_lines(id);
         call
+    }
+
+    /// The function of a call the VM had put a copy beside.
+    fn guarded(&mut self, id: OpId, callee: Id) -> Option<FnId> {
+        let calls = &self.program.guarded;
+        if calls.is_empty() {
+            return None;
+        }
+        let at = (self.ir.proto as usize, self.ir.op(id).pc.index());
+        let proto = calls[calls.binary_search_by_key(&at, |call| (call.caller, call.pc)).ok()?].callee;
+        // Two functions with the same code do the same: a copy fits both.
+        let code = |proto: usize| &self.program.chunk.functions[proto].instructions;
+        if self.known(callee).is_some_and(|known| known.index() != proto && code(known.index()) != code(proto)) {
+            self.fail(id, "a copy of another function than the one that is called");
+        }
+        let function = self.tree.functions.iter().position(|function| function.proto as usize == proto);
+        Some(FnId(function.unwrap_or(0) as u32))
     }
 
     /// A call put back over the copy of the function.

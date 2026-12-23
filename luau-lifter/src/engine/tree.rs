@@ -85,8 +85,8 @@ pub(in crate::engine) enum Binary {
 /// What the printer has to know about a call beyond its operands.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(in crate::engine) struct CallMarks {
-    /// Put back where the compiler had copied the function: a hook on it
-    /// does not see this place, and the comment beside it says so.
+    /// Put back where the compiler or the VM had copied the function: a hook on
+    /// it does not see this place, and the comment beside it says so.
     pub restored: bool,
     /// `(math.abs)(x)`: compiled again it must stay a plain call.
     pub grouped: bool,
@@ -112,7 +112,8 @@ pub(in crate::engine) enum Expr {
     /// With a string for a key: brackets it has to keep.
     Index { base: Id, key: Id },
     Call { callee: Id, args: u32, count: u16, marks: CallMarks },
-    Method { object: Id, name: Text, args: u32, count: u16 },
+    /// `restored` as in [`CallMarks`].
+    Method { object: Id, name: Text, args: u32, count: u16, restored: bool },
     Function(FnId),
     /// A range of [`Tree::items`].
     Table { items: List },
