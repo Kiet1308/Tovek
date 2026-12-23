@@ -1,31 +1,33 @@
 //! Words to operations. What Luau writes as one step becomes one operation.
 
-use super::{kinds::USUAL, operands::Shape, *};
+use super::{kinds::USUAL, *};
 pub(in crate::engine) use crate::instruction::Word;
-
-/// What every operation of a code is, whatever stands beside it.
-#[derive(Clone, Copy)]
-pub(super) struct Usual {
-    /// The plain one of several names for one thing.
-    pub code: OpCode,
-    pub effect: Effect,
-    pub kind: Kind,
-    /// When the operands or the constant tell more of these two: [`super::kinds::ALWAYS`],
-    /// [`super::kinds::OF_LIBRARY`] or never.
-    pub more: u8,
-    pub shape: Shape,
-    pub words: u8,
-}
 
 /// The call a FASTCALL stands for, while the words between them are read.
 #[derive(Clone, Copy)]
 pub(super) struct Fast {
     call: u32,
-    builtin: u8,
+    pub builtin: u8,
     base: u8,
     /// The registers of the operands.
     operands: [u8; 3],
     count: u8,
+}
+
+/// What an operation between a fast path and its plain call is to that.
+pub(super) enum Role {
+    Call,
+    /// Loads what is called.
+    Function,
+    /// Copies an operand to where the plain call wants it.
+    Operand,
+    Other,
+}
+
+/// Whether an operation does nothing a source could say.
+pub(super) fn is_nothing(code: OpCode) -> bool {
+    matches!(code, LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
+        | LOP_FASTCALL3 | LOP_FASTPCALL)
 }
 
 impl Builder<'_, '_> {
@@ -60,13 +62,14 @@ impl Builder<'_, '_> {
             builtin: None,
         };
         if let Some(call) = fast {
-            if pc == call.call {
-                op.builtin = Some(call.builtin);
-                *fast = None;
-            } else if word.a == call.base {
-                op.builtin = Some(call.builtin);
-            } else if word.code == LOP_MOVE && call.copies(word) {
-                op.form = Form::Dead;
+            match call.role(pc, word) {
+                Role::Call => {
+                    op.builtin = Some(call.builtin);
+                    *fast = None;
+                }
+                Role::Function => op.builtin = Some(call.builtin),
+                Role::Operand => op.form = Form::Dead,
+                Role::Other => {}
             }
         }
         if let Some(jump) = jump {
@@ -74,10 +77,11 @@ impl Builder<'_, '_> {
             return op;
         }
         match word.code {
-            LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE => op.form = Form::Dead,
-            LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
+            code if is_nothing(code) => {
                 op.form = Form::Dead;
-                *fast = self.fast(pc, op.end.0, word);
+                if !matches!(code, LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE) {
+                    *fast = self.fast(pc, op.end.0, word);
+                }
             }
             LOP_NAMECALL | LOP_NAMECALLUDATA => {
                 op.end.0 += 1 + u32::from(opcode(code[op.end.index()]).has_aux());
@@ -109,7 +113,7 @@ impl Builder<'_, '_> {
 
     /// The fast path at `pc` and the plain call after it are one call if the
     /// words between only copy its operands and load the function.
-    fn fast(&self, pc: u32, first: u32, word: Word) -> Option<Fast> {
+    pub(super) fn fast(&self, pc: u32, first: u32, word: Word) -> Option<Fast> {
         let code = self.ir.code;
         let call = pc + 1 + u32::from(word.c);
         let plain = Word::from(*code.get(call as usize)?);
@@ -148,6 +152,15 @@ impl Builder<'_, '_> {
 }
 
 impl Fast {
+    pub fn role(&self, pc: u32, word: Word) -> Role {
+        match word.code {
+            _ if pc == self.call => Role::Call,
+            _ if word.a == self.base => Role::Function,
+            LOP_MOVE if self.copies(word) => Role::Operand,
+            _ => Role::Other,
+        }
+    }
+
     /// Whether a MOVE puts an operand where the plain call wants it.
     fn copies(&self, word: Word) -> bool {
         let index = word.a.wrapping_sub(self.base).wrapping_sub(1);
