@@ -871,6 +871,7 @@ impl Workspace {
         }
         if self.spare.len() < SPARE {
             clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
+            ir.asks = Asks::Nothing;
             self.spare.push(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign));
         }
     }
