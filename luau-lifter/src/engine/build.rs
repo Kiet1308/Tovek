@@ -22,7 +22,6 @@ mod table;
 mod tests;
 mod value;
 
-pub(in crate::engine) use shape::again::again;
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
@@ -364,7 +363,7 @@ impl Builder<'_, '_> {
         }
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
-            let name = crate::type_hint_from_bytecode(typed.type_tag, &self.program.chunk.userdata_type_names);
+            let name = super::names::type_hint(typed.type_tag, &self.program.chunk.userdata_type_names);
             let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
