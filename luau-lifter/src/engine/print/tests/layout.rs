@@ -412,7 +412,7 @@ fn a_text_that_gets_too_long_is_none() {
     let word = b.string("x".repeat(1000));
     b.finish(&vec![b.give(&[word]); 100]);
     b.with(|tree, names, strings| {
-        let printed = |limit| print(tree, names, strings, &Spelling::default(), limit, &mut Workspace::default());
+        let printed = |limit| print(tree, names, strings, &[], &Spelling::default(), limit, &mut Workspace::default());
         let whole = printed(usize::MAX).unwrap();
         assert_eq!(printed(whole.len()).as_ref(), Some(&whole));
         assert_eq!(printed(whole.len() - 1), None);

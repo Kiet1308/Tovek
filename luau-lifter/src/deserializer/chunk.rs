@@ -3,7 +3,9 @@ use super::{Read, Reader, function::Function};
 #[derive(Debug)]
 pub struct Chunk<'a> {
     pub version: u8,
-    /// The bytes themselves stay in the bytecode.
+    /// All from the strings on.
+    pub bytes: &'a [u8],
+    /// The bytes themselves stay in there.
     pub string_table: Vec<&'a [u8]>,
     pub functions: Vec<Function<'a>>,
     pub main: usize,
@@ -19,6 +21,7 @@ impl<'a> Chunk<'a> {
         if types_version > 3 {
             return Err(&"no version of type information that is known");
         }
+        let bytes = reader.rest();
         let string_table = reader.list(Reader::string)?;
         let mut userdata_type_names = Vec::new();
         while types_version == 3 {
@@ -40,6 +43,6 @@ impl<'a> Chunk<'a> {
             Function::parse(&mut Reader::new(reader.take(size)?), encode_key, version)
         })?;
         let main = reader.number()?;
-        Ok(Self { version, string_table, functions, main, userdata_type_names })
+        Ok(Self { version, bytes, string_table, functions, main, userdata_type_names })
     }
 }

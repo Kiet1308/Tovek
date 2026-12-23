@@ -389,8 +389,17 @@ impl Texts {
     }
 
     pub fn get(&self, at: usize) -> &str {
+        &self.all[self.range(at)]
+    }
+
+    fn range(&self, at: usize) -> std::ops::Range<usize> {
         let (start, end) = self.parts[at];
-        &self.all[start as usize..end as usize]
+        start as usize..end as usize
+    }
+
+    /// All of them.
+    pub fn bytes(&self) -> &[u8] {
+        self.all.as_bytes()
     }
 
     /// Keeps the first ones, if each was pushed as a whole.
@@ -654,7 +663,7 @@ impl Tree {
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
             Some(text) => text,
-            None => self.texts.get(id.index() - strings.len()).as_bytes(),
+            None => &self.texts.bytes()[self.texts.range(id.index() - strings.len())],
         }
     }
 

@@ -283,7 +283,7 @@ fn a_literal_has_its_entries_in_order() {
 
 #[test]
 fn items_behind_a_statement_are_stores() {
-    // `local t = {}  t[1] = f()` for `{ f() }`, but not with all results.
+    // `local t = {}  t[1] = f()` for `{ (f()) }`, and all results item by item.
     let apart = |ir: &Ir, plan: &mut Plan| {
         let table = nth(ir, LOP_NEWTABLE, 0);
         plan.acts[nth(ir, LOP_SETLIST, 0).index()] = Act::Statement;
@@ -293,7 +293,7 @@ fn items_behind_a_statement_are_stores() {
         plan.vars[var.index()].home = Home::At(table);
     };
     assert_eq!(said(PLANS, "listed", apart), Ok(()));
-    refused("open", "an operation that is no statement", apart);
+    assert_eq!(said(PLANS, "open", apart), Ok(()));
 }
 
 /// `a, b = b, a` as one statement, whatever the planner makes of it.

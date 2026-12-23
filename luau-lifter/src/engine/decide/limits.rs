@@ -58,7 +58,7 @@ pub(super) fn scopes(
         most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
     }
     // Not all of them need a register: Luau works constants out.
-    if most <= room.max(ROOM) {
+    if most <= ROOM {
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
@@ -92,7 +92,7 @@ fn fit(lives: &[Life], ranges: &Ranges, room: usize, plan: &mut Plan) -> usize {
 fn share(lives: &mut Vec<Life>, operands: &Operands, ranges: usize, plan: &mut Plan) {
     let mut held = vec![false; plan.vars.len()];
     for (value, &var) in plan.variable.iter().enumerate().filter(|(_, var)| var.known()) {
-        held[var.index()] |= operands.captured[value] || plan.vars[var.index()].shared;
+        held[var.index()] |= operands.of[value].captured || plan.vars[var.index()].shared;
     }
     let mut own: Vec<VarId> = (0..plan.vars.len() as u32).map(VarId).collect();
     // The lives that go on, with where the last variable in each began; by
@@ -136,9 +136,9 @@ fn unnamed(ir: &Ir<'_>, operands: &Operands, variables: &Variables, plan: &mut P
         if plan.acts[at] == Act::Store
             && op.writes.len() == 1
             && matches!(op.code, LOP_CALL | LOP_NAMECALL)
-            && operands.uses[value] == 0
+            && operands.of[value].uses == 0
             && ir.values[value].joined == 0
-            && !operands.captured[value]
+            && !operands.of[value].captured
             && !variables.takes_several(plan.variable[value])
         {
             kept[plan.variable[value].index()] = false;
@@ -235,11 +235,11 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
                 } else if plan.variable[table].known() {
                     continue;
                 } else {
-                    operands.reader[table]
+                    operands.of[table].reader
                 }
             }
             Act::Place if op.writes.is_empty() => ir.packs[op.produces.index()].consumer,
-            Act::Place | Act::Forward => operands.reader[op.writes.start as usize],
+            Act::Place | Act::Forward => operands.of[op.writes.start as usize].reader,
             _ => continue,
         };
         if reader.known() {
@@ -370,7 +370,7 @@ mod tests {
             acts: vec![Act::Store; 20],
             ..Plan::default()
         };
-        let operands = Operands { captured: vec![false; 4], ..Operands::default() };
+        let operands = Operands { of: vec![Reading::NONE; 4], ..Operands::default() };
         let mut lives: Vec<_> = vars.iter().zip(0..).map(|(&(start, end), var)| life(var, start, end)).collect();
         share(&mut lives, &operands, 1, &mut plan);
         // Two results of one call stay two variables.

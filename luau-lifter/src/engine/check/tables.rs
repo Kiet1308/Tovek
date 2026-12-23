@@ -334,7 +334,12 @@ impl Checker<'_, '_> {
         if begin != 0 && begin != stores.len() {
             return self.fault(id, "`local` in front of some of the targets");
         }
-        for &store in stores {
+        // Which of several variables is stored first nobody can tell.
+        let mut stores = stores.to_vec();
+        if stores.iter().all(|&store| !ir.op(store).writes.is_empty()) {
+            stores.sort_unstable();
+        }
+        for store in stores {
             if Multiple::makes(ir, store) {
                 self.store(moved(store), store)?;
                 continue;

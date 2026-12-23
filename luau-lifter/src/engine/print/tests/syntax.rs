@@ -423,7 +423,7 @@ fn many_calls_in_a_row_take_a_moment() {
         let body = [b.run(last)];
         b.finish(&body);
         let start = std::time::Instant::now();
-        let text = b.with(|tree, names, strings| print(tree, names, strings, &Spelling::default(), usize::MAX, &mut Workspace::default()));
+        let text = b.with(|tree, names, strings| print(tree, names, strings, &[], &Spelling::default(), usize::MAX, &mut Workspace::default()));
         assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
         text.expect("no limit").lines().count()
     };

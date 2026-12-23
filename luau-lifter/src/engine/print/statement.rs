@@ -114,7 +114,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             *range = range.start + 1..range.end + 1;
             // It has none if it is empty.
             if let What::Function { name, .. } = what
-                && name.start != name.end
+                && name.start < name.end
             {
                 *name = name.start + 1..name.end + 1;
             }
@@ -537,7 +537,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// ` += value`, behind the target.
     fn compound(&mut self, op: Binary, value: Id) -> Print {
-        self.put(super::value::operator(op).trim_end());
+        self.put(Sign::of(op).text().trim_end());
         self.put("= ");
         self.hanging(value)
     }

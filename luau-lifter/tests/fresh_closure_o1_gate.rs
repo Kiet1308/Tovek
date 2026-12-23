@@ -47,3 +47,14 @@ fn a_function_is_new_or_one_object_as_in_the_bytecode() {
     assert!(source.contains("local text = tostring(17)\n"), "{source}");
     assert!(source.contains("[1] = fn,") && source.contains("[2] = fn,") && source.matches("return 7").count() == 1, "{source}");
 }
+
+/// The code of `read` stands in the function that `nested` returns, which takes
+/// the variable `selected` for it and so is a new one each time. With the call
+/// there it would take `read` alone, and that never changes where Luau compiles
+/// the output without copying `read` again. Built with `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_function_keeps_the_variable_that_makes_it_new() {
+    let bytecode = include_bytes!("fixtures/new_function_with_a_call_put_back.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\treturn function()\n\t\treturn v and v.id or \"missing\"\n"), "{source}");
+}

@@ -102,12 +102,18 @@ impl Builder<'_, '_> {
         self.work.shape.counts.of(self.ir, self.plan, var).0
     }
 
+    /// Whether a variable never holds anything but its one value: a closure may
+    /// store in one that is shared.
+    fn keeps_value(&mut self, var: VarId) -> bool {
+        self.stores(var) == 1 && !self.plan.vars[var.index()].shared
+    }
+
     /// Stores into the variable of a value with the statement at `at`.
     pub(super) fn put(&mut self, value: ValueId, expr: Id, at: OpId, lines: Lines) {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
         let made = self.tree.expr(expr);
-        if self.program.is_exact(self.ir.proto()) && self.stores(var) == 1 {
+        if self.program.is_exact(self.ir.proto()) && self.keeps_value(var) {
             self.work.folded.note(local, made);
         }
         self.tree.locals[local.index()].constant = matches!(
@@ -117,11 +123,11 @@ impl Builder<'_, '_> {
         match made {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
-                if self.stores(var) == 1 {
+                if self.keeps_value(var) {
                     self.holds(local, function);
                 }
             }
-            Expr::Number(number) if !self.work.numbers.is_empty() && self.stores(var) == 1 => {
+            Expr::Number(number) if !self.work.numbers.is_empty() && self.keeps_value(var) => {
                 self.work.numbers[var.index()] = number;
             }
             _ => {}
@@ -207,6 +213,7 @@ impl Builder<'_, '_> {
                 let value = self.read(id, op.reads.len() - 1);
                 self.assign(target, value, lines);
             }
+            LOP_SETLIST if op.consumes.known() => self.fill(id, lines),
             // A statement stands between the items and their table.
             LOP_SETLIST => {
                 let first = self.ir.word(id).aux;
@@ -223,6 +230,50 @@ impl Builder<'_, '_> {
                 self.discard(value, lines);
             }
         }
+    }
+
+    /// The same with a call at the end, all results of which are items. Only
+    /// `table.pack` tells how many there are when some are nil.
+    fn fill(&mut self, id: OpId, lines: Lines) {
+        let start = self.work.drafts.len();
+        let base = self.work.list.len();
+        self.read_all(id, 1);
+        self.cut_last(base, None, true);
+        let args = self.take_list(base);
+        let [table, pack, n] = ["table", "pack", "n"].map(|name| {
+            self.tree.texts.push(name);
+            Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32 - 1)
+        });
+        let [items, at] = [false, true].map(|loops| {
+            self.tree.locals.push(Variable { register: u8::MAX, loops, ..Variable::default() });
+            Local(self.tree.locals.len() as u32 - 1)
+        });
+        let library = self.tree.leaf(Expr::Global(table));
+        let callee = self.push(Expr::Field { base: library, name: pack }, lines);
+        let packed = Expr::Call { callee, args: args.start, count: args.len as u16, marks: CallMarks::default() };
+        let packed = self.push(packed, lines);
+        let (names, values) = (self.names(&[items]), self.list(&[packed]));
+        self.draft(Stmt::Declare { names, values }, lines, 1, false);
+        let from = self.tree.leaf(Expr::Number(1.0));
+        let list = self.local(items);
+        let to = self.push(Expr::Field { base: list, name: n }, lines);
+        let body = self.work.drafts.len();
+        let key = self.local(at);
+        let list = self.local(items);
+        let value = self.push(Expr::Index { base: list, key }, lines);
+        let first = f64::from(self.ir.word(id).aux);
+        let mut key = self.local(at);
+        if first != 1.0 {
+            let before = self.tree.leaf(Expr::Number(first - 1.0));
+            key = self.push(Expr::Binary { op: Binary::Add, left: before, right: key }, lines);
+        }
+        let filled = self.read(id, 0);
+        self.assign(Expr::Index { base: filled, key }, value, lines);
+        let body = self.close_block(body, Around::Loop);
+        self.draft(Stmt::Count { local: at, from, to, step: NONE, body }, lines, 2, false);
+        let size = self.size_from(start) + 1;
+        let block = self.close_block(start, Around::Arm);
+        self.draft(Stmt::Do(block), lines, size, false);
     }
 
     /// What a store writes to.

@@ -37,3 +37,16 @@ fn a_comparison_without_an_opposite_is_a_guard() {
 fn what_a_loop_leaves_goes_on_as_the_same_variables() {
     has("\tend\n\tv, v2 = callback(v, v2, 3)\n\tv, v2 = callback2(v2, v, v)\n\tv, v2 = callback(v, v2, v)\n\treturn v + v2\n");
 }
+
+/// Closures that share both may look at them only between statements.
+#[test]
+fn a_swap_of_shared_variables_is_one_statement() {
+    has("\t\tp, value = value, p\n\telse\n");
+    has("\t\tlocal v = value\n\t\tvalue = callback(p)\n\t\tp = v\n");
+}
+
+/// The function does not open inside the brackets.
+#[test]
+fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
+    has("\tfirst = {\n\t\tinvoke = function(p, p2) return { \"first-\" .. tostring(p2.name), p2.price, p.count } end,\n\t},\n");
+}

@@ -169,9 +169,14 @@ struct Checker<'x, 'a> {
     /// Nodes of conditions that ran.
     nodes: usize,
     // ---- to compare at the end
-    /// Operations that do something: how many there are and how many ran.
+    /// Operations that do something: how many there are in the blocks the walk
+    /// was at, and how many ran.
     acting: u32,
     acted: u32,
+    /// Blocks that control gets to: how many there are, and how many of them the
+    /// walk was at.
+    live: u32,
+    met: u32,
     /// Ways out of blocks: how many there are and how many led on.
     leaving: u32,
     led: u32,
@@ -189,6 +194,7 @@ pub(in crate::engine) fn check(
         && plan.variable.len() == ir.values.len()
         && plan.chosen.len() == ir.values.len()
         && plan.acts.len() == ir.ops.len()
+        && plan.reversed.len() == ir.ops.len()
         && plan.ends.len() == ir.blocks.len();
     if !fits {
         return Err(Pc(0).fault("the plan of another function"));
@@ -219,6 +225,8 @@ pub(in crate::engine) fn check(
         nodes: 0,
         acting: 0,
         acted: 0,
+        live: 0,
+        met: 0,
         leaving: 0,
         led: 0,
         wrong: std::cell::Cell::new(Pc(0).fault("")),
@@ -303,19 +311,17 @@ impl Checker<'_, '_> {
         for (at, block) in ir.blocks.iter().enumerate().rev() {
             work.alive[at] = if block.live { at as u32 } else { work.alive[at + 1] };
             self.leaving += if block.live { block.out.len() as u32 } else { 0 };
+            self.live += u32::from(block.live);
         }
-        for block in ir.blocks.iter().filter(|block| block.live) {
-            for at in block.ops.range() {
-                let op = &ir.ops[at];
-                self.acting += u32::from(values::acts(op));
-                if plan.acts[at] == Act::Forward && op.form != Form::Dead {
-                    if op.code != LOP_MOVE {
-                        return self.wrong(op.pc, "no copy to see through");
-                    }
-                    let from = work.copies[ir.reads[op.reads.start as usize].index()];
-                    work.copies[op.writes.start as usize] =
-                        if from.at.known() { from } else { Copied { from: from.from, at: OpId(at as u32) } };
+        for (at, act) in plan.acts.iter().enumerate() {
+            let op = &ir.ops[at];
+            if *act == Act::Forward && op.form != Form::Dead && ir.block(op.block).live {
+                if op.code != LOP_MOVE {
+                    return self.wrong(op.pc, "no copy to see through");
                 }
+                let from = work.copies[ir.reads[op.reads.start as usize].index()];
+                work.copies[op.writes.start as usize] =
+                    if from.at.known() { from } else { Copied { from: from.from, at: OpId(at as u32) } };
             }
         }
         // Every copy stands above all that reads it.
@@ -396,7 +402,7 @@ impl Checker<'_, '_> {
         {
             return self.wrong(Pc(0), "a loop or a `do` that stands nowhere");
         }
-        if self.acted != self.acting {
+        if self.acted != self.acting || self.met != self.live {
             let missing = |&at: &usize| {
                 let op = &self.ir.ops[at];
                 values::acts(op) && self.ir.block(op.block).live && !self.work.seen[at]
