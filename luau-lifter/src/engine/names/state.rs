@@ -1177,12 +1177,15 @@ impl Namer<'_> {
                         return Some(w::list);
                     }
                     // `object[Internal]` is a field nobody else knows.
-                    if binding.home.is_parameter()
-                        && let Some(key) = self.local(key)
+                    if let Some(key) = self.local(key)
                         && let name = self.name(key).0
                         && self.pool.is(name, CAPITALIZED)
                     {
-                        return None;
+                        if binding.home.is_parameter() {
+                            return None;
+                        }
+                        keys.note(None);
+                        continue;
                     }
                     let name = match self.bare(key) {
                         Expr::Local(key) => Some(self.name(key).0).filter(|&name| !vague(self.pool, name) && name != w::text),

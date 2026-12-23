@@ -993,6 +993,7 @@ fn a_table_nothing_names_is_called_by_its_kind() {
         ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
         ("local a = { Head = true } print(a[f()])", "set"),
         ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        ("local Internal = require(x.Internal) local a = {} a[Internal] = g() print(a[Internal])", "Internal dict"),
         // Cleared by a new one.
         ("local a = {} a[x.Name] = g() local function f() a = {} end f()", "byName f"),
         ("local a = x:FindFirstChild(y) if not a then a = Instance.new(\"Folder\") end print(a)", "folder"),
