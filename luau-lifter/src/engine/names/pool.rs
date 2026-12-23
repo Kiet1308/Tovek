@@ -471,6 +471,16 @@ impl Pool {
         }
     }
 
+    /// The words of the script in one text, and where one of them is in it.
+    pub fn texts(&self) -> &str {
+        &self.bytes
+    }
+
+    pub fn part(&self, word: Word) -> Option<(u32, u32)> {
+        let entry = &self.words[(word.0 as usize).checked_sub(KNOWN.len())?];
+        Some((entry.start, entry.length))
+    }
+
     /// Whether a word has all of some looks.
     pub fn is(&self, word: Word, shape: Shape) -> bool {
         self.entry(word).shape & shape == shape

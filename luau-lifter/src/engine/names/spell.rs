@@ -64,20 +64,20 @@ pub(super) struct Workspace {
 
 impl Workspace {
     /// The texts of all names. `new` makes one that the script has not.
-    pub fn texts(&mut self, pool: &Pool, mut new: impl FnMut(&str) -> Text) -> Vec<Text> {
+    pub fn texts(&mut self, mut new: impl FnMut(Word) -> Text) -> Vec<Text> {
         let names = &mut self.names;
-        self.spelled.iter().map(|&place| text(names, place, pool, &mut new)).collect()
+        self.spelled.iter().map(|&place| text(names, place, &mut new)).collect()
     }
 
-    pub fn text(&mut self, word: Word, pool: &Pool, mut new: impl FnMut(&str) -> Text) -> Text {
+    pub fn text(&mut self, word: Word, mut new: impl FnMut(Word) -> Text) -> Text {
         let place = self.names.place(word.0, Name::default());
-        text(&mut self.names, place, pool, &mut new)
+        text(&mut self.names, place, &mut new)
     }
 }
 
-fn text(names: &mut Sparse<Name>, place: u32, pool: &Pool, new: &mut impl FnMut(&str) -> Text) -> Text {
+fn text(names: &mut Sparse<Name>, place: u32, new: &mut impl FnMut(Word) -> Text) -> Text {
     let word = Word(names.number(place));
-    *names.at(place).text.get_or_insert_with(|| new(pool.str(word)))
+    *names.at(place).text.get_or_insert_with(|| new(word))
 }
 
 struct Speller<'n, 'w> {
