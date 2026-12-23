@@ -240,7 +240,7 @@ dependencies = [
 
 [[package]]
 name = "luau-lifter"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "base64",
  "clap",
@@ -414,7 +414,7 @@ dependencies = [
 
 [[package]]
 name = "tovek-browser"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "base64",
  "luau-lifter",

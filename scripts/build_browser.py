@@ -1,6 +1,6 @@
 """Build the website's in-browser Tovek: browser/ -> docs/assets/v3/tovek/tovek.wasm.
 
-    python scripts/build_browser.py "V3 Beta" [--wasm-opt PATH]
+    python scripts/build_browser.py "V3" [--wasm-opt PATH]
 
 wasm-opt comes with Binaryen (`npm i binaryen`); a path that ends in .js or has no .exe is run with node.
 Check the result against the command line with `node scripts/check_browser.mjs <luau-lifter>`.
@@ -18,7 +18,7 @@ def run(*command, **kwargs):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
-    parser.add_argument("version", help='shown on the page, e.g. "V3 Beta"')
+    parser.add_argument("version", help='shown on the page, e.g. "V3"')
     parser.add_argument("--wasm-opt", default=shutil.which("wasm-opt"), help="Binaryen's wasm-opt")
     args = parser.parse_args()
     if not args.wasm_opt:

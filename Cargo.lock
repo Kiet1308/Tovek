@@ -108,7 +108,7 @@ checksum = "8f8cb5d814eb646a863c4f24978cff2880c4be96ad8cde2c0f0678732902e271"
 
 [[package]]
 name = "ast"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "array_tool",
  "by_address",
@@ -270,7 +270,7 @@ dependencies = [
 
 [[package]]
 name = "cfg"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "array_tool",
  "ast",
@@ -885,7 +885,7 @@ checksum = "953f07c43838f8e6f9758cab68bf5bed85465e7587ebe0b823f1bcd81978ad3a"
 
 [[package]]
 name = "lua51-deserializer"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "either",
  "enum-as-inner",
@@ -897,7 +897,7 @@ dependencies = [
 
 [[package]]
 name = "lua51-lifter"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "ast",
@@ -923,7 +923,7 @@ dependencies = [
 
 [[package]]
 name = "luau-lifter"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "anyhow",
  "base64",
@@ -941,7 +941,7 @@ dependencies = [
 
 [[package]]
 name = "luau-worker"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "base64",
  "chrono",
@@ -1228,7 +1228,7 @@ dependencies = [
 
 [[package]]
 name = "restructure"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "ast",
  "by_address",
@@ -1879,7 +1879,7 @@ dependencies = [
 
 [[package]]
 name = "web-server"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 dependencies = [
  "axum",
  "base64",

@@ -9,7 +9,7 @@ use std::path::PathBuf;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 #[derive(Parser, Debug)]
-#[command(about = "Luau bytecode back to Luau source.", version = "V3 Beta", after_help = SINGLE_FILE_USAGE)]
+#[command(about = "Luau bytecode back to Luau source.", version = "V3", after_help = SINGLE_FILE_USAGE)]
 struct Cli {
     #[command(subcommand)]
     command: Command,

@@ -1,6 +1,6 @@
 [package]
 name = "ast"
-version = "3.0.0-beta.1"
+version = "3.0.0"
 edition.workspace = true
 authors.workspace = true
 
