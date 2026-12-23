@@ -571,6 +571,9 @@ pathlib.Path(sys.argv[2]).write_text(texts[hashlib.sha256(pathlib.Path(sys.argv[
             self.assertEqual([(case["id"], case["size"], case["opt"], case["debug"]) for case in generated],
                              [(f"fuzz-{seed}", size, *random.Random(seed).choice(dix.LEVELS)) for seed, size in zip(seeds, (1, 2, 4, 8, 16, 1))])
             self.assertEqual({case["debug"] for case in plan["cases"] if case["suite"] == "emi"}, {0, 1})
+            rng, text = random.Random("7-salt:one__main"), (root / "bench/one/main.luau").read_bytes()
+            variant = dix.mutants(text, Path(plan["tools"]["ast"]["path"]), rng, rng.randint(2, 8))[-1][0]
+            self.assertEqual((out / "work/one__main-emi0.luau").read_bytes(), variant)
             self.assertTrue(any(plan["asked"] in path.read_text() for path in (out / "drivers").glob("*.luau")))
             self.assertNotEqual(plan["asked"], dix.ASKED)
             why = facts["left_out"]
@@ -606,6 +609,20 @@ pathlib.Path(sys.argv[2]).write_text(texts[hashlib.sha256(pathlib.Path(sys.argv[
             self.assertEqual(results["return nil"]["counts"]["real"], dict(wrong=2))
             self.assertEqual(results["return nil"]["scores"]["index"], 0)
             self.assertEqual(results["Source, names v1"]["counts"]["real"], dict(right=2))
+
+            # Nothing is scored when the source itself is wrong: in a program, and in a module, which nobody runs.
+            source = out / "tools/source"
+            for old, new in (("box, 1, 7", "box, 1, 8"), ("first + 1", "first + 2")):
+                shutil.rmtree(source / "rebuilt")
+                for path in source.glob("*.jsonl"):
+                    path.unlink()
+                before = {path: path.read_bytes() for path in source.glob("*.luau")}
+                for path, text in before.items():
+                    path.write_bytes(text.replace(old.encode(), new.encode()))
+                with self.assertRaisesRegex(SystemExit, "source itself"):
+                    stage("score")
+                for path, text in before.items():
+                    path.write_bytes(text)
 
             table.write_bytes(b"{}")  # the table is no part of what was frozen, but the script is
             fake.write_bytes(b"")
