@@ -76,13 +76,22 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     let mut looped = None;
     // Variables of functions the bytecode has one object of.
     let mut fixed = None;
-    let methods: Vec<Expr> = (0..tree.classes.len() as u32).flat_map(|class| tree.methods(class)).map(|id| tree.expr(id)).collect();
-    for at in 1..tree.functions.len() {
-        // Only its class has it.
-        if methods.contains(&Expr::Function(FnId(at as u32))) {
-            continue;
+    // Methods, and with private members all that stands in them, are always new.
+    let mut in_class = vec![false; if tree.classes.is_empty() { 0 } else { tree.functions.len() }];
+    for method in (0..tree.classes.len() as u32).flat_map(|class| tree.methods(class)) {
+        if let Expr::Function(method) = tree.expr(method) {
+            in_class[method.index()] = true;
         }
+    }
+    for at in 1..tree.functions.len() {
         let function = tree.functions[at];
+        if !in_class.is_empty() {
+            in_class[at] |= !tree.first_classes && in_class[function.parent.index()];
+            if in_class[at] {
+                one[at] = false;
+                continue;
+            }
+        }
         let takes = function.captures.range();
         let keeps = |&local: &Local| {
             // One without a name is a class for its private members alone.
