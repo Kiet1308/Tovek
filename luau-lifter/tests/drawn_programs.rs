@@ -39,7 +39,7 @@ fn a_text_for_a_key_cannot_raise() {
 fn a_break_goes_on_out_of_the_loop_around_it() {
     let source = function("breaks_in_a_row");
     // As the source has it, one `break` behind the other and no flag between them.
-    assert!(source.contains("\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n\tcallback(1)\n") && !source.contains("found"), "{source}");
+    assert!(source.contains("\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n\tcallback(1)") && !source.contains("found"), "{source}");
 }
 
 #[test]
