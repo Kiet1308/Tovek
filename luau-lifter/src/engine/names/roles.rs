@@ -331,6 +331,7 @@ impl Namer<'_> {
         let mut shape = Shape { titled: true, axes: true, more, ..Shape::default() };
         let mut said = Said::default();
         let mut argument = Agreed::Unseen;
+        let mut given = Agreed::Unseen;
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
         let (mut optional, mut read, mut texts) = (0, 0, 0);
@@ -338,6 +339,7 @@ impl Namer<'_> {
         let (mut parent, mut like, mut one_of) = (false, Agreed::Unseen, Agreed::Unseen);
         for &used in self.census.uses(local) {
             match used.kind {
+                Kind::Inner if used.slot == uses::ELEMENT => given.note(used.name),
                 Kind::Inner => {
                     shape.inner |= used.slot;
                     // What a constructor is given for an object are its options.
@@ -484,7 +486,7 @@ impl Namer<'_> {
                     }
                 }
                 Kind::Limit => match self.tree.stmts[used.node.index()] {
-                    _ if used.slot == 0 => {}
+                    _ if used.slot == 0 => best.offer(w::start, 30),
                     Stmt::Count { .. } if used.slot == 2 => best.offer(w::step, 30),
                     Stmt::Count { from, step, .. } if self.bare(from) == Expr::Number(1.0) && step == NONE => {
                         best.offer(w::count, 30)
@@ -531,6 +533,15 @@ impl Namer<'_> {
         }
         if let Some(name) = one_of.on().flatten() {
             best.offer(name, 35);
+        }
+        // `label.Image = images[kind]`
+        if let Some(name) = given.on()
+            && let name = self.text(name)
+            && let Ok(one) = self.pool.of_key(name)
+            && !super::state::vague(self.pool, one)
+            && let Some(many) = self.pool.many(one)
+        {
+            best.offer(many, 33);
         }
         if let Some(name) = like.on() {
             best.offer(name, 33);

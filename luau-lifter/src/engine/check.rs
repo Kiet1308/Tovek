@@ -268,7 +268,7 @@ impl Checker<'_, '_> {
         let (ir, plan) = (self.ir, self.plan);
         let work = &mut *self.work;
         macro_rules! anew {
-            ($($name:ident: $value:expr, $count:expr;)+) => {$( work.$name.clear(); work.$name.resize($count, $value); )+};
+            ($($name:ident: $value:expr, $count:expr;)+) => {$( refill(&mut work.$name, $count, $value); )+};
         }
         let blocks = ir.blocks.len();
         anew! {
@@ -290,7 +290,7 @@ impl Checker<'_, '_> {
             tokens, carried, steps, labels, exits, through
         );
         if ir.joins as usize != ir.values.len() {
-            work.place.resize(ir.edges.len(), 0);
+            refill(&mut work.place, ir.edges.len(), 0);
             for block in &ir.blocks {
                 for (at, edge) in ir.into[block.into.range()].iter().enumerate() {
                     work.place[edge.index()] = at as u32;
@@ -364,7 +364,7 @@ impl Checker<'_, '_> {
             }
         }
         if !plan.choices.is_empty() {
-            work.choices.resize(blocks, ChoiceId::NONE);
+            refill(&mut work.choices, blocks, ChoiceId::NONE);
             for (at, choice) in plan.choices.iter().enumerate() {
                 let Some(head) = ir.ops.get(choice.head.index()) else {
                     return self.wrong(Pc(0), "a choice without a test");

@@ -12,8 +12,8 @@ fn function(name: &str) -> String {
 #[test]
 fn what_a_closure_stores_in_has_no_known_kind() {
     let source = function("stored_by_a_closure");
-    assert!(source.contains("\tlocal _ = v2 <= v2\n"), "{source}");
-    assert!(source.contains("v3 and true, not not v3, v2 + 1"), "{source}");
+    assert!(source.contains("\tlocal _ = v <= v\n"), "{source}");
+    assert!(source.contains("v2 and true, not not v2, v + 1"), "{source}");
 }
 
 #[test]
@@ -87,4 +87,31 @@ fn a_closure_gets_a_copy_of_what_is_stored_again() {
 fn what_a_closure_stores_in_is_no_constant_and_no_known_function() {
     let source = function("stored_by_the_handler");
     assert!(source.contains("\tcallback((fn(") && source.ends_with(" ^ 2)))"), "{source}");
+}
+
+/// What the next turn tests goes round with the jump back, and is read once more
+/// where the function ends. Built with `luau-compile --binary -O1 -g0`.
+#[test]
+fn a_chosen_value_that_goes_round_may_be_read_at_the_end() {
+    let bytecode = include_bytes!("fixtures/drawn_without_lines.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\t\tp = if p then Object else {}\n\tuntil count >= 3\n"), "{source}");
+}
+
+#[test]
+fn a_value_chosen_before_a_break_stays_in_its_loop() {
+    let source = function("chosen_before_a_break");
+    assert!(source.contains("= true\n") && source.contains("= false\n") && source.matches("break\n").count() == 2, "{source}");
+}
+
+#[test]
+fn a_return_behind_the_close_of_its_variable_was_written() {
+    let source = function("returns_of_a_shared_variable");
+    assert_eq!(source.matches("return count").count(), 2, "{source}");
+}
+
+#[test]
+fn a_function_whose_register_is_used_again_cannot_be_called() {
+    let source = function("gone_behind_its_arm");
+    assert!(!source.contains("inferred") && source.contains("return Item, Item\n"), "{source}");
 }

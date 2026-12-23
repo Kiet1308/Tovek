@@ -198,6 +198,26 @@ impl Pool {
         camel_case(cut.unwrap_or(text), name)
     }
 
+    /// What a function of the script gives that is only named, not told: `plot`
+    /// of `plotOf`, `rootPart` of `rootPart`.
+    pub fn of_function(&mut self, function: Word) -> Option<Word> {
+        self.once(By::Function, function, |pool, function, name| {
+            let text = ["Of", "For", "_of", "_for"].iter().find_map(|end| function.strip_suffix(end)).unwrap_or(function);
+            // `rgbToLuv`, `deepEqual`, `getid`: a phrase or a verb after all.
+            let phrase = |text: &str| {
+                let word = pool.verb(text);
+                acts(word) || makes(word) || gives(word)
+                    || matches!(&*uncapitalized(text), "to" | "from" | "by" | "with" | "in" | "at" | "and" | "or" | "if" | "equal")
+            };
+            let glued = ["get", "set", "make", "calc", "is", "has", "find", "create", "adjust", "capture", "correct", "prompt", "locate", "fill"]
+                .iter()
+                .any(|verb| text.starts_with(verb));
+            let changes = words(text).next().is_some_and(|first| ["ize", "ise", "ify"].iter().any(|end| first.ends_with(end)));
+            // Nobody says `vec2` for the second of `vec()`.
+            text.len() > 3 && !glued && !changes && !words(text).skip(1).any(phrase) && pool.given(pool.callee(text), name)
+        })
+    }
+
     /// Whether a function is one that is called again for every frame.
     pub fn steps(&self, function: Word) -> bool {
         let mut verbs = words(self.str(function)).map(|word| self.verb(word)).skip_while(|word| *word == w::on);

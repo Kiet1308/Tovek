@@ -14,6 +14,7 @@ use std::{
 };
 
 static DONE: [AtomicUsize; 2] = [const { AtomicUsize::new(0) }; 2];
+static EMPTY: AtomicUsize = AtomicUsize::new(0);
 static SLOWEST: Mutex<(Duration, String)> = Mutex::new((Duration::ZERO, String::new()));
 
 fn number(name: &str, other: u64) -> u64 {
@@ -74,6 +75,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             }
             Ok(source) if bytes != job.bytecode => {
                 DONE[1].fetch_add(1, Relaxed);
+                EMPTY.fetch_add(usize::from(source.source.trim().is_empty()), Relaxed);
                 if let Some(folder) = &folder {
                     std::fs::write(format!("{folder}/{name}-{seed}.luac"), &bytes).expect("a folder");
                     std::fs::write(format!("{folder}/{name}-{seed}.luau"), source.source).expect("a folder");
@@ -88,5 +90,8 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
 pub(super) fn report() -> Option<String> {
     let [all, accepted] = [&DONE[0], &DONE[1]].map(|count| count.swap(0, Relaxed));
     let (time, place) = std::mem::take(&mut *SLOWEST.lock().expect("the time"));
-    (all != 0).then(|| format!("{all} broken files, {accepted} of them accepted; the slowest took {time:?}: {place}"))
+    let empty = EMPTY.swap(0, Relaxed);
+    (all != 0).then(|| {
+        format!("{all} broken files, {accepted} of them accepted, {empty} with nothing in them; the slowest took {time:?}: {place}")
+    })
 }

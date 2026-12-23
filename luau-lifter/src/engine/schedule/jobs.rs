@@ -36,14 +36,15 @@ struct Ready<'a> {
     input: Result<Input<'a>, DecompileFailure>,
 }
 
-// Reservation units, not an RSS guarantee. Include the retained encoding,
-// an allowance for decoded metadata, per-word structures and per-function
-// state. Output strings, allocator page reuse and host stacks are external.
+// Reservation units, not an RSS guarantee: what the largest real scripts added
+// to the working set of a process of their own, about 5 bytes for each of the
+// encoding, 205 for a word and 5 KB for a function. Output strings, allocator
+// page reuse and host stacks are external.
 fn reservation(bytes: usize, expansion: Expansion) -> usize {
     bytes
-        .saturating_mul(4)
-        .saturating_add(expansion.words.saturating_mul(1024))
-        .saturating_add(expansion.instances.saturating_mul(8 << 10))
+        .saturating_mul(5)
+        .saturating_add(expansion.words.saturating_mul(256))
+        .saturating_add(expansion.instances.saturating_mul(6 << 10))
         .saturating_add(64 << 10)
 }
 

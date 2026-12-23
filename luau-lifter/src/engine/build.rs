@@ -66,7 +66,7 @@ enum Open {
     /// `start`: its first draft; `other`: the first of its `else`, once that
     /// is reached.
     If { test: NodeId, head: OpId, arm: BlockId, split: BlockId, after: BlockId, start: usize, other: Option<usize> },
-    Loop { kind: LoopKind, latch: BlockId, start: usize },
+    Loop { kind: LoopKind, head: BlockId, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
     Choice { id: ChoiceId, last: BlockId },
@@ -514,7 +514,7 @@ impl Builder<'_, '_> {
                     self.work.open.pop();
                     self.close_if(test, head, start, other);
                 }
-                Open::Loop { kind, latch, start } => {
+                Open::Loop { kind, latch, start, .. } => {
                     if block <= latch {
                         break;
                     }
@@ -595,7 +595,7 @@ impl Builder<'_, '_> {
                 }
                 self.declare_alone(self.local_of(var));
             }
-            self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
+            self.work.open.push(Open::Loop { kind, head: block, latch, start: self.work.drafts.len() });
         }
     }
 

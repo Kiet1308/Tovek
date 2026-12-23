@@ -346,8 +346,10 @@ impl Builder<'_, '_> {
                 continue;
             }
             let given = self.given(pc);
-            if given & 0xff == 1 {
-                // All values of a pack: no jump gets here with them.
+            let closes = |word: Word| word.code == LOP_CLOSEUPVALS && word.a <= self.ir.code[pc as usize].a;
+            if given & 0xff == 1 || given != END && pc > 0 && closes(self.ir.code[pc as usize - 1]) {
+                // All values of a pack, or some whose registers were just closed: no
+                // jump gets here with them.
                 continue;
             }
             // Those no jump passes from between.

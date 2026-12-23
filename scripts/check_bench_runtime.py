@@ -25,6 +25,8 @@ import tempfile
 import time
 
 CALL_LIMIT = 200_000
+# Looks for the lines of its own source in what it catches.
+LINES = {"tmerror"}
 TIMEOUT = "benchmark runtime timeout"
 
 # Roblox's name for a vector: a decompiler may write one so.
@@ -49,6 +51,10 @@ local function word(x)
     hash = bxor(rotate(hash, 5), x)
     hash = mul(hash * 48271 + 11, 4294967291)
 end
+-- Source positions and addresses are all that may differ between the two runs.
+local function plain(text)
+    return (gsub(gsub(text, "^[%w_@/]*:%d+: ", ""), "0x%x%x%x%x%x%x%x%x+", "0x"))
+end
 local function mix(x)
     local kind = rawtype(x)
     if kind == "number" then
@@ -56,6 +62,7 @@ local function mix(x)
         local a, b = unpack("<I4I4", pack("<d", x))
         word(a) word(b)
     elseif kind == "string" then
+        x = plain(x)
         word(#x)
         for i = 1, min(#x, 64) do word(byte(x, i)) end
     elseif kind == "vector" then
@@ -119,7 +126,7 @@ gcinfo, collectgarbage = function() return 0 end, function() return 0 end
 local function show(...)
     if stopped then return end
     local out = {}
-    for i = 1, rawselect("#", ...) do out[i] = rawtostring((rawselect(i, ...))) end
+    for i = 1, rawselect("#", ...) do out[i] = plain(rawtostring((rawselect(i, ...)))) end
     rawprint("print " .. concat(out, "\t"))
     mixall(...)
 end
@@ -128,8 +135,7 @@ local function finish(label, ok, ...)
     if stopped then return end
     local first = ...
     local kind = rawtype(first)
-    -- Only a source position may differ between the two runs.
-    local text = if kind == "string" then (gsub(first, "^[^\n]-:%d+: ", "")) elseif kind == "number" then first else kind
+    local text = if kind == "string" then plain(first) elseif kind == "number" then first else kind
     mix(text)
     mixall(rawselect(2, ...))
     checkpoint(format("%s ok=%s %s", label, rawtostring(ok), rawtostring(text)))
@@ -155,8 +161,8 @@ def run(command, timeout=60):
     return subprocess.run(command, capture_output=True, timeout=timeout)
 
 
-def compile_chunk(compiler, source, output, level, debug=1):
-    result = run([compiler, "--binary", "--fflags=false", f"-O{level}", f"-g{debug}", source])
+def compile_chunk(compiler, source, output, level, debug=1, flags=("--fflags=false",)):
+    result = run([compiler, "--binary", *flags, f"-O{level}", f"-g{debug}", source])
     if result.returncode or not result.stdout or result.stdout[0] == 0:
         return (result.stderr or result.stdout).decode(errors="replace")[:300]
     output.write_bytes(result.stdout)
@@ -165,7 +171,7 @@ def compile_chunk(compiler, source, output, level, debug=1):
 
 def requirements(path, seen):
     """Collect the sibling modules a program loads, by their unique stem."""
-    for target in re.findall(r"""^[^\n]*?require\(["'](\.{1,2}/[^"']+)["']\)""", path.read_text(encoding="utf-8"), re.M):
+    for target in re.findall(r"""^[^\n]*?require\(["'](\.{1,2}/[^"']+)["']\)""", path.read_text(encoding="utf-8", errors="replace"), re.M):
         module = next((m for ext in (".luau", ".lua") if (m := path.parent / (target + ext)).is_file()), None)
         if module is None or module.stem == "bench_support" or seen.get(module.stem) == module.resolve():
             continue
@@ -231,13 +237,15 @@ def main():
     parser.add_argument("--keep", type=Path, help="retain the inputs, outputs and chunks here")
     parser.add_argument("--only", default="", help="select programs by path substring")
     parser.add_argument("--workers", type=int, default=8)
+    parser.add_argument("--newest", action="store_true", help="a later Luau than the pinned one, with all its features on")
     parser.add_argument("--debug", type=int, default=1, choices=(0, 1, 2),
                         help="debug level of the decompiled programs (the recompiled output keeps 1)")
     args = parser.parse_args()
     files = [p for p in sorted(args.bench.rglob("*")) if p.suffix in (".lua", ".luau")
-             and p.name != "bench_support.lua" and args.only in p.as_posix()]
+             and p.stem not in {"bench_support", *LINES} and args.only in p.as_posix()]
     if not files:
         raise SystemExit("no benchmark programs selected")
+    flags = () if args.newest else ("--fflags=false",)
     with tempfile.TemporaryDirectory() as temporary:
         work = args.keep or Path(temporary)
         work.mkdir(parents=True, exist_ok=True)
@@ -254,7 +262,7 @@ def main():
                     text = DRIVER.replace("LIMIT", str(CALL_LIMIT)).replace("MODULES", key).replace("TRACE", trace)
                     source.write_text(text, encoding="utf-8")
                     drivers[key].append(source.with_suffix(".luaubc"))
-                    if error := compile_chunk(args.compiler, source, drivers[key][-1], 1):
+                    if error := compile_chunk(args.compiler, source, drivers[key][-1], 1, flags=flags):
                         raise SystemExit(error)
             drivers[label(path)] = drivers[key]
         rows = []
@@ -266,7 +274,7 @@ def main():
                 name = label(path)
                 # Some programs intentionally need flags or syntax the pinned compiler rejects.
                 chunk = chunks / (name + ".luaubc")
-                if not compile_chunk(args.compiler, path, chunk, level, args.debug):
+                if not compile_chunk(args.compiler, path, chunk, level, args.debug, flags):
                     chunk.with_suffix(".lua").write_bytes(base64.b64encode(chunk.read_bytes()))
                     jobs.append(name)
             decompiled = run([args.lifter, "decompile-folder", chunks, output, "--key", "1"], timeout=600)
@@ -274,7 +282,7 @@ def main():
                 raise SystemExit(decompiled.stderr.decode(errors="replace")[-2000:])
 
             def rebuild(name):
-                return compile_chunk(args.compiler, output / (name + ".luau"), output / (name + ".luaubc"), level)
+                return compile_chunk(args.compiler, output / (name + ".luau"), output / (name + ".luaubc"), level, flags=flags)
 
             def job(name):
                 row = dict(program=name, level=level)

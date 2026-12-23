@@ -111,6 +111,27 @@ pub(super) struct DiscoveryFailure {
     pub message: String,
 }
 
+fn source_root(src: &Path) -> Result<PathBuf, i32> {
+    match std::fs::canonicalize(src) {
+        Ok(path) if path.is_dir() => return Ok(path),
+        Ok(_) => eprintln!("error: SRC {} is no folder", src.display()),
+        Err(error) => eprintln!("error: cannot access SRC {}: {error}", src.display()),
+    }
+    Err(2)
+}
+
+/// The first output that is one of the inputs: a run would destroy it. Only
+/// folders inside each other can have one.
+pub(super) fn overwritten<'a>(src_root: &Path, out_root: &Path, work: &'a [Work]) -> Option<&'a Path> {
+    let out_root = std::fs::canonicalize(out_root).ok()?;
+    if !out_root.starts_with(src_root) && !src_root.starts_with(&out_root) {
+        return None;
+    }
+    let inputs: HashSet<&Path> = work.iter().map(|item| item.input.as_path()).collect();
+    let destroys = |item: &&Work| std::fs::canonicalize(&item.output).is_ok_and(|output| inputs.contains(output.as_path()));
+    work.iter().find(destroys).map(|item| item.output.as_path())
+}
+
 /// Discover every `*.lua` file under SRC (recursive, sorted), resolve the SRC/OUT
 /// roots, and build the fully-resolved [`Work`] list, with the inputs it could
 /// not include. An error is the exit code of the process.
@@ -127,14 +148,12 @@ pub(super) fn build_work_with_extension(
     // form; OUT may not exist yet, so use `absolute` (no existence requirement,
     // and keeps long paths Windows-safe). This asymmetry is load-bearing — do not
     // "tidy" it to canonicalize both.
-    let src_root = match std::fs::canonicalize(src) {
-        Ok(p) => p,
-        Err(e) => {
-            eprintln!("error: cannot access SRC {}: {e}", src.display());
+    let src_root = source_root(src)?;
+    let out_root = match std::path::absolute(out) {
+        Ok(p) if p.is_file() => {
+            eprintln!("error: OUT {} is a file", out.display());
             return Err(2);
         }
-    };
-    let out_root = match std::path::absolute(out) {
         Ok(p) => p,
         Err(e) => {
             eprintln!("error: invalid OUT {}: {e}", out.display());
@@ -308,13 +327,7 @@ pub(super) fn build_work_from_export_manifest(
     output_extension: &str,
     manifest_path: &Path,
 ) -> Result<(PathBuf, PathBuf, Vec<Work>, ExportManifestInventory), i32> {
-    let src_root = match std::fs::canonicalize(src) {
-        Ok(path) => path,
-        Err(error) => {
-            eprintln!("error: cannot access SRC {}: {error}", src.display());
-            return Err(2);
-        }
-    };
+    let src_root = source_root(src)?;
     if let Err(error) = std::fs::create_dir_all(out) {
         eprintln!("error: cannot create OUT {}: {error}", out.display());
         return Err(2);

@@ -71,7 +71,7 @@ fn a_power_the_vm_computed_keeps_its_last_bit() {
 #[test]
 fn a_function_without_a_name_gets_none_where_names_are_read() {
     outputs(include_bytes!("fixtures/unnamed_functions.luaubc"), |source| {
-        for line in ["local fn = function(_) end", ".field = function(_) end", "function v.named(_) end", "local function name("] {
+        for line in ["local fn = function(_) end", ".field = function(_) end", "function functions.named(_) end", "local function name("] {
             assert!(source.contains(line), "{line} missing:\n{source}");
         }
     });
@@ -83,7 +83,7 @@ fn a_function_without_a_name_gets_none_where_names_are_read() {
 #[test]
 fn a_variable_of_a_loop_body_is_new_on_every_turn() {
     outputs(include_bytes!("fixtures/closed_before_the_loop_returns.luaubc"), |source| {
-        assert!(source.contains("\n\tlocal v2 = i * 2\n\tv[i] = function(p)\n\t\tv2 += p\n"), "{source}");
+        assert!(source.contains("\n\tlocal v = i * 2\n\tfunctions[i] = function(p)\n\t\tv += p\n"), "{source}");
         assert_eq!(source.matches("for i = 1, 3 do\n").count(), 2, "{source}");
     });
 }

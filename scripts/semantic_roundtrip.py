@@ -94,6 +94,7 @@ def main() -> int:
     parser.add_argument("--lifter", required=True, help="luau-lifter executable")
     parser.add_argument("--fixtures", type=pathlib.Path, default=ROOT / "docs/failure_fixtures/semantic_roundtrip")
     parser.add_argument("--bytecode-version", type=int, choices=(9, 12, 14), default=9)
+    parser.add_argument("--newest", action="store_true", help="a later Luau than the pinned one, with all its features on")
     parser.add_argument("--debug-level", type=int, action="append", choices=(0, 1, 2), help="default: 1")
     parser.add_argument("--workers", type=int, default=4)
     parser.add_argument("--keep", type=pathlib.Path, help="directory to keep the work tree in")

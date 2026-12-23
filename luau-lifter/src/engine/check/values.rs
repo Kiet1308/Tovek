@@ -8,6 +8,7 @@
 //! no expression stores into one.
 
 use super::*;
+use crate::engine::program::Codes;
 
 /// The operation and what of it: its operands are read, then it does what it
 /// does, then its result is stored.
@@ -20,8 +21,13 @@ pub(super) const STORED: u32 = 2;
 /// Whether the program has to run an operation as often as the bytecode does.
 /// Jumps are looked at as jumps, and a cell closes with its variable.
 pub(super) fn acts(op: &Op) -> bool {
-    op.effect.acts() && !matches!(op.effect, Effect::Control | Effect::Close(_)) && op.form != Form::Dead
+    let noticed =
+        matches!(op.effect, Effect::Lookup | Effect::Dynamic | Effect::Store | Effect::Call | Effect::WriteUpvalue(_));
+    noticed & (op.form != Form::Dead)
 }
+
+/// Operations of which not all operands are evaluated one after the other.
+static UNLIKE: Codes = Codes::of(&[LOP_AND, LOP_OR, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT]);
 
 /// Whether an assignment has a variable among its targets twice. Which one
 /// is stored last is nothing Luau promises.
@@ -84,21 +90,30 @@ impl Checker<'_, '_> {
             return self.fault(id, "an expression nested deeper than Luau reads");
         }
         self.runs(id)?;
-        self.operands(id)?;
-        let done = match self.ir.op(id).effect {
+        let op = self.ir.op(id);
+        let turned = self.plan.reversed.get(id.index()) == Some(&true);
+        if op.closure.known() | turned | UNLIKE.has(op.code) | self.ir.takes_rest(id) {
+            self.operands(id, op, turned)?;
+        } else {
+            let mut late = false;
+            for (index, at) in op.reads.range().enumerate() {
+                late |= self.operand_at(id, index, at)?;
+            }
+            self.rest(id, op, late)?;
+        }
+        self.depth -= 1;
+        match op.effect {
             Effect::Pure | Effect::Allocate | Effect::Close(_) => Ok(()),
             Effect::ReadUpvalue(_) => self.notices(when(id) + DONE, id),
             // A test of truth is noticed by nobody; the header of a loop may
             // raise or ask for `__iter`.
-            Effect::Control if !matches!(self.ir.op(id).form, Form::For { .. }) => Ok(()),
+            Effect::Control if !matches!(op.form, Form::For { .. }) => Ok(()),
             _ => self.happens(when(id) + DONE, id),
-        };
-        self.depth -= 1;
-        done
+        }
     }
 
-    fn operands(&mut self, id: OpId) -> Proof {
-        let op = self.ir.op(id);
+    /// Operands that do not just stand in a row.
+    fn operands(&mut self, id: OpId, op: &Op, turned: bool) -> Proof {
         if op.closure.known() {
             return self.captured(id);
         }
@@ -114,15 +129,12 @@ impl Checker<'_, '_> {
                     return self.fault(id, "an operand that may not run");
                 }
             }
-            _ if self.plan.reversed.get(id.index()) == Some(&true) => {
-                // `b > a` is `a < b` with the other operand first.
-                if !matches!(op.code, LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE) {
-                    return self.fault(id, "operands that cannot change places");
-                }
+            // `b > a` is `a < b` with the other operand first.
+            LOP_JUMPIFLT | LOP_JUMPIFLE | LOP_JUMPIFNOTLT | LOP_JUMPIFNOTLE => {
                 late |= self.operand(id, 1)?;
                 late |= self.operand(id, 0)?;
             }
-            LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => {
+            _ if !turned && self.ir.takes_rest(id) => {
                 let mut at = 0;
                 while at < op.reads.len() {
                     at = match self.spread(id, at)? {
@@ -134,12 +146,13 @@ impl Checker<'_, '_> {
                     };
                 }
             }
-            _ => {
-                for at in 0..op.reads.len() {
-                    late |= self.operand(id, at)?;
-                }
-            }
+            _ => return self.fault(id, "operands that cannot change places"),
         }
+        self.rest(id, op, late)
+    }
+
+    /// What is behind the operands that have a place each.
+    fn rest(&mut self, id: OpId, op: &Op, late: bool) -> Proof {
         if op.consumes.known() {
             self.open(id)?;
         }
@@ -155,8 +168,8 @@ impl Checker<'_, '_> {
         self.run(producer)
     }
 
-    /// `for ... in f()`: the results of one call that are the rest of the
-    /// operands stand there as one.
+    /// `for ... in f()`, `helper(a, f())`: the results of one call that are the
+    /// rest of the operands stand there as one.
     fn spread(&mut self, id: OpId, at: usize) -> Proof<Option<usize>> {
         let operands = self.plan.operands(self.ir.op(id));
         let Some(maker) = self.ir.maker(operands[at]) else { return Ok(None) };
@@ -174,7 +187,12 @@ impl Checker<'_, '_> {
     /// One operand where it stands. True: it is a variable that is read only
     /// when the operation runs, and that others change.
     pub(super) fn operand(&mut self, id: OpId, index: usize) -> Proof<bool> {
-        let wanted = self.plan.operands(self.ir.op(id))[index];
+        self.operand_at(id, index, self.ir.op(id).reads.range().start + index)
+    }
+
+    /// `at`: its place among all reads.
+    fn operand_at(&mut self, id: OpId, index: usize, at: usize) -> Proof<bool> {
+        let wanted = self.plan.reads[at];
         let var = self.plan.variable[wanted.index()];
         if !var.known() {
             return self.place(wanted, id).map(|()| false);

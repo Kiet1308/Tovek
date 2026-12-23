@@ -468,8 +468,13 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             self.at.site.due = true;
         }
         self.byte(b':');
+        let start = self.out.len();
         self.plain(name);
-        self.arguments(id, List { start: args, len: u32::from(count) }, layout, Place::Alone)
+        self.arguments(id, List { start: args, len: u32::from(count) }, layout, Place::Alone)?;
+        if restored {
+            self.seen(What::Call(id), start);
+        }
+        Ok(())
     }
 
     /// Whether it is called on the result of another method call, and so

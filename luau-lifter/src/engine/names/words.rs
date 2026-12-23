@@ -137,7 +137,7 @@ impl Pool {
     pub fn many(&mut self, name: Word) -> Option<Word> {
         self.once(By::Many, name, |_, name, many| {
             let name = uncounted(name);
-            name.len() >= 3 && !participle(name) && write_plural(name, many)
+            name.len() >= 3 && !participle(name) && !matches!(name, "visible" | "props") && write_plural(name, many)
         })
     }
 
@@ -674,7 +674,11 @@ pub(super) fn write_element(collection: &str, one: &mut String) -> bool {
     if let Some(at) = split("To") && ["Id", "Name", "Key", "Index"].iter().any(|key| base[..at].ends_with(key)) {
         return camel_case(&uncapitalized(&base[at + 2..]), one);
     }
-    let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table"].iter()
+    // `local seedData = SeedData[seed]`
+    if bytes[0].is_ascii_uppercase() && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
+        return camel_case(base, one);
+    }
+    let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table", "Stack", "Queue", "Pool"].iter()
         .find_map(|end| base.strip_suffix(end).filter(|stem| !stem.is_empty() && boundary(stem.len())));
     stem.is_some_and(|stem| {
         write_singular(stem, one) || {
