@@ -80,7 +80,7 @@ fn several_results_take_the_names_the_api_gives_them() {
 #[test]
 fn a_function_keeps_the_name_the_bytecode_gives_it() {
     let source = decompile();
-    assert!(source.contains("\tlocal function clone(instance2)\n"), "{source}");
+    assert!(source.contains("\tlocal function clone(instance)\n"), "{source}");
     assert!(source.contains("\treturn clone(instance.Base), clone(instance.Top)\n"), "{source}");
     assert!(!source.contains("local function clone2"), "{source}");
 }

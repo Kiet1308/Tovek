@@ -80,7 +80,7 @@ fn a_table_its_later_stores_size_prints_empty() {
     let source = decompile(TABLE_SHAPE);
     // Luau sizes `local t = {}` from the stores after it: no `nil` items.
     assert!(source.contains("local function collect(p, p2, p3) -- 2 equivalent calls inferred from this helper\n\tlocal list = {}\n"), "{source}");
-    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result2 = {}\n"), "{source}");
+    assert!(source.contains("local function fill(x) -- 1 equivalent call inferred from this helper\n\tlocal result = {}\n"), "{source}");
     assert!(source.contains("local function shuffled(p) -- 1 equivalent call inferred from this helper\n\tlocal list = {}\n\tlist[2] = p\n"), "{source}");
 }
 

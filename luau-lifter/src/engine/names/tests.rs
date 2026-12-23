@@ -696,6 +696,23 @@ fn guesses_never_hide_each_other() {
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 result result");
 }
 
+/// A function that never reads the variable around it has its own names.
+#[test]
+fn a_function_starts_its_names_anew() {
+    check("local a = x.Part local function f() local b = y.Part print(b) end print(f, a)", "part f part");
+    check("local a = x.Part local function f(b) print(b:IsA(\"BasePart\")) end print(f, a)", "part f part");
+    // It reads that before, or behind, or in a function of its own.
+    for source in [
+        "local a = x.Part local function f() print(a) local b = y.Part print(b) end print(f)",
+        "local a = x.Part local function f() do local b = y.Part print(b) end print(a) end print(f)",
+        "local a = x.Part local function f() g(function() print(a) end) local b = y.Part print(b) end print(f)",
+    ] {
+        check(source, "part f part2");
+    }
+    // The name of a function means the function everywhere.
+    check("local function clone(a) print(a) end local function f() local b = x:Clone() print(b) end print(f)", "clone p f clone2");
+}
+
 #[test]
 fn a_global_keeps_its_name_only_where_it_is_used() {
     check("local a = x.foo print(foo, a)", "foo2");

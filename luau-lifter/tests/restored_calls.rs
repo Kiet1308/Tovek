@@ -181,11 +181,11 @@ fn what_the_compiler_decides_anew_for_each_copy_makes_no_difference() {
     let run = &source[source.find("local function run(").expect("the caller")..];
     for call in [
         // Nobody takes what it returns, so the copies do not load it.
-        "\tsetMuted(true) -- inferred equivalent call\n\tsetMuted(state2.muted) -- inferred equivalent call\n",
+        "\tsetMuted(true) -- inferred equivalent call\n\tsetMuted(state.muted) -- inferred equivalent call\n",
         // `copyOf` is called in `check`, and copied for constants in its copies.
-        "\tcheck(100, \"text\") -- inferred equivalent call\n\tcheck(state2) -- inferred equivalent call\n",
+        "\tcheck(100, \"text\") -- inferred equivalent call\n\tcheck(state) -- inferred equivalent call\n",
         // Nil is what a function gives that returns nothing.
-        "\tstate2.items = clear(state2.items) -- inferred equivalent call\n",
+        "\tstate.items = clear(state.items) -- inferred equivalent call\n",
     ] {
         assert!(run.contains(call), "{call}\n{source}");
     }
