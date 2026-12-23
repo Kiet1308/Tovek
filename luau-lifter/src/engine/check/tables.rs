@@ -8,6 +8,18 @@ use crate::{deserializer::constant::Constant, instruction::Instruction};
 /// So many `nil` can stand between two items of a list.
 const GAP: usize = 255;
 
+/// Whether the store of an entry can be noticed: nobody sees the table yet, but a
+/// key that is nil or no number raises.
+pub(super) fn raises(checker: &Checker<'_, '_>, entry: OpId) -> bool {
+    let op = checker.ir.op(entry);
+    op.code == LOP_SETTABLE
+        && match checker.constant(checker.plan.operands(op)[1]) {
+            None | Some(Plain::Nil) => true,
+            Some(Plain::Number(number)) => f64::from_bits(number).is_nan(),
+            Some(_) => false,
+        }
+}
+
 impl Checker<'_, '_> {
     /// A table constructor, evaluated for an operation behind its last entry.
     /// Nobody can see the table before that: whoever reads it reads this value,
@@ -69,38 +81,36 @@ impl Checker<'_, '_> {
         if late {
             self.late(id, 1)?;
         }
-        // Nobody sees the store, but a key that is nil or no number raises.
-        let raises = self.ir.op(id).code == LOP_SETTABLE
-            && match self.constant(self.plan.operands(self.ir.op(id))[1]) {
-                None | Some(Plain::Nil) => true,
-                Some(Plain::Number(number)) => f64::from_bits(number).is_nan(),
-                Some(_) => false,
-            };
-        if raises { self.happens(values::when(id) + 1, id) } else { Ok(()) }
+        if raises(self, id) { self.happens(values::when(id) + 1, id) } else { Ok(()) }
     }
 
     /// Items of the list, behind `listed` others.
     fn items(&mut self, id: OpId, listed: usize) -> Proof<usize> {
-        let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
-        let first = (first as usize).wrapping_sub(1);
-        if first < listed || first - listed > GAP {
-            return self.fault(id, "a SETLIST index far past the array its constructor fills");
-        }
+        let listed = self.listed(id, listed)?;
         self.runs(id)?;
-        let count = self.ir.op(id).reads.len() - 1;
-        for at in 1..=count {
+        for at in 1..self.ir.op(id).reads.len() {
             self.operand(id, at)?;
         }
         if self.ir.op(id).consumes.known() {
             self.open(id)?;
         }
-        Ok(first + count)
+        Ok(listed)
+    }
+
+    /// How many items there are with those of a SETLIST behind `before` others.
+    pub(super) fn listed(&self, id: OpId, before: usize) -> Proof<usize> {
+        let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
+        let first = (first as usize).wrapping_sub(1);
+        if first < before || first - before > GAP {
+            return self.fault(id, "a SETLIST index far past the array its constructor fills");
+        }
+        Ok(first + self.ir.op(id).reads.len() - 1)
     }
 
     /// The entries of a table made from a template are written in its order, so
     /// they have to be stored in that order. One that is there already can be
     /// stored again: it is written a second time, where it is stored.
-    fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
+    pub(super) fn template(&self, table: OpId, entry: OpId, from: usize) -> Proof<usize> {
         let Some(Constant::String(name)) = self.key(entry) else {
             return self.fault(entry, "an entry the template has no place for");
         };
@@ -135,7 +145,7 @@ impl Checker<'_, '_> {
     /// Luau makes a table as large as its literal says, and `pairs` goes over
     /// it by where the keys lie. So the hash part has to be the one the entries
     /// ask for.
-    fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
+    pub(super) fn sized(&self, table: OpId, entries: &[OpId], keyed: usize) -> Proof {
         let Instruction::BC { b, aux: array, .. } = self.ir.word(table) else { unreachable!("a NEWTABLE") };
         if keyed == 0 {
             return Ok(());

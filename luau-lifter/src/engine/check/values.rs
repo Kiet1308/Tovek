@@ -14,7 +14,7 @@ use super::*;
 pub(super) fn when(op: OpId) -> u32 {
     op.0 * 4
 }
-const DONE: u32 = 1;
+pub(super) const DONE: u32 = 1;
 pub(super) const STORED: u32 = 2;
 
 /// Whether the program has to run an operation as often as the bytecode does.
@@ -250,7 +250,9 @@ impl Checker<'_, '_> {
                 if last != id || !self.plan.variable[made.index()].known() {
                     return Ok(());
                 }
-                self.literal(literal, table, id)?;
+                if !self.is_row(made, id) {
+                    self.literal(literal, table, id)?;
+                }
                 self.name(made, id)?;
                 self.store(made, id)?;
             }
@@ -258,7 +260,7 @@ impl Checker<'_, '_> {
                 if op.writes.is_empty() {
                     return self.fault(id, "a store of nothing");
                 }
-                self.run(id)?;
+                self.perform(id)?;
                 let targets = &self.plan.variable[op.writes.range()];
                 if targets.len() > 1 && twice(targets) {
                     return self.fault(id, "one variable for two results of a call");
@@ -286,11 +288,14 @@ impl Checker<'_, '_> {
                 {
                     return self.fault(id, "an operation that is no statement");
                 }
-                self.run(id)?;
+                self.perform(id)?;
                 self.unnamed(id)?;
             }
             Act::Compound { read } => self.compound(id, read)?,
             Act::Multiple(at) => self.multiple(id, at)?,
+        }
+        if self.row.first <= id {
+            self.begin_row(OpId(id.0 + 1));
         }
         if self.own.known() {
             return self.fault(id, "a function that has itself where it is not stored");
