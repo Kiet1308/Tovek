@@ -926,7 +926,7 @@ fn cmpproto_refuses_inaccurate_source_in_all_modes() {
                             ..Default::default()
                         },
                     ).unwrap_err();
-                    assert!(error.contains("unsupported runtime opcode CMPPROTO"), "{error}");
+                    assert!(error.contains("a CMPPROTO without the call"), "{error}");
                     assert!(error.contains("prototype 0, pc 1"), "{error}");
                 }
             }
