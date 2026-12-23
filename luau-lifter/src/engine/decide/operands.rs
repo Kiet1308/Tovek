@@ -311,7 +311,7 @@ impl Operands {
         if named && plan.acts[maker.expect("it was looked at").index()] == Act::Place {
             return;
         }
-        self.of[value.index()].forced = true;
+        (self.of[value.index()].forced, self.of[value.index()].told) = (true, 0);
         if let Some(maker) = maker {
             plan.acts[maker.index()] = Act::Store;
         }
