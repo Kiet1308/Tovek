@@ -50,6 +50,7 @@ pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
     tree: Tree,
+    print: print::Workspace,
 }
 
 #[derive(Default)]
@@ -194,7 +195,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text
@@ -237,7 +238,7 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build, tree } = work;
+    let Workspace { planner, build, tree, .. } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
