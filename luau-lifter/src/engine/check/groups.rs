@@ -252,10 +252,19 @@ impl Checker<'_, '_> {
             return Ok(());
         }
         let ops = self.ir.blocks[at as usize].ops;
+        self.met += 1;
         self.begin_row(OpId(ops.start));
         self.here = OpId(ops.end - 1);
-        for op in ops.range() {
+        let mut op = ops.start as usize;
+        while op < ops.end as usize {
+            if !self.shares {
+                op = self.along(op, ops.end as usize);
+                if op == ops.end as usize {
+                    break;
+                }
+            }
             let id = OpId(op as u32);
+            self.acting += u32::from(values::acts(self.ir.op(id)));
             if !matches!(self.plan.acts[op], Act::Nothing | Act::Forward) {
                 self.gather(id);
             }
@@ -272,6 +281,7 @@ impl Checker<'_, '_> {
                 return self.fault(id, "a statement inside an expression");
             }
             self.passes(id)?;
+            op += 1;
         }
         Ok(())
     }

@@ -87,8 +87,31 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
                     && local.index() >= top
                     && held.is_none_or(|held| held.index() != at && !one[held.index()])
         };
-        if takes.is_empty() || tree.bindings[takes.clone()].iter().any(keeps) {
-            one[at] = takes.is_empty();
+        if let Some(kept) = tree.bindings[takes.clone()].iter().copied().find(|local| keeps(local)) {
+            // A call that was put back takes the function it calls, and maybe
+            // nothing is left that changes. Where lines tell what was copied,
+            // the compiler copies it again.
+            let calls = !tree.restored.is_empty()
+                && tree.expr_lines.is_empty()
+                && function.parent != FnId(0)
+                && made(tree, &function) == Some(LOP_NEWCLOSURE);
+            let mut changes = !calls;
+            if calls {
+                visit(tree, vec![Part::Block(function.body)], true, &mut |_, expr| {
+                    let Expr::Local(local) = expr else { return };
+                    let holder = holds.get(local.index()).and_then(|held| tree.functions.get(held.index()));
+                    let outside = tree.bindings[takes.clone()].contains(&local)
+                        || holder.is_some_and(|held| held.parent.index() < at);
+                    changes |= outside && keeps(&local);
+                });
+            }
+            one[at] = false;
+            if !changes {
+                named.push((FnId(at as u32), kept));
+            }
+            continue;
+        }
+        if takes.is_empty() {
             continue;
         }
         if made(tree, &function) != Some(LOP_NEWCLOSURE) {

@@ -5,8 +5,7 @@
 //! whether the value has a name of its own, and how much it would add there.
 
 use super::{
-    literals::TABLES,
-    operands::{CLOSE, frame, framed},
+    operands::{CLOSE, FRESH, frame, framed},
     order::*,
     *,
 };
@@ -56,17 +55,17 @@ impl Walk<'_, '_> {
         // the registers and lines matter.
         let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
         if close {
-            if TABLES.has(ir.op(maker).code) && self.reads_badly(maker, reader, value) {
+            if told & FRESH != 0 && self.reads_badly(maker, reader, value) {
                 return None;
             }
             if pending || framed(ir, reader, value) {
-                return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
+                return (self.program.is_exact(self.ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
             return stands;
         }
         // All variables are recorded: this is none.
-        if self.program.exact {
+        if self.program.is_exact(self.ir.proto()) {
             return Some(true);
         }
         let forwards = self.plan.acts[maker.index()] == Act::Forward;

@@ -344,7 +344,17 @@ impl<'a> Compare<'_, 'a, '_> {
         }
         let mut at = self.caller.before(spot.next);
         at.upto += 1;
-        self.contents(at, NOWHERE)
+        let cells = self.contents(at, NOWHERE);
+        // Not what the operation puts there itself: that the function has to
+        // store.
+        let ir = &self.caller.ir;
+        let written = &ir.values[ir.op(spot.next).writes.range()];
+        for (index, &(_, reg)) in self.cells.iter().enumerate() {
+            if written.iter().any(|value| value.reg == reg) {
+                self.now.entries[cells as usize + index] = Entry::Unknown;
+            }
+        }
+        cells
     }
 
     /// The header of a `for` or its step.

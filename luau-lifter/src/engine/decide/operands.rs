@@ -24,7 +24,10 @@ pub(super) const EASY: u8 = 8;
 pub(super) const SEVERAL: u8 = 16;
 /// A MOVE makes it.
 pub(super) const MOVED: u8 = 32;
+/// It is a new table.
+pub(super) const FRESH: u8 = 64;
 
+const TABLES: Ops = Ops::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
 /// Calls and tables may ask for a name, `and` and `or` for another order.
 const HARD: Ops = Ops::of(&[
     LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
@@ -77,6 +80,7 @@ impl Operands {
         plan.acts.resize(ir.ops.len(), Act::Nothing);
         self.moves.clear();
         self.closings.clear();
+        self.tables.clear();
         for block in ir.blocks.iter().filter(|block| block.live) {
             for at in block.ops.range() {
                 let (id, op) = (OpId(at as u32), &ir.ops[at]);
@@ -127,11 +131,17 @@ impl Operands {
                 return Act::Forward;
             }
             of.told = told(ir, op, of);
+            if TABLES.has(op.code) {
+                self.tables.push(id);
+            }
             return Act::Place;
         }
         let needed = of.uses != 0 || value.joined != 0 || of.shared;
         if !needed && !says(ir, id, op) {
             return Act::Nothing;
+        }
+        if TABLES.has(op.code) {
+            self.tables.push(id);
         }
         if is_header(op) {
             of.told = COUNTS;
@@ -275,13 +285,14 @@ fn is_header(op: &Op) -> bool {
 
 /// Bits of [`Reading::told`] for what one operation makes.
 fn told(ir: &Ir<'_>, maker: &Op, of: &Reading) -> u8 {
+    let table = if TABLES.has(maker.code) { FRESH } else { 0 };
     if of.uses != 1 || of.forced {
-        return 0;
+        return table;
     }
     let reader = ir.op(of.reader);
     let close = reader.block == maker.block && reader.code != LOP_MOVE && reader.code != LOP_RETURN;
     let easy = maker.form == Form::Plain && !HARD.has(maker.code);
-    if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
+    table | if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
 }
 
 fn nothing_made(op: &Op) -> Act {
