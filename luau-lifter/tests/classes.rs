@@ -1,7 +1,7 @@
 //! Classes of Luau, bytecode version 100, read as their author wrote them.
 //!
 //! `classes.luau`, `classes_apart.luau` and `classes_named.luau` were compiled with luau 751,
-//! `classes_first.luau` with 736, whose classes have another form:
+//! `classes_first.luau` and `classes_first_small.luau` with 736, whose classes have another form:
 //! `luau-compile --binary -O1 -g1 --fflags=DebugLuauUserDefinedClasses=true`.
 
 use luau_lifter::try_decompile_bytecode_with_options;
@@ -137,6 +137,15 @@ fn methods_of_a_class_that_is_gone_are_still_shown() {
 
 /// Those are seen above their declaration, which has no `local`, and `new`
 /// makes the objects.
+/// Its shape reads as one of the later form as well, but its methods do not fit
+/// that. And its variable is stored in, so every function with it is new anyway.
+#[test]
+fn a_small_class_of_the_first_form_is_none_of_the_other() {
+    let source = text(include_bytes!("fixtures/classes_first_small.luaubc"));
+    has(&source, "\nopen class Sum\n\tpublic left\n\n\tfunction __add(a, _)\n\t\treturn a\n\tend\nend\n");
+    has(&source, "\t\t\treturn Sum.new()\n");
+}
+
 #[test]
 fn the_first_form_of_classes_is_read_too() {
     let source = text(include_bytes!("fixtures/classes_first.luaubc"));

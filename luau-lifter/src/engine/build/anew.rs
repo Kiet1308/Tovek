@@ -98,9 +98,11 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         let takes = function.captures.range();
         let keeps = |&local: &Local| {
             // One without a name is a class for its private members alone.
-            let Some(&Variable { assigned, constant, .. }) = tree.locals.get(local.index()) else { return false };
+            let Some(&Variable { assigned, constant, class, .. }) = tree.locals.get(local.index()) else { return false };
             let held = holds.get(local.index()).filter(|held| held.index() < one.len());
             assigned
+                // The first line of the script stores a nil in it.
+                || tree.first_classes && class != 0
                 || !constant
                     && local.index() >= top
                     && held.is_none_or(|held| held.index() != at && !one[held.index()])
