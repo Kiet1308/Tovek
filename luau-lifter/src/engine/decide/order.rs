@@ -559,13 +559,15 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Whether an operation reads a shared variable at another time than its
     /// position tells: with all operands there what the source copies in between,
-    /// or by a copy from before the others what the source reads in place.
+    /// or by a copy from before the others what the source reads in place, which
+    /// may be a copy of another one.
     fn minds_shared(&self, id: OpId, op: &Op) -> bool {
         let framed = self.has_frame(id, op);
         self.ir.reads[op.reads.range()].iter().enumerate().any(|(index, &read)| {
             let (value, copy) = self.operand(read);
+            let again = |copy| matches!(copy, Some(From::Op(copy)) if self.operand(self.ir.operands(copy)[0]).1.is_some());
             self.plan.var(value).is_some_and(|var| var.shared)
-                && copy.is_none() == (framed && self.ir.copies_operand(id, index))
+                && (copy.is_none() == (framed && self.ir.copies_operand(id, index)) || again(copy))
         })
     }
 

@@ -119,3 +119,27 @@ fn words_that_make_nothing_are_no_arguments() {
     let source = output(include_bytes!("fixtures/combined_words_of_a_fast_call.luaubc"));
     assert!(source.contains("\treturn function()\n\t\tfn2(p) -- inferred equivalent call\n\tend\n"), "{source}");
 }
+
+/// -O0 -g0. What a choice gives may go right into the operation that ends the
+/// function, which has no way on.
+#[test]
+fn a_chosen_operand_goes_to_the_end_of_the_function() {
+    let source = output(include_bytes!("fixtures/combined_choice_handed_to_a_return.luaubc"));
+    assert!(source.contains("\t\tp %= if wide then p2 else Limit\n"), "{source}");
+}
+
+/// -O1 -g1. The walk goes back to the first of several targets, where nothing
+/// waits for a reader yet.
+#[test]
+fn an_assignment_may_be_the_first_thing_taken_back() {
+    let source = output(include_bytes!("fixtures/combined_targets_of_an_assignment.luaubc"));
+    assert!(source.contains("\tprint(v4, v2, v3)\n\tlocal _ = v4 - 0\n"), "{source}");
+}
+
+/// -O2 -g1. A copy of a copy reads the shared variable where the first one does,
+/// which is before the call.
+#[test]
+fn a_copy_of_a_shared_variable_stays_in_front_of_a_call() {
+    let source = output(include_bytes!("fixtures/combined_copy_before_the_closure.luaubc"));
+    assert!(source.contains("local v2 = v\nlocal v3 = { next(), v2, v2 }\n") && source.ends_with("print(#v3)"), "{source}");
+}
