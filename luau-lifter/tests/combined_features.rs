@@ -225,3 +225,11 @@ fn a_store_goes_into_a_call_of_constants() {
     let source = output(include_bytes!("fixtures/combined_store_into_a_call_of_constants.luaubc"));
     assert!(source.contains("\tlocal v = fn(1) -- inferred equivalent call\n\tv[1] = 1\n"), "{source}");
 }
+
+/// -O2 -g0. Nothing leads to where the function is made, so the code around it
+/// has no value for it. It is no function whose calls were copied either.
+#[test]
+fn a_function_in_dead_code_has_no_value() {
+    let source = output(include_bytes!("fixtures/combined_function_in_dead_code.luaubc"));
+    assert!(source.starts_with("print(pcall(function() end))"), "{source}");
+}
