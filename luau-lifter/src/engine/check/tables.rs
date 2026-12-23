@@ -306,8 +306,9 @@ impl Checker<'_, '_> {
                     continue;
                 }
                 let at = ir.op(store).reads.len() - 1;
-                if self.operand(store, at)? {
-                    // Each value has a register of its own before the first store.
+                if self.operand(store, at)? && !ir.op(store).writes.is_empty() {
+                    // What goes to a variable is there before the next value. A
+                    // field gets it from the register when it is stored.
                     let var = plan.variable[plan.operands(ir.op(store))[at].index()];
                     self.notice(var, ir.operands(store)[at], store)?;
                 }
@@ -350,7 +351,7 @@ impl Checker<'_, '_> {
                 self.store(moved(store), store)?;
                 continue;
             }
-            for at in 0..ir.op(store).reads.len() - 1 {
+            for at in 0..ir.op(store).reads.len() {
                 let var = plan.variable[plan.operands(ir.op(store))[at].index()];
                 if var.known() {
                     self.notice(var, ir.operands(store)[at], store)?;

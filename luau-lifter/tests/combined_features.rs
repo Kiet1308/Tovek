@@ -209,3 +209,11 @@ fn an_argument_of_a_fast_call_is_not_read_too_late() {
     let source = output(include_bytes!("fixtures/combined_argument_before_a_change.luaubc"));
     assert!(source.contains("local v2 = count\nprint(bit32.lshift(v2, "), "{source}");
 }
+
+/// -O1 -g1. In `v.Name, v[1] = count, v:step(10)` the field would get what the
+/// call leaves in the variable; here it gets what was there before.
+#[test]
+fn a_field_that_gets_an_older_value_has_a_variable_for_it() {
+    let source = output(include_bytes!("fixtures/combined_field_before_a_change.luaubc"));
+    assert!(source.contains("local name = count\nv.Name, v[1] = name, v:step(10)\n"), "{source}");
+}
