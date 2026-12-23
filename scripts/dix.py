@@ -693,7 +693,8 @@ def collect(args):
 
         def job(sha):
             receipt = folder / (sha + ".json")
-            if receipt.exists():
+            # A busy machine may be why an input took too long: another `collect` tries it again.
+            if receipt.exists() and read(receipt)["status"] != "timeout":
                 return read(receipt)
             chunk, output = args.out / "inputs" / (sha + ".luaubc"), folder / (sha + ".luau")
             if service:

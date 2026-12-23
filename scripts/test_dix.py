@@ -298,9 +298,11 @@ class Rounds(unittest.TestCase):
         with mock.patch.object(dix, "scripts", dict), self.assertRaisesRegex(SystemExit, "scripts"):
             dix.prepare(self.args())
         self.plan()
-        with mock.patch.object(dix, "decompile", return_value=("output", 1)) as run:
+        with mock.patch.object(dix, "decompile", side_effect=[("output", 1), ("timeout", 60), ("output", 1)]) as run:
             dix.collect(self.args())
             self.assertEqual(sorted(call.args[1].stem for call in run.call_args_list), ["1", "2"])  # `b` is left out
+            dix.collect(self.args())
+            self.assertEqual(run.call_args_list[1:], [run.call_args] * 2)  # what took too long is tried again
             for file in (self.tool, self.out / "lib/part.js"):
                 file.write_bytes(b"two")
                 with self.assertRaisesRegex(SystemExit, "freeze"):

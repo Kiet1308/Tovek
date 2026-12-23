@@ -51,8 +51,9 @@ place (per file, without the `prequire` helper all benchmark programs begin with
   still allows a rate of 1.8%.
 - **Ranks are ranges.** Two tools share a rank unless 95% of the draws agree which one is better.
 - *The test is tested.* `check` plants one wrong token in each of some hundred sources and counts how
-  many of these errors the runs notice. That share stands beside Correct. A clean sheet means
-  "no error of the kind the tests see".
+  many of these errors the runs notice. That share stands beside Correct (in a trial round 44% in real
+  programs and 59% in generated ones; some of the rest change nothing). A clean sheet means "no error
+  of the kind the tests see".
 - *Control rows* stand on the board: the source itself (it must get full marks, or scoring stops),
   the source with its names replaced by `v1`, `v2`, the source with its names shuffled, `return nil`
   for every file, and a real tool with junk names added.
@@ -141,7 +142,8 @@ python scripts/dix.py score --out RUN --junk "Mine 1.0"
 python scripts/dix.py board --out RUN
 ```
 
-Every stage can be stopped and started again; it goes on where it was. Without `--labeled` (a second
+Every stage can be stopped and started again; it goes on where it was. `collect` tries inputs that took
+longer than `--timeout` (60 seconds) again each time it is run. Without `--labeled` (a second
 compiler that says which calls it inlined, made by `scripts/inline_oracle.py`) the column of inlined
 calls stays empty.
 
