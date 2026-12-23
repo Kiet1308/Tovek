@@ -17,6 +17,9 @@
 
 use super::*;
 
+/// Luau copies functions that cost no more, whatever they are given.
+const COPIED: usize = 25;
+
 /// Gives each function that stands at several places a variable.
 pub(super) fn once(tree: &mut Tree, again: &mut Vec<FnId>) {
     again.sort_unstable();
@@ -76,22 +79,65 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     let mut looped = None;
     // Variables of functions the bytecode has one object of.
     let mut fixed = None;
+    // Methods, and with private members all that stands in them, are always new.
+    let mut in_class = vec![false; if tree.classes.is_empty() { 0 } else { tree.functions.len() }];
+    for method in (0..tree.classes.len() as u32).flat_map(|class| tree.methods(class)) {
+        if let Expr::Function(method) = tree.expr(method) {
+            in_class[method.index()] = true;
+        }
+    }
     for at in 1..tree.functions.len() {
         let function = tree.functions[at];
+        if !in_class.is_empty() {
+            in_class[at] |= !tree.first_classes && in_class[function.parent.index()];
+            if in_class[at] {
+                one[at] = false;
+                continue;
+            }
+        }
         let takes = function.captures.range();
         let keeps = |&local: &Local| {
-            let Variable { assigned, constant, .. } = tree.locals[local.index()];
+            // One without a name is a class for its private members alone.
+            let Some(&Variable { assigned, constant, .. }) = tree.locals.get(local.index()) else { return false };
             let held = holds.get(local.index()).filter(|held| held.index() < one.len());
             assigned
                 || !constant
                     && local.index() >= top
                     && held.is_none_or(|held| held.index() != at && !one[held.index()])
         };
-        if takes.is_empty() || tree.bindings[takes.clone()].iter().any(keeps) {
-            one[at] = takes.is_empty();
+        if let Some(kept) = tree.bindings[takes.clone()].iter().copied().find(keeps) {
+            // A call that was put back takes the function it calls, and maybe
+            // nothing is left that changes. With lines only what the compiler
+            // copied is a call, and it copies it again.
+            let calls = !tree.restored.is_empty() && tree.expr_lines.is_empty() && function.parent != FnId(0);
+            let mut changes = !calls || made(tree, &function) != Some(LOP_NEWCLOSURE);
+            if !changes {
+                let outside = |local: &Local| {
+                    let holder = holds.get(local.index()).and_then(|held| tree.functions.get(held.index()));
+                    tree.bindings[takes.clone()].contains(local) || holder.is_some_and(|held| held.parent.index() < at)
+                };
+                visit(tree, vec![Part::Block(function.body)], true, &mut |id, expr| {
+                    changes = changes || match expr {
+                        Expr::Local(local) => outside(&local) && keeps(&local),
+                        Expr::Call { .. } => tree.restored.binary_search_by_key(&id, |call| call.0).is_ok_and(|call| {
+                            tree.functions.get(tree.restored[call].1.index()).is_some_and(|called| {
+                                tree.bindings[called.captures.range()].iter().any(keeps) && cost(tree, called.body) <= COPIED
+                            })
+                        }),
+                        _ => false,
+                    };
+                });
+            }
+            one[at] = false;
+            if !changes {
+                named.push((FnId(at as u32), kept));
+            }
             continue;
         }
-        if made(tree, &function) != Some(LOP_NEWCLOSURE) {
+        if takes.is_empty() {
+            continue;
+        }
+        if made(tree, &function) != Some(LOP_NEWCLOSURE) || tree.bindings[takes.clone()].contains(&NO_LOCAL) {
             continue;
         }
         let (words, inside) = looped.get_or_insert_with(|| (folded::loops(program), in_loops(tree)));
@@ -129,7 +175,9 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
             continue;
         }
         let slots = program.slots(ProtoId(function.proto));
-        let changes = tree.bindings[takes].iter().zip(slots).filter(|(local, _)| fixed.binary_search(local).is_err());
+        // What is exported as a function or a class never changes.
+        let changes = tree.bindings[takes].iter().zip(slots);
+        let changes = changes.filter(|(local, _)| fixed.binary_search(local).is_err() && !tree.locals[local.index()].exported);
         // One that its code names, that changed in the source, and rather no
         // function.
         let best = changes.max_by_key(|(local, slot)| {
@@ -184,6 +232,28 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     tree.insert(&added);
 }
 
+/// What a copy of some code costs Luau at the most, loops aside.
+fn cost(tree: &Tree, body: List) -> usize {
+    let mut cost = 0;
+    let mut open = vec![body];
+    while let Some(body) = open.pop() {
+        cost += 2 * body.range().len();
+        open.extend(tree.block(body).iter().flat_map(|&stmt| blocks(tree, stmt)));
+    }
+    visit(tree, vec![Part::Block(body)], false, &mut |_, expr| {
+        cost += match expr {
+            Expr::Table { items } => 10 + items.range().len(),
+            Expr::Function(_) => 10,
+            Expr::Call { count, .. } | Expr::Method { count, .. } => 4 + usize::from(count),
+            Expr::Select { arms, .. } => arms.range().len(),
+            Expr::Field { .. } | Expr::Index { .. } | Expr::Global(_) | Expr::Unary { .. } | Expr::Binary { .. } => 1,
+            Expr::And(list) | Expr::Or(list) => list.range().len(),
+            _ => 0,
+        };
+    });
+    cost
+}
+
 /// The variables that live in a loop of the script.
 fn in_loops(tree: &Tree) -> Vec<Local> {
     let mut inside = Vec::new();
@@ -218,7 +288,7 @@ fn blocks(tree: &Tree, stmt: Stmt) -> Vec<List> {
     }
 }
 
-enum Part {
+pub(super) enum Part {
     Block(List),
     Stmt(usize),
     Expr(Id),
@@ -226,7 +296,7 @@ enum Part {
 
 /// Calls `look` with every expression in some parts of the tree. `functions`:
 /// also with those in functions there.
-fn visit(tree: &Tree, mut open: Vec<Part>, functions: bool, look: &mut impl FnMut(Id, Expr)) {
+pub(super) fn visit(tree: &Tree, mut open: Vec<Part>, functions: bool, look: &mut impl FnMut(Id, Expr)) {
     let all = |list: List| tree.list(list).iter().copied().map(Part::Expr);
     while let Some(part) = open.pop() {
         match part {

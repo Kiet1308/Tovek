@@ -67,7 +67,7 @@ fn a_variable_read_after_a_call_is_not_read_before_it() {
 fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
     outputs(include_bytes!("fixtures/key_read_before_a_call.luaubc"), |source| {
         assert_eq!(source.matches("local key = v\n").count(), 1, "{source}");
-        assert_eq!(source.matches("v2[key] = callback(change)\n").count(), 1, "{source}");
+        assert_eq!(source.matches("dict[key] = callback(change)\n").count(), 1, "{source}");
         assert!(source.contains("\tinner() -- inferred equivalent call\n"), "{source}");
     });
 }
@@ -78,7 +78,7 @@ fn a_key_read_before_a_call_stays_in_its_local_in_an_inlined_function() {
 fn a_value_held_over_a_call_stays_in_its_local_in_an_inlined_function() {
     outputs(include_bytes!("fixtures/value_held_over_a_call.luaubc"), |source| {
         assert!(source.contains("\t\tlocal v2 = v\n\t\tv2.field = callback(change)\n"), "{source}");
-        assert!(source.contains("\t\tlocal v2 = v\n\t\tif v2 < callback(change) then return \"below\" end\n"), "{source}");
+        assert!(source.contains("\t\tlocal v2 = v\n\t\tif callback(change) > v2 then return \"below\" end\n"), "{source}");
         assert_eq!(source.matches("\tinner() -- inferred equivalent call\n").count(), 1, "{source}");
         assert_eq!(source.matches("\treturn inner() -- inferred equivalent call\n").count(), 1, "{source}");
     });

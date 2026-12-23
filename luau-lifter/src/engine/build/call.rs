@@ -5,9 +5,29 @@
 
 use super::*;
 use crate::{builtins, deserializer::constant::Constant, engine::print};
+use rustc_hash::FxHashMap;
 
 /// The builtin that makes a vector.
 const VECTOR: u8 = 54;
+
+/// With the prototype, the function of a call the VM had put a copy beside,
+/// until all functions are there.
+const LATER: u32 = 1 << 31;
+
+/// Find the functions of those calls and count them. What stays without one
+/// calls a function of another script.
+pub(super) fn finish(tree: &mut Tree) {
+    let mut made: FxHashMap<u32, usize> = FxHashMap::default();
+    for (at, function) in tree.functions.iter().enumerate() {
+        made.entry(function.proto).or_insert(at);
+    }
+    for (_, called) in tree.restored.iter_mut().filter(|(_, called)| called.0 & LATER != 0) {
+        *called = made.get(&(called.0 & !LATER)).map_or(NO_FUNCTION, |&at| FnId(at as u32));
+        if let Some(helper) = tree.functions.get_mut(called.index()) {
+            helper.restored += 1;
+        }
+    }
+}
 
 impl Builder<'_, '_> {
     pub(super) fn call(&mut self, id: OpId) -> Id {
@@ -30,14 +50,16 @@ impl Builder<'_, '_> {
             self.tree.args[list.range()][list.len as usize - 1] = one;
         }
         let guarded = self.guarded(id, first);
-        let expr = if op.code == LOP_NAMECALL {
-            let name = self.name(id, value::key_of(Word::from(ir.word(id))));
-            Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }
+        let call = if op.code == LOP_NAMECALL {
+            let name = self.name(id, value::key_of(ir.word(id)));
+            self.push(Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }, lines)
         } else {
-            let marks = CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), single: false };
-            Expr::Call { callee: first, args: list.start, count, marks }
+            // The word above says that the source has no parentheses.
+            let constructs = id.0 != 0 && ir.word(OpId(id.0 - 1)).code == LOP_FINCONSTRUCT;
+            let marks =
+                CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), constructs, single: false };
+            self.push(Expr::Call { callee: first, args: list.start, count, marks }, lines)
         };
-        let call = self.push(expr, lines);
         self.tree.restored.extend(guarded.map(|function| (call, function)));
         // Any other call takes it as it was.
         if let Some(last) = shown
@@ -49,7 +71,8 @@ impl Builder<'_, '_> {
         call
     }
 
-    /// The function of a call the VM had put a copy beside.
+    /// The function of a call the VM had put a copy beside. It may be made
+    /// later: [`Workspace::finish`] looks for it.
     fn guarded(&mut self, id: OpId, callee: Id) -> Option<FnId> {
         let calls = &self.program.guarded;
         if calls.is_empty() {
@@ -59,11 +82,11 @@ impl Builder<'_, '_> {
         let proto = calls[calls.binary_search_by_key(&at, |call| (call.caller, call.pc)).ok()?].callee;
         // Two functions with the same code do the same: a copy fits both.
         let code = |proto: usize| &self.program.chunk.functions[proto].instructions;
-        if self.known(callee).is_some_and(|known| known.index() != proto && code(known.index()) != code(proto)) {
+        let known = self.known(callee).map(ProtoId::index);
+        if known.is_some_and(|known| proto.is_none_or(|proto| known != proto && code(known) != code(proto))) {
             self.fail(id, "a copy of another function than the one that is called");
         }
-        let function = self.tree.functions.iter().position(|function| function.proto as usize == proto);
-        Some(FnId(function.unwrap_or(0) as u32))
+        Some(known.or(proto).map_or(NO_FUNCTION, |proto| FnId(LATER | proto as u32)))
     }
 
     /// A call put back over the copy of the function.
@@ -77,12 +100,18 @@ impl Builder<'_, '_> {
         }
         let base = self.work.list.len();
         let mut read = usize::from(matches!(call.callee, Callee::Made(_)));
+        // All results of a call are one expression where they stand.
+        let mut several = false;
         for argument in &call.arguments {
             let expr = match *argument {
                 Place::Made { .. } | Place::Entered { .. } => {
                     let id = self.read(id, read);
                     read += 1;
-                    self.work.list.push(id);
+                    if self.work.list[base..].last() == Some(&id) && self.gives_many(id) {
+                        several = true;
+                    } else {
+                        self.work.list.push(id);
+                    }
                     continue;
                 }
                 Place::Nil | Place::Nothing | Place::Unsaid => Expr::Nil,
@@ -109,7 +138,7 @@ impl Builder<'_, '_> {
         {
             self.work.list.pop();
         }
-        self.cut_last(base, Some((id, callee)), call.arguments.last() == Some(&Place::Rest));
+        self.cut_last(base, Some((id, callee)), several || call.arguments.last() == Some(&Place::Rest));
         let list = self.take_list(base);
         let marks = CallMarks { restored: true, single: call.exact && call.results.len() == 1, ..CallMarks::default() };
         let expr = Expr::Call { callee, args: list.start, count: list.len as u16, marks };
@@ -179,6 +208,8 @@ impl Builder<'_, '_> {
         match self.tree.expr(call) {
             Expr::Call { callee, marks, .. } => {
                 marks.single
+                    // An object.
+                    || self.called_by(callee) == CLASS
                     || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
                     || self.library(callee).is_some_and(builtins::gives_one)
             }
@@ -193,7 +224,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn bytes(&self, text: Text) -> &[u8] {
-        self.program.chunk.string_table[text.index()]
+        self.tree.text(&self.program.chunk.string_table, text)
     }
 
     /// The path of a library function that nobody can replace; the library is
@@ -254,7 +285,7 @@ impl Builder<'_, '_> {
         if ir.op(maker).code != LOP_GETIMPORT {
             return None;
         }
-        let path = Word::from(ir.word(maker)).aux;
+        let path = ir.word(maker).aux;
         let name = |at: u32| match ir.constants.get((path >> (20 - 10 * at)) as usize & 1023) {
             Some(&Constant::String(name)) => program.string(name),
             _ => None,

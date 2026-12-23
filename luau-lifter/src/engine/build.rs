@@ -11,6 +11,7 @@
 mod anew;
 mod call;
 mod closure;
+mod exports;
 mod folded;
 mod hints;
 mod lines;
@@ -25,7 +26,7 @@ mod value;
 
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
-use crate::op_code::OpCode::*;
+use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 
 /// A statement of a block that is still open.
 #[derive(Clone, Copy, Debug)]
@@ -66,7 +67,7 @@ enum Open {
     /// `start`: its first draft; `other`: the first of its `else`, once that
     /// is reached.
     If { test: NodeId, head: OpId, arm: BlockId, split: BlockId, after: BlockId, start: usize, other: Option<usize> },
-    Loop { kind: LoopKind, latch: BlockId, start: usize },
+    Loop { kind: LoopKind, head: BlockId, latch: BlockId, start: usize },
     /// The loop variables are those the header writes.
     For { header: OpId, latch: BlockId, start: usize, values: List },
     Choice { id: ChoiceId, last: BlockId },
@@ -123,13 +124,14 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// How long the arrays of a tree are.
-struct Mark([usize; 11]);
+struct Mark([usize; 13]);
 
 impl Mark {
     fn of(tree: &Tree) -> Self {
         Self([
             tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
             tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
+            tree.classes.len(), tree.members.len(),
         ])
     }
 
@@ -139,7 +141,7 @@ impl Mark {
 
     /// Takes everything out again that was written since.
     fn restore(&self, tree: &mut Tree, work: &mut Workspace) {
-        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
+        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts, classes, members] = self.0;
         tree.exprs.truncate(exprs);
         tree.expr_lines.truncate(exprs);
         tree.args.truncate(args);
@@ -153,6 +155,8 @@ impl Mark {
         tree.functions.truncate(functions);
         tree.vectors.truncate(vectors);
         tree.texts.truncate(texts);
+        tree.classes.truncate(classes);
+        tree.members.truncate(members);
         tree.restored.truncate(tree.restored.partition_point(|&(call, _)| (call.0 as usize) < exprs));
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
@@ -175,9 +179,11 @@ impl Counts {
     fn of(&mut self, ir: &Ir, plan: &Plan, var: VarId) -> (u32, u32) {
         if !std::mem::replace(&mut self.known, true) {
             self.all.clear();
-            self.all.resize(plan.vars.len(), (0, 0));
-            for (variable, value) in plan.variable.iter().zip(&ir.values).filter(|(variable, _)| variable.known()) {
-                let (stores, reads) = &mut self.all[variable.index()];
+            // The last place takes those without a variable.
+            let none = plan.vars.len();
+            self.all.resize(none + 1, (0, 0));
+            for (variable, value) in plan.variable.iter().zip(&ir.values) {
+                let (stores, reads) = &mut self.all[variable.index().min(none)];
                 *stores += 1;
                 *reads += value.reads;
             }
@@ -187,6 +193,8 @@ impl Counts {
 }
 
 const NO_FUNCTION: FnId = FnId(u32::MAX);
+/// In the place of the function a variable holds: a class.
+const CLASS: FnId = FnId(u32::MAX - 2);
 const NO_LOCAL: Local = Local(u32::MAX);
 
 impl Workspace {
@@ -203,12 +211,17 @@ impl Workspace {
         self.again.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
+        tree.first_classes = program.chunk.first_classes;
         tree.begin(program.distinct_lines != 0);
     }
 
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        if !program.guarded.is_empty() {
+            call::finish(tree);
+        }
+        exports::find(program, tree);
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
@@ -227,23 +240,24 @@ pub(super) struct Builder<'x, 'a> {
     first: Local,
     /// Whether closures share any.
     shares: bool,
-    /// The word the statement being read begins at, and lines it has beside
-    /// those of its words.
+    /// The word the statement being read begins at, and the lines of it so far.
     since: u32,
     more: Lines,
-    /// How far the walk is.
+    /// How far the walk is, and the lines of that operation.
     op: OpId,
+    here: Lines,
     next_before: usize,
     next_scope: usize,
     /// The next operation that one of these two or the end of the innermost
     /// scope waits for.
     next_start: u32,
     next_close: u32,
-    /// Whether every word has its own line: no function was copied here, and
-    /// control gets everywhere.
-    plain: bool,
     next_loop: usize,
     next_tail: usize,
+    /// Classes that no statement has taken yet.
+    classes: u32,
+    /// See [`Ir::free_after`].
+    next_free: usize,
     fault: Option<Fault>,
 }
 
@@ -271,13 +285,15 @@ pub(in crate::engine) fn function<'a>(
         since: 0,
         more: Lines::default(),
         op: OpId(0),
+        here: Lines::default(),
         next_before: 0,
         next_scope: 0,
         next_start: 0,
         next_close: u32::MAX,
-        plain: ir.foreign.is_empty() && ir.blocks.iter().all(|block| block.live),
         next_loop: 0,
         next_tail: 0,
+        classes: 0,
+        next_free: 0,
         fault: None,
     };
     builder.start();
@@ -286,6 +302,9 @@ pub(in crate::engine) fn function<'a>(
     }
     builder.enter(BlockId(ir.blocks.len() as u32));
     let body = builder.close_block(0, Around::Function);
+    if builder.classes != 0 {
+        builder.fail(OpId(0), "a class where no source has one");
+    }
     if let Some(fault) = builder.fault {
         mark.restore(tree, work);
         return Err(fault);
@@ -296,7 +315,9 @@ pub(in crate::engine) fn function<'a>(
     tree.functions[function.index()].body = body;
     let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
     for &(_, called) in &tree.restored[calls..] {
-        tree.functions[called.index()].restored += 1;
+        if let Some(helper) = tree.functions.get_mut(called.index()) {
+            helper.restored += 1;
+        }
     }
     Ok(())
 }
@@ -338,6 +359,17 @@ impl Builder<'_, '_> {
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
             }
         }
+        if program.chunk.first_classes && program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
+            for op in ir.ops.iter().filter(|op| op.code == LOP_NEWCLASS && !op.writes.is_empty()) {
+                let var = plan.variable[op.writes.start as usize];
+                if let Some(Constant::ClassShape(shape)) = ir.constants.get(ir.code[op.pc.index()].aux as usize)
+                    && var.known()
+                    && let Some(&Constant::String(name)) = ir.constants.get(shape.name)
+                {
+                    self.tree.locals[self.first.index() + var.index()].class = name as u32;
+                }
+            }
+        }
         for &Named { pc, .. } in ir.called {
             let made = ir.op(ir.by_pc[pc.index()]);
             if !made.closure.known()
@@ -374,7 +406,9 @@ impl Builder<'_, '_> {
             // A script has no list to name them in.
             let all = self.tree.leaf(Expr::VarArg);
             let values = self.list(&[all]);
-            self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
+            let stmt = Stmt::Declare { names: parameters, values };
+            let row = self.tree.row(stmt, Lines::default());
+            self.work.drafts.push(Draft { stmt, row, span: Lines::default(), size: 1, leaves: false });
         }
         self.hint();
     }
@@ -418,7 +452,12 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
+            self.here = match self.ir.free_after(op, &mut self.next_free) {
+                Some((first, last)) => Lines { first, last },
+                None => self.lines_as_recorded(op),
+            };
             self.op = op;
+            self.more.include(self.here);
             if at >= self.next_start {
                 self.begin_statement(op);
             }
@@ -453,6 +492,10 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn declare_alone(&mut self, local: Local) {
+        if self.tree.locals[local.index()].class != 0 && self.tree.first_classes {
+            // The class declares it, for the code above as well.
+            return;
+        }
         let names = self.names(&[local]);
         // It is on no line of its own that anything tells.
         self.work.drafts.push(Draft {
@@ -511,7 +554,7 @@ impl Builder<'_, '_> {
                     self.work.open.pop();
                     self.close_if(test, head, start, other);
                 }
-                Open::Loop { kind, latch, start } => {
+                Open::Loop { kind, latch, start, .. } => {
                     if block <= latch {
                         break;
                     }
@@ -592,7 +635,7 @@ impl Builder<'_, '_> {
                 }
                 self.declare_alone(self.local_of(var));
             }
-            self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
+            self.work.open.push(Open::Loop { kind, head: block, latch, start: self.work.drafts.len() });
         }
     }
 
@@ -845,7 +888,7 @@ impl Builder<'_, '_> {
     /// that it is told apart where it is made.
     #[inline(always)]
     pub(super) fn draft(&mut self, stmt: Stmt, mut lines: Lines, size: u32, leaves: bool) {
-        let mut span = self.seen();
+        let mut span = self.more;
         self.begins(self.ir.op(self.op).end);
         span.include(lines);
         // A call put back stands somewhere below the statement before it.
@@ -858,6 +901,7 @@ impl Builder<'_, '_> {
         self.work.drafts.push(Draft { stmt, row, span, size, leaves });
     }
 
+    #[inline(always)]
     pub(super) fn push(&mut self, expr: Expr, lines: Lines) -> Id {
         self.tree.push(expr, lines)
     }
@@ -904,36 +948,29 @@ impl Builder<'_, '_> {
         if self.ir.foreign.is_empty() { self.ir.recorded(op) } else { self.ir.about(op).0 }
     }
 
-    /// The lines of the operations of the statement so far.
-    fn seen(&self) -> Lines {
-        let end = self.ir.op(self.op).end.0;
-        let mut lines = self.more;
-        if self.since >= end || self.ir.lines.is_empty() {
-        } else if self.plain {
-            lines.include(Lines::of(self.ir.lines, self.since as usize..end as usize));
-        } else {
-            for op in (self.ir.by_pc[self.since as usize].0..=self.op.0).map(OpId) {
-                if self.ir.block(self.ir.op(op).block).live {
-                    lines.include(self.lines(op));
-                }
-            }
-        }
-        lines
+    /// The lines of the words of an operation. Most ask for the one at hand.
+    pub(super) fn lines(&self, op: OpId) -> Lines {
+        if op == self.op { self.here } else { self.lines_of(op) }
     }
 
-    /// The lines of the words of an operation.
-    pub(super) fn lines(&self, op: OpId) -> Lines {
+    fn lines_of(&self, op: OpId) -> Lines {
+        match self.ir.free(op) {
+            Some((first, last)) => Lines { first, last },
+            None => self.lines_as_recorded(op),
+        }
+    }
+
+    /// Inlined for the walk, which asks for every operation.
+    #[inline(always)]
+    fn lines_as_recorded(&self, op: OpId) -> Lines {
         if self.ir.lines.is_empty() {
             return Lines::default();
-        }
-        if !self.ir.foreign.is_empty() && self.ir.line(op) == 0 {
-            let (first, last) = self.ir.about(op);
-            return Lines { first, last };
         }
         // The words of one instruction have one line, and what stands between
         // the first and the last of several lies between them.
         let op = self.ir.op(op);
-        let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
+        let words = &self.ir.lines[op.pc.index()..op.end.index()];
+        let (Some(&first), Some(&last)) = (words.first(), words.last()) else { return Lines::default() };
         let mut lines = Lines::at(first);
         lines.include(Lines::at(last));
         lines

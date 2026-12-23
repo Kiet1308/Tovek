@@ -23,6 +23,14 @@ pub(super) fn number(constant: &Constant) -> bool {
     }
 }
 
+const LOADS: Ops = Ops::of(&[
+    LOP_MOVE, LOP_LOADNIL, LOP_LOADB, LOP_LOADN, LOP_LOADK, LOP_LOADKX, LOP_GETIMPORT, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_GETTABLEKS,
+    LOP_GETUDATAKS, LOP_GETVARARGS,
+]);
+
+/// The number of `bit32.extract` with two constants among the builtins.
+const EXTRACT_BOTH: u8 = 59;
+
 /// The function a register holds for a generic loop to be prepared over: the
 /// import word of a GETIMPORT, or the constant a GETGLOBAL names. A function
 /// with over 1023 constants cannot encode the name in an import.
@@ -38,7 +46,11 @@ impl<'c> Walk<'c> {
     /// its frame.
     #[inline(always)]
     pub(super) fn method(&mut self, pc: usize, name: usize) -> Checked<()> {
-        if let Some(known) = name.checked_sub(1).map(|at| &mut self.facts.globals[at]) {
+        if let Some(at) = name.checked_sub(1) {
+            let Some(known) = self.facts.globals.get_mut(at) else {
+                // A private one, that will get a name.
+                return Ok(());
+            };
             if *known & METHOD == 0 && is_name(self.chunk.string_table[name - 1]) {
                 *known |= METHOD;
             }
@@ -53,6 +65,15 @@ impl<'c> Walk<'c> {
     /// otherwise the call after it: source names one function for both, the
     /// builtin's.
     pub(super) fn fast_call(&self, pc: usize, word: Word) -> Checked<()> {
+        if !self.only_loads(pc, word) {
+            return Err(self.error(pc, "fast path of a call"));
+        }
+        if self.reads_others(pc, word) {
+            return Err(refused(format!(
+                "a builtin call that is given other arguments than its fast path at prototype {}, pc {pc}",
+                self.id
+            )));
+        }
         let paths = if word.code == LOP_FASTPCALL {
             [&["pcall"][..], &["xpcall"][..]].get(usize::from(word.a)).copied()
         } else {
@@ -69,6 +90,81 @@ impl<'c> Walk<'c> {
             return Ok(());
         }
         Err(refused(format!("a builtin call names another function ({}) at prototype {}, pc {pc}", dotted(&names), self.id)))
+    }
+
+    /// Whether a call follows, and before it nothing but the loads of what it
+    /// calls and passes: the fast path leaves that out. What it calls is one.
+    fn only_loads(&self, pc: usize, word: Word) -> bool {
+        let call = pc + 1 + usize::from(word.c);
+        let Some(&Word { code: LOP_CALL | LOP_CALLFB, a: callee, .. }) = self.code.get(call) else { return false };
+        let mut at = pc + 1 + usize::from(word.code.has_aux());
+        let mut named = false;
+        while at < call {
+            match self.code.get(at) {
+                Some(next) if LOADS.has(next.code) && (next.code, next.c != 0) != (LOP_LOADB, true) => {
+                    named |= next.a == callee;
+                    at += 1 + usize::from(next.code.has_aux());
+                }
+                _ => return false,
+            }
+        }
+        at == call && named
+    }
+
+    /// Whether the fast path of a builtin takes registers or a constant that the
+    /// call behind it does not pass. The VM runs the first, and source the second.
+    fn reads_others(&self, pc: usize, word: Word) -> bool {
+        let Word { b, aux, .. } = word;
+        let (registers, constant) = match word.code {
+            LOP_FASTCALL1 => ([b, 0, 0], None),
+            LOP_FASTCALL2 => ([b, aux as u8, 0], None),
+            LOP_FASTCALL2K => ([b, 0, 0], Some(aux as usize)),
+            LOP_FASTCALL3 => ([b, aux as u8, (aux >> 8) as u8], None),
+            _ => return false,
+        };
+        let count = match word.code {
+            LOP_FASTCALL2 => 2,
+            LOP_FASTCALL3 => 3,
+            _ => 1,
+        };
+        let call = pc + 1 + usize::from(word.c);
+        let Some(plain) = self.code.get(call) else { return false };
+        let first = plain.a.wrapping_add(1);
+        // What each argument was copied from; none if it is made there.
+        let mut passed = [0, 1, 2].map(|at: u8| Some(first.wrapping_add(at)));
+        let mut numbers = [None; 3];
+        let number = |at: usize| match self.function.constants.get(at) {
+            Some(&Constant::Number(number)) => Some(number),
+            _ => None,
+        };
+        let mut at = pc + 1 + usize::from(word.code.has_aux());
+        while at < call {
+            let next = self.code[at];
+            let index = usize::from(next.a.wrapping_sub(first));
+            if let Some(passed) = passed.get_mut(index) {
+                *passed = (next.code == LOP_MOVE).then_some(next.b);
+                numbers[index] = match next.code {
+                    LOP_LOADN => Some(f64::from(next.d())),
+                    LOP_LOADK => number(next.d() as usize),
+                    LOP_LOADKX => number(next.aux as usize),
+                    _ => None,
+                };
+            }
+            at += 1 + usize::from(next.code.has_aux());
+        }
+        let given = if plain.b == 0 { 3 } else { usize::from(plain.b) - 1 };
+        let other = passed[..given.min(count)].iter().zip(registers).any(|(passed, register)| passed.is_some_and(|passed| passed != register));
+        let loaded = match (word.a, numbers) {
+            // `bit32.extract(x, 8, 4)` has both in one, as the compiler puts them
+            // together where they are too large for that, too.
+            (EXTRACT_BOTH, [_, Some(field), Some(width)]) => {
+                Some(f64::from(field as i32 | (width as i32).wrapping_sub(1).wrapping_shl(5)))
+            }
+            (EXTRACT_BOTH, _) => None,
+            (_, [_, loaded, _]) => loaded,
+        };
+        let folded = constant.and_then(number);
+        other || matches!((folded, loaded), (Some(folded), Some(loaded)) if folded.to_bits() != loaded.to_bits())
     }
 
     /// The names the fallback call of a builtin reads: an import, and the fields

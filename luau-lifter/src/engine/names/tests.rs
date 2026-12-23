@@ -35,9 +35,12 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,
         userdata_type_names: Vec::new(),
+        classes: Vec::new(),
+        first_classes: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default());
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default())
+        .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
@@ -119,7 +122,7 @@ fn a_letter_a_time_and_a_place_say_what_they_are() {
         ("local a = x() local b = y() print(a + Vector3.new(1, 2, 3), b + Vector3.new(1, 2, 3))", "vector vector_2"),
         ("local a = Util.Sound:Play(\"Slash\") print(a)", "sound"),
         ("local a = Audio.PlaySound(1) print(a)", "sound"),
-        ("local a, b = x.go() if a then print(b) end", "success v"),
+        ("local a, b = x.go() if a then print(b) end", "success result"),
         ("local a = { Value = 0, Active = false } a.Value = 1 print(a.Value)", "state"),
         // What stands in for a track that is not there.
         ("local a if x then a = y:LoadAnimation(z) else a = { Play = 1 } end print(a)", "track"),
@@ -178,6 +181,8 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = x.CharacterAdded:Wait() print(a)", "character"),
         ("local a = Instance.new(\"Part\") print(a)", "part"),
         ("local a = Color3.fromRGB(1, 2, 3) print(a)", "color"),
+        ("local a, b = Color3.fromRGB(255, 255, 255), Color3.new() local c = f() and a or b print(a, b, c)", "white black color"),
+        ("local a, b = Color3.new(1, 0.5, 0), Color3.fromRGB(255, 255, 0) print(a, b)", "color yellow"),
         ("local a = Vector2.new(1, 2) local b = Vector2.new(3, 4) print(a, b)", "vector2 vector2_2"),
         ("local a = tonumber(x.PlaceId) print(a)", "placeId"),
         ("local a = tonumber(\"5\", 16) print(a)", "v"),
@@ -403,6 +408,13 @@ fn variables_that_change_have_a_role() {
         ("local a local function f(b) if b.Speed ~= a then a = b.Speed end end f()", "speed f p"),
         ("local a sig.Stopped:Once(function() a = true end) print(a)", "stopped"),
         ("local a = false local function f() if a then return end a = true wait(1) a = false end f()", "debounce f"),
+        ("local a = false local function f() if a then return end a = true end f()", "done f"),
+        ("local a = false task.spawn(function() x() a = true end) while not a do wait() end", "done"),
+        ("local a = true task.spawn(function() while a do wait() end end) wait(5) a = false", "running"),
+        ("local a = true while a do a = false for i = 1, 3 do if x(i) then a = true end end end", "changed i"),
+        ("local a = true for i = 1, 3 do if not a then x(\",\") end x(i) a = false end", "first i"),
+        // All of them passed: it is not tested before it is stored.
+        ("local a = true for i = 1, 3 do if not x(i) then a = false end end if a then x() end", "flag i"),
         ("local a = true local function f() if a then print(1) end end function g() a = false end f()", "flag f"),
     ]);
 }
@@ -425,11 +437,11 @@ fn tables_are_named_by_what_is_in_them() {
         ),
         ("local a = {} for b in x do a[b.Id] = true end print(a)", "idSet k"),
         ("local a = {} a[1] = x.Touched:Connect(f) a[2] = y.Ended:Connect(f) print(a)", "connections"),
-        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "v"),
+        ("local a = {} a[1] = x.Touched:Connect(f) a[2] = 5 print(a)", "list"),
         ("local a = { Name = \"Sword\" } print(a)", "sword"),
         ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
         ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
-        ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "v k"),
+        ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "list k"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),
@@ -516,7 +528,7 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("function f(a) for _, b in ipairs(a) do print(b) end end", "list _ item"),
         ("function f(a) a = a or {} print(a) end", "options"),
         ("function f(a) return { a.Rate or 60, a.Loop or false } end", "options"),
-        ("local a = {} function a.new(b) return { rate = b.rate, loop = b.loop } end", "v options"),
+        ("local a = {} function a.new(b) return { rate = b.rate, loop = b.loop } end", "class options"),
         ("function f(a) return { rate = a.rate, loop = a.loop } end", "p"),
         ("function f(a) print(a.text, table.unpack(a)) end", "p"),
         ("function f(a) print(a.n, table.unpack(a)) end", "list"),
@@ -600,7 +612,7 @@ fn calls_name_parameters() {
         ("local function f(a) print(a) end f(x.PetData) f(y.PetData)", "f petData"),
         ("local function f(a) print(a) end f(x.PetData) f(y.Other)", "f p"),
         ("local function f(a) print(a) end f(x.OldTrack) f(y.NewTrack)", "f track"),
-        ("local a = {} function a.f(b) print(b) end a.f(x.Track) local b = {} function b.f(c) print(c) end", "v track v2 p"),
+        ("local a = {} function a.f(b) print(b) end a.f(x.Track) local b = {} function b.f(c) print(c) end", "functions track functions2 p"),
         ("local function f(a) print(a) end f(x.PetData) f(g())", "f p"),
         // What was put back does not speak against what was written.
         ("local function f(a) print(a) end f(x.PetData) f!(y.Other)", "f petData"),
@@ -888,7 +900,7 @@ fn what_cannot_be_self() {
     check_methods("local T = {} function T.m(a) a.x = 1 print(self) end", "");
     // A method inside that uses the outer object.
     check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
-    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "v self p");
+    check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "functions self p");
     // No colon can stand before a computed place, nor in a table.
     check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
     check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
@@ -909,7 +921,7 @@ fn a_written_self_keeps_its_dot() {
     let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
     assert_eq!(methods(LBC_TYPE_TABLE), "m");
     assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "v self x");
+    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "functions self x");
 }
 
 // ---- types
@@ -963,4 +975,80 @@ fn results_are_typed_only_if_every_way_out_proves_it() {
     // Somebody else's functions prove nothing.
     check_returns("function f(a) return math.floor(a) end math = x", "");
     check_returns("function f(a) return math.floor(a) end getfenv()", "");
+}
+
+/// Nothing says what these hold: the kind of a table still tells it apart from
+/// a number, and so does what a loop or a field calls the things in it.
+#[test]
+fn a_table_nothing_names_is_called_by_its_kind() {
+    check_all(&[
+        ("local a = { 38, 32 } print(a[f()])", "list"),
+        ("local a = table.freeze({ 1, 2 }) print(a[f()])", "list"),
+        ("local a = { 0.1, 0.4 } x.Transparency = a[f()]", "transparencies"),
+        ("local a = { Cat = \"1\", Dog = \"2\" } x.Image = a[f()] or \"3\"", "images"),
+        ("local a = { \"Top\", \"Left\" } for _, b in a do x[b].f() end", "keys _ key"),
+        ("local a = { x.f(), 1 } for _, b in a do print(b.z) end", "list _ item"),
+        ("local a = {} a[f()] = g() print(a[f()])", "dict"),
+        ("local a = {} a[x.Name] = g() local b = x.Name print(a[b])", "byName name"),
+        ("local a = { Head = true, Torso = true } print(a[x.Name])", "nameSet"),
+        ("local a = { Head = true } print(a[f()])", "set"),
+        ("local a = {} a.go = function() end a.stop = function() end x(a)", "functions"),
+        // Cleared by a new one.
+        ("local a = {} a[x.Name] = g() local function f() a = {} end f()", "byName f"),
+        // A record, not a list.
+        ("local a = {} a[1] = f() a.kind = g() x(a)", "v"),
+    ]);
+}
+
+/// What a function of the script gives is told by its name, if that is no verb,
+/// or by the one text it is given.
+#[test]
+fn what_a_function_of_the_script_gives() {
+    check_all(&[
+        ("local function plotOf(a) end local b = plotOf(x) print(b.z)", "plotOf _ plot"),
+        ("local function localRoot() end local a = localRoot() print(a.z)", "localRoot localRoot2"),
+        ("local function attr(a, b) end local c = attr(\"FADE_TIME\", 1) print(c)", "attr _ _ fadeTime"),
+        ("local function deepCopy(a) end local b = deepCopy(\"hello\") print(b)", "deepCopy _ copy"),
+        ("local function hivePhase(a) end local b = hivePhase(x) if b == \"Idle\" then f() elseif b == \"Busy\" then g() end", "hivePhase _ hivePhase2"),
+        ("local function rgbToLuv(a) end local b = rgbToLuv(x) print(b)", "rgbToLuv _ v"),
+        ("local function vec(a) end local b = vec(x) print(b)", "vec _ v"),
+    ]);
+}
+
+#[test]
+fn a_start_a_length_and_a_key_everybody_knows() {
+    check_all(&[
+        ("local a, b = f() - 1, f() + 1 for c = a, b do x(c) end", "start limit i"),
+        ("local a = math.sqrt(x.X * x.X + x.Z ^ 2) print(a)", "length"),
+        ("local Data = require(x.Data) local a = x[Data] print(a.z)", "Data data"),
+        ("local a = require(x.GlobalConfig).get() print(a.z)", "globalConfig"),
+        ("local function f(a) return { hidden = not not a } end", "f hidden"),
+        ("local a = x.GameId == y.staging_game_id print(a)", "isStagingGame"),
+        ("local a = x.player == LocalPlayer print(a)", "flag"),
+        ("local a = f() and \"x\" or \"\" print(a)", "text"),
+        ("local a if f() then a = \"x\" elseif g() then a = \"y\" end print(a)", "text"),
+        ("local a = f() and \"x\" or 1 print(a)", "v"),
+        ("local a = {} for b in x do table.insert(a, b) end print(#a)", "keys key"),
+    ]);
+}
+
+/// Whatever a key, a method or a text is, taking it apart for a name does not
+/// fail: `data["123"]` has no first letter.
+#[test]
+fn no_word_is_too_odd() {
+    let parts = ["", "a", "B", "1", "_", "-", "é", "s", "is", "get", "On", "By", "To", "Id", "Data", "List", "MAX"];
+    let count = parts.len();
+    for at in 0..count.pow(3) {
+        let word = [at / count / count, at / count % count, at % count].map(|part| parts[part]).concat();
+        let mut source = format!(
+            "local a = x[\"{word}\"] print(a) for _, b in x[\"{word}\"] do print(b.z) end \
+             local c = x:Get(\"{word}\") print(c) local d = f(\"{word}\") print(d) local e = {{}} e[\"{word}\"] = 1 print(e) \
+             local g = {{ \"{word}\", \"{word}\" }} print(g[f()]) x[\"{word}\"] = function(h) print(h) end \
+             local i = x[\"{word}\"].Name print(i) local j = #x[\"{word}\"] print(j)"
+        );
+        if crate::engine::program::is_name(word.as_bytes()) {
+            source += &format!(" local k = x.{word}(1) print(k) x.{word}:Connect(function(l) print(l) end) local m = x:{word}() print(m)");
+        }
+        run(Box::leak(source.into_boxed_str()), None, false);
+    }
 }

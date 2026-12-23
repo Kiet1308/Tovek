@@ -1,6 +1,7 @@
 //! Words to operations. What Luau writes as one step becomes one operation.
 
 use super::{kinds::USUAL, *};
+use crate::classes;
 
 /// The call a FASTCALL stands for, while the words between them are read.
 #[derive(Clone, Copy)]
@@ -80,6 +81,12 @@ impl Builder<'_, '_> {
                 op.form = Form::Dead;
                 if !matches!(code, LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE) {
                     *fast = self.fast(pc, op.end.0, word);
+                }
+            }
+            LOP_FINCONSTRUCT => op.form = Form::Dead,
+            LOP_NEWCLASS => {
+                if let Some(last) = classes::methods(code, pc as usize).last() {
+                    op.end.0 = last.member as u32 + 2;
                 }
             }
             LOP_NAMECALL | LOP_NAMECALLUDATA => {

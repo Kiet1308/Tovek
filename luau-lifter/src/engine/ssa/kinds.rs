@@ -27,6 +27,7 @@ pub(super) const USUAL: [Usual; 256] = {
             LOP_NAMECALLUDATA => LOP_NAMECALL,
             LOP_CALLFB => LOP_CALL,
             LOP_JUMPX => LOP_JUMP,
+            LOP_CONSTRUCT => LOP_DUPTABLE,
             raw => raw,
         };
         let effect = match code {
@@ -34,7 +35,9 @@ pub(super) const USUAL: [Usual; 256] = {
             | LOP_GETVARARGS | LOP_ANDK | LOP_ORK => Effect::Pure,
             LOP_NEWTABLE | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => Effect::Allocate,
             LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETTABLEKS | LOP_GETTABLE | LOP_GETTABLEN => Effect::Lookup,
-            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => {
+            // A class is one object however often its declaration runs, which gives
+            // it its methods again. One that cannot be extended raises.
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASS => {
                 Effect::Store
             }
             LOP_CALL | LOP_NAMECALL => Effect::Call,

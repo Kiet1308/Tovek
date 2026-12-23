@@ -51,6 +51,7 @@ impl Walk<'_, '_> {
         let made = ir.op(maker).block;
         let pending = self.is_pending(end);
         let told = self.operands.of[value.index()].told;
+        let framed = framed(ir, reader, value);
         // Nearly all are read by an operation right behind them, for which only
         // the registers and lines matter.
         let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
@@ -58,7 +59,7 @@ impl Walk<'_, '_> {
             if told & FRESH != 0 && self.reads_badly(maker, reader, value) {
                 return None;
             }
-            if pending || framed(ir, reader, value) {
+            if pending || framed {
                 return (self.program.is_exact(ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
@@ -84,7 +85,7 @@ impl Walk<'_, '_> {
                 return Some(false);
             }
         }
-        let mut evidence = self.frame(value, reader);
+        let mut evidence = self.frame(value, reader, framed);
         // `x = f()` moves the result down to `x`. A function that was copied
         // moves what it returns as well: `t.Name = f()` needs no name for it.
         // It has the line of its `return`, too.
@@ -97,7 +98,7 @@ impl Walk<'_, '_> {
         if self.is_snapshot(maker, reader)
             && ir.op(reader).code != LOP_RETURN
             && !matches!(ir.op(reader).form, Form::Restored(_))
-            && !framed(ir, reader, value)
+            && !framed
         {
             return None;
         }
@@ -139,6 +140,9 @@ impl Walk<'_, '_> {
                     && !self.variables.next_store(self.plan.variable[copied.index()], maker).known()
             };
             return Some((straight || steady()).then_some(false));
+        }
+        if ir.op(maker).code == LOP_NEWCLASS {
+            return Some(Some(false));
         }
         if self.operands.seen_through(value) {
             return Some((ir.op(maker).code == LOP_GETUPVAL).then_some(false));
@@ -223,17 +227,18 @@ impl Walk<'_, '_> {
 
     /// F1, but that `x = v + b` into an old `x` below says nothing, nor does
     /// the table of `t[k] += v`, which stays for the store.
-    fn frame(&self, value: ValueId, reader: OpId) -> Frame {
-        let evidence = evidence(self.ir, value, reader);
+    fn frame(&self, value: ValueId, reader: OpId, framed: bool) -> Frame {
+        let evidence = if framed { Frame::Operand } else { unframed(self.ir, value, reader) };
         if evidence == Frame::Open || self.is_compound(reader) {
             return Frame::Open;
         }
         let op = self.ir.op(reader);
         let stores = evidence == Frame::Operand
+            && !framed
             && op.writes.len() == 1
             && op.code != LOP_MOVE
             && self.variables.takes_several(self.plan.variable[op.writes.start as usize]);
-        if stores && !framed(self.ir, reader, value) { Frame::Open } else { evidence }
+        if stores { Frame::Open } else { evidence }
     }
 
     /// Whether an operation reads the old value of a compound assignment.
@@ -269,7 +274,8 @@ impl Walk<'_, '_> {
         }
         let end = ir.block(ir.op(reader).block).ops.end as usize;
         let mut lowest = None;
-        for op in ir.ops[reader.index()..end].iter().skip(1).take(24) {
+        for at in (reader.index() + 1..end).take(24) {
+            let op = &ir.ops[at];
             for written in op.writes.range() {
                 let written = ir.values[written].reg;
                 if written >= reg {
@@ -279,7 +285,10 @@ impl Walk<'_, '_> {
             if lowest == Some(reg) {
                 return false;
             }
-            if op.writes.is_empty() && op.form != Form::Dead && lowest.is_some() {
+            // An entry of a table is no statement: `f({ key = value })` still
+            // comes down to where the function was.
+            let entry = matches!(self.plan.acts[at], Act::Entry(_));
+            if op.writes.is_empty() && op.form != Form::Dead && lowest.is_some() && !entry {
                 break;
             }
         }
@@ -323,7 +332,7 @@ impl Walk<'_, '_> {
         let ir = self.ir;
         let &Asked { maker, end, reader, value, from } = asked;
         if ir.op(maker).closure.known() {
-            return self.named_by_reader(maker, reader);
+            return self.named_by_reader(maker, reader, value);
         }
         // `return (f())` makes the reader stop.
         if self.takes_parentheses(maker, reader)
@@ -459,8 +468,9 @@ impl Walk<'_, '_> {
             && ir.maker(ir.operands(reader)[0]).is_some_and(|object| ir.op(object).code == LOP_LOADK)
     }
 
-    /// `function M.name()`: the store says the name of the function.
-    fn named_by_reader(&self, closure: OpId, reader: OpId) -> bool {
+    /// `function M.name()`: the store says the name of the function. Without
+    /// names its register, which is free behind the store.
+    fn named_by_reader(&self, closure: OpId, reader: OpId, value: ValueId) -> bool {
         let ir = self.ir;
         let child = ir.closures[ir.op(closure).closure.index()].child;
         let name = self.program.function(child).function_name;
@@ -470,6 +480,9 @@ impl Walk<'_, '_> {
             && self.plan.literals[literal.index()].table > closure
         {
             return false;
+        }
+        if ir.lines.is_empty() {
+            return ir.op(reader).code == LOP_SETTABLEKS && !self.is_held(value, reader);
         }
         name != 0
             && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETGLOBAL)
@@ -606,11 +619,13 @@ fn makes_last(ir: &Ir<'_>, id: OpId) -> bool {
 
 /// F1: the register of a value against those of its reader.
 pub(super) fn evidence(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
+    if framed(ir, reader, value) { Frame::Operand } else { unframed(ir, value, reader) }
+}
+
+/// The same for a value that is not [`framed`].
+fn unframed(ir: &Ir<'_>, value: ValueId, reader: OpId) -> Frame {
     let reg = ir.value(value).reg;
     let op = ir.op(reader);
-    if framed(ir, reader, value) {
-        return Frame::Operand;
-    }
     match op.code {
         LOP_NAMECALL => {
             let object = ir.operands(reader).first() == Some(&value);

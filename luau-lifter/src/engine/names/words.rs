@@ -137,8 +137,17 @@ impl Pool {
     pub fn many(&mut self, name: Word) -> Option<Word> {
         self.once(By::Many, name, |_, name, many| {
             let name = uncounted(name);
-            name.len() >= 3 && !participle(name) && write_plural(name, many)
+            name.len() >= 3 && !participle(name) && !matches!(name, "visible" | "props") && write_plural(name, many)
         })
+    }
+
+    /// What a table of such things is called: `buttonsByName`, or `buttons`.
+    pub fn many_by(&mut self, value: Word, key: Option<Word>) -> Option<Word> {
+        let many = self.many(value)?;
+        let said = self.str(many).to_ascii_lowercase();
+        let Some(key) = key.filter(|&key| key != value && !said.ends_with(&self.str(key).to_ascii_lowercase())) else { return Some(many) };
+        let name = format!("{}By{}", self.str(many), capitalized(self.str(key)));
+        Some(self.word(&name))
     }
 
     pub fn singular(&mut self, name: Word) -> Option<Word> {
@@ -644,7 +653,7 @@ fn adds_es(many: &str) -> bool {
     ends(many, "es")
         && (one_of(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
             && !one_of(&["caches", "aches", "axes"])
-            || many.len() > 4 && ends(many, "uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
+            || many.len() > 4 && ends(many, "uses") && !many.ends_with("Uses") && !one_of(&["auses", "ouses", "fuses", "cuses"]))
 }
 
 /// Writes one element of a collection: `part` of `parts`, `module` of
@@ -674,7 +683,11 @@ pub(super) fn write_element(collection: &str, one: &mut String) -> bool {
     if let Some(at) = split("To") && ["Id", "Name", "Key", "Index"].iter().any(|key| base[..at].ends_with(key)) {
         return camel_case(&uncapitalized(&base[at + 2..]), one);
     }
-    let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table"].iter()
+    // `local seedData = SeedData[seed]`
+    if base.starts_with(upper) && ["Data", "Info"].iter().any(|end| base.ends_with(end)) {
+        return camel_case(base, one);
+    }
+    let stem = ["List", "Array", "Map", "Dict", "Lookup", "Registry", "Cache", "Table", "Stack", "Queue", "Pool"].iter()
         .find_map(|end| base.strip_suffix(end).filter(|stem| !stem.is_empty() && boundary(stem.len())));
     stem.is_some_and(|stem| {
         write_singular(stem, one) || {

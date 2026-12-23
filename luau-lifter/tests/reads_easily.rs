@@ -50,3 +50,35 @@ fn a_swap_of_shared_variables_is_one_statement() {
 fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
     has("\tfirst = {\n\t\tinvoke = function(p, p2) return { \"first-\" .. tostring(p2.name), p2.price, p.count } end,\n\t},\n");
 }
+
+/// `a > b` is `b < a` for Luau, whichever was written: what is tested stands
+/// first, what bounds it second.
+#[test]
+fn a_comparison_begins_with_what_is_tested() {
+    has("\t\tif distance >= data.near and distance < minDistance then\n");
+    has("\tif v > data.MaxAge or data.now() - v >= p2 then\n");
+    has("\t\treturn data.weight(a) > data.weight(b)\n");
+}
+
+/// Luau writes the call in place and asks the last argument for as many
+/// results as the function has parameters left.
+#[test]
+fn the_last_argument_of_a_call_put_back_gives_all_that_is_left() {
+    has("\tpair(\"near\", data.pair(p)) -- inferred equivalent call\n\tpair(\"far\", data.pair(p2)) -- inferred equivalent call\n");
+}
+
+/// Without lines and names (`-O2 -g0`): nobody writes a function for nothing,
+/// so one that nothing uses was copied where its code stands. The function made
+/// for `__tostring` has a register that is free again behind the constructor
+/// below it, and a class that takes from another one is a class.
+#[test]
+fn a_stripped_script_is_told_by_its_code() {
+    let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily_stripped.luaubc"), 1);
+    for part in [
+        "rate = fn(p, 0, 0.2) }, Account) -- inferred equivalent call\n",
+        "\nfunction Account:__tostring()\n\treturn self.owner .. \": \" .. fn(self.balance, 0, self.most) -- inferred equivalent call\n",
+        "\nlocal Savings = setmetatable({}, { __index = Account })\n",
+    ] {
+        assert!(source.contains(part), "no\n{part}\nin\n{source}");
+    }
+}

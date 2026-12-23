@@ -148,12 +148,12 @@ vocabulary! {
     DateTime, has, midpoint, half, midpointX, midpointY, midpointZ, modules, packages, library, common,
     replicatedStorage, src, client, server, main, frame, container, holder, wrapper, folder, root, ui, useState,
     setState, flag, lastTime, startTime, METATABLE, Package, hours, minutes, days, deltaTime, pos, found, debounce, j,
-    previous, class, createElement, children, connections, values, entries, valuesByKey, v, p, __call, __tostring,
+    previous, prev, keys, class, createElement, children, connections, values, entries, valuesByKey, v, p, __call, __tostring,
     __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, Module,
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
-    playSound, assetIds, vector2, vector3, udim,
+    playSound, assetIds, vector2, vector3, udim, done, changed, black, white, yellow, length, dict, functions, proxy,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }
 

@@ -1,5 +1,8 @@
 use super::{oracle::regions, *};
-use crate::{deserializer::chunk::Chunk, engine::input::{Input, mend}};
+use crate::{
+    deserializer::chunk::Chunk,
+    engine::input::{Input, mend},
+};
 
 /// `tests/fixtures/ssa_shapes.luau` at -O1 -g1.
 const SHAPES: &[u8] = include_bytes!("../../../tests/fixtures/ssa_shapes.luaubc");
@@ -44,6 +47,8 @@ fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>)
         functions: vec![Function { max_stack_size: 12, num_parameters: parameters, instructions, constants, ..Function::default() }],
         main: 0,
         userdata_type_names: Vec::new(),
+        classes: Vec::new(),
+        first_classes: false,
     }
 }
 
@@ -73,10 +78,9 @@ fn all_fixtures_agree_with_the_oracle() {
         for key in [1, 203] {
             let Ok(Input::Program(program)) = Input::read(&bytes, key, Default::default()) else { continue };
             let mut chunk = program.chunk;
-            // Blocks in another order are for the core only once they are put back.
-            let name = path.file_name().unwrap().to_string_lossy();
-            if name.starts_with("moved_blocks") || name.starts_with("moved_loops") {
-                mend(&mut chunk);
+            // The driver puts moved code back once a script was refused.
+            if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
+                assert!(mend(&mut chunk), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {
@@ -90,7 +94,7 @@ fn all_fixtures_agree_with_the_oracle() {
                     let cut = build(&program, id, &calls, &mut Workspace::default()).unwrap();
                     regions::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 }
-                work.recycle(ir);
+                work.recycle(*ir);
                 functions += 1;
             }
         }
@@ -292,7 +296,7 @@ fn a_loop_at_the_start_of_another_meets_the_new_variable() {
 
 fn call(start: u32, end: u32, arguments: Vec<Place>, results: Vec<Reg>) -> [Restored; 1] {
     let (start, end) = (Pc(start), Pc(end));
-    [Restored { helper: ProtoId(0), start, end, callee: Callee::Outer { home: ProtoId(0), pc: Pc(0) }, member: None, arguments, results, exact: true, keeps: Vec::new(), held: Vec::new() }]
+    [Restored { helper: ProtoId(0), start, end, callee: Callee::Outer { home: ProtoId(0), pc: Pc(0) }, member: None, arguments, results, exact: true, filled: false, keeps: Vec::new(), held: Vec::new() }]
 }
 
 #[test]
@@ -340,21 +344,22 @@ fn a_library_call_reads_its_operands_in_place() {
 /// `FASTCALL1 r0; MOVE r3 r1; ...` copies another register than it reads.
 #[test]
 fn an_odd_fallback_is_a_plain_call() {
-    let code = |copied: u8| {
-        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3), bc(LOP_MOVE, 3, copied, 0)];
-        code.extend(aux(ad(LOP_GETIMPORT, 2, 0), 2 << 30 | 1 << 10));
+    let code = |more: &[Word]| {
+        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3 + more.len() as u8), bc(LOP_MOVE, 3, 0, 0)];
+        code.extend(more);
+        code.extend(aux(ad(LOP_GETGLOBAL, 2, 0), 0));
         code.extend([bc(LOP_CALL, 2, 2, 2), bc(LOP_RETURN, 2, 2, 0)]);
         program_of(2, code, vec![Constant::String(1), Constant::String(2)])
     };
-    check(&code(0), |ir| {
+    check(&code(&[]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!((ir.op(call).builtin, ir.operands(call)[1]), (Some(18), ValueId(0)));
     })
     .unwrap();
-    check(&code(1), |ir| {
+    check(&code(&[bc(LOP_MOVE, 4, 1, 0)]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!(ir.op(call).builtin, None);
-        assert_eq!(ops(ir, LOP_MOVE).count(), 1);
+        assert_eq!(ops(ir, LOP_MOVE).count(), 2);
     })
     .unwrap();
 }

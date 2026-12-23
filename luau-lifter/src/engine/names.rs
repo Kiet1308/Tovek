@@ -21,6 +21,7 @@ mod links;
 mod methods;
 mod own;
 mod pool;
+mod private;
 mod registers;
 mod roles;
 mod spell;
@@ -43,7 +44,7 @@ use self::{
     uses::{Census, Home, Place, bare},
     vocabulary as w,
 };
-use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary};
+use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary, Variable};
 use crate::deserializer::chunk::Chunk;
 
 /// The name of every variable of a [`Tree`].
@@ -101,40 +102,24 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// Names the variables of a tree, and sets [`super::tree::Function::method`]
-/// and the annotations.
-pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut Workspace) -> Names {
+/// and the annotations. None: a class hides what its methods read, whatever that
+/// is called.
+pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut Workspace) -> Option<Names> {
     let Workspace { pool, census, notes, speller } = work;
-    let source = Source { tree, strings: &input.chunk.string_table };
-    pool.begin(source);
-    census.fill(source, pool);
-    notes.begin(source, census);
-    let mut namer = Namer {
-        chunk: input.chunk,
-        tree: source.tree,
-        source,
-        census,
-        file: input.script,
-        script: None,
-        pool,
-        on: notes,
-        asked: Asked::default(),
-        walked: roles::Walked::NOTHING,
-    };
-    methods::receivers(&mut namer);
-    namer.facts();
-    links::meet(&mut namer);
-    namer.decide();
-    let before = namer.on.now;
-    links::follow(&mut namer);
-    namer.decide_again();
-    // The calls say the same again where nothing has another name.
-    if namer.on.now != before && links::follow(&mut namer) {
-        namer.decide_again();
+    let mut only_counted = Vec::new();
+    // The names of some tell those of others.
+    for _ in 0..if input.chunk.private_count() == 0 { 0 } else { 2 } {
+        let names;
+        (names, only_counted) = private::spell(&mut guessed(tree, input, &only_counted, pool, census, notes));
+        let others: Vec<String> = (names.len()..tree.texts.len()).map(|at| tree.texts.get(at).to_owned()).collect();
+        tree.texts.clear();
+        names.iter().chain(&others).for_each(|text| tree.texts.push(text));
     }
+    let mut namer = guessed(tree, input, &only_counted, pool, census, notes);
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide_again();
-    let methods = spell::spell(&mut namer, speller, input.unique);
+    let methods = spell::spell(&mut namer, speller, input.unique)?;
     let types = types::annotations(&mut namer);
     let mut said = Vec::new();
     if input.reasons {
@@ -160,7 +145,47 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     for function in methods {
         tree.functions[function.index()].method = true;
     }
-    Names { of, said }
+    Some(Names { of, said })
+}
+
+/// What the evidence says of every variable. `silent`: names that say nothing.
+fn guessed<'w>(
+    tree: &'w Tree,
+    input: &Input<'w>,
+    silent: &[Text],
+    pool: &'w mut Pool,
+    census: &'w mut Census,
+    notes: &'w mut Notes,
+) -> Namer<'w> {
+    let source = Source { tree, strings: &input.chunk.string_table };
+    pool.begin(source);
+    silent.iter().for_each(|&text| pool.hide(text));
+    census.fill(source, pool);
+    notes.begin(source, census);
+    let mut namer = Namer {
+        chunk: input.chunk,
+        tree,
+        source,
+        census,
+        file: input.script,
+        script: None,
+        pool,
+        on: notes,
+        asked: Asked::default(),
+        walked: roles::Walked::NOTHING,
+    };
+    methods::receivers(&mut namer);
+    namer.facts();
+    links::meet(&mut namer);
+    namer.decide();
+    let before = namer.on.now;
+    links::follow(&mut namer);
+    namer.decide_again();
+    // The calls say the same again where nothing has another name.
+    if namer.on.now != before && links::follow(&mut namer) {
+        namer.decide_again();
+    }
+    namer
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -404,6 +429,9 @@ impl<'w> Namer<'w> {
     }
 
     fn reached(&mut self, callee: Id) -> Option<(FnId, bool)> {
+        if let Some(init) = self.constructor(callee) {
+            return Some((init, false));
+        }
         match self.bare(callee) {
             Expr::Function(function) => Some((function, false)),
             Expr::Local(local) => Some((self.function_in(local)?, false)),
@@ -454,7 +482,8 @@ impl<'w> Namer<'w> {
     fn facts(&mut self) {
         self.on.recorded.clear();
         for &local in &self.census.order {
-            let recorded = self.tree.locals[local.index()].debug;
+            let Variable { debug, class, exported, .. } = self.tree.locals[local.index()];
+            let recorded = if debug != 0 && !exported { debug } else { class };
             let (text, rank, why) = if recorded != 0 {
                 (Text(recorded - 1), RECORDED, Reason::Recorded)
             } else if let Some(function) = self.function_in(local)
@@ -620,7 +649,12 @@ impl<'w> Namer<'w> {
                 self.stored(local, &mut best);
                 why = Reason::Value;
             }
-            Home::Parameter(index) => self.parameter(local, usize::from(index), &mut best),
+            Home::Parameter(index) => {
+                self.parameter(local, usize::from(index), &mut best);
+                if let Some(name) = self.class_of(local).and_then(|class| self.pool.camel(class)) {
+                    best.offer(name, 60);
+                }
+            }
             // What it counts is seldom said better by what it is used for.
             Home::Counter(_) => return Some((Own::new(w::i, 40), why)),
             Home::Each(statement, index) => self.element(local, statement, index, &mut best),
@@ -779,6 +813,10 @@ impl Values for Namer<'_> {
 
     fn called(&mut self, variable: Id) -> Option<(Word, u8)> {
         self.local(variable).map(|local| self.name(local)).filter(|&(_, rank)| rank != 0)
+    }
+
+    fn is_class(&self, callee: Id) -> bool {
+        self.is_real_class(callee)
     }
 
     fn behind(&self, variable: Id) -> Option<Id> {

@@ -11,6 +11,7 @@
 pub(in crate::engine) use operands::framed;
 
 use super::{program::Program, ssa::*};
+use crate::{deserializer::function::LPF_USES_EXPORT, op_code::OpCode::LOP_NEWCLASS};
 
 mod assign;
 mod cells;
@@ -292,8 +293,8 @@ pub(in crate::engine) enum Style {
 pub(in crate::engine) struct Operands {
     /// Beside [`Ir::values`].
     pub of: Vec<Reading>,
-    /// Copies, stores and calls, in order: all that an assignment with several
-    /// targets or the read of an old value is made of.
+    /// Copies, stores and calls with several results, in order: all that an
+    /// assignment with several targets or the read of an old value is made of.
     pub moves: Vec<OpId>,
     /// Where Luau closes what closures share, in order.
     pub closings: Vec<OpId>,
@@ -384,7 +385,7 @@ impl Plan {
 /// Storage that goes from function to function.
 #[derive(Default)]
 pub(in crate::engine) struct Workspace {
-    spare: Vec<Plan>,
+    spare: Vec<Box<Plan>>,
     operands: Operands,
     ranges: Ranges,
     flow: flow::Workspace,
@@ -397,14 +398,13 @@ pub(in crate::engine) struct Workspace {
 
 impl Workspace {
     /// Take the storage of a plan nobody needs any more.
-    pub fn recycle(&mut self, plan: Plan) {
+    pub fn recycle(&mut self, plan: Box<Plan>) {
         self.spare.push(plan);
     }
 
     /// Begin a function: no condition of it is cut yet.
     pub fn uncut(&mut self, ir: &Ir<'_>) {
-        self.operands.cut.clear();
-        self.operands.cut.resize(ir.blocks.len(), false);
+        refill(&mut self.operands.cut, ir.blocks.len(), false);
         self.operands.closes.clear();
     }
 
@@ -421,7 +421,7 @@ pub(in crate::engine) fn decide(
     ir: &Ir<'_>,
     style: Style,
     work: &mut Workspace,
-) -> Result<Plan, Fault> {
+) -> Result<Box<Plan>, Fault> {
     let mut plan = work.spare.pop().unwrap_or_default();
     work.uncut(ir);
     loop {
@@ -470,6 +470,12 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
     webs.reset(ir.values.len());
     cells::find(ir, operands, webs, cells);
     operands.find(ir, plan);
+    if program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
+        operands.classes(ir, plan);
+    }
+    if program.function(ir.proto()).flags & LPF_USES_EXPORT != 0 {
+        operands.exports(ir, plan);
+    }
     if !operands.tables.is_empty() {
         tables.find(program, ir, operands, plan);
     }

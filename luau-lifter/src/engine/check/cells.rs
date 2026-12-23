@@ -115,8 +115,7 @@ impl Checker<'_, '_> {
             self.close_cells(from, id);
         }
         if op.closure.known() && self.printed(id) {
-            let site = self.ir.closures[op.closure.index()];
-            for &capture in &self.ir.captures[site.captures.range()] {
+            for &capture in self.ir.taken(op) {
                 if let Capture::Shared(value) = capture {
                     let from = self.work.copies[value.index()].from;
                     let var = self.plan.variable[from.index()];
@@ -228,20 +227,21 @@ impl Checker<'_, '_> {
     /// What a closure takes. It reads copies now; what it shares it only knows.
     pub(super) fn captured(&mut self, id: OpId) -> Proof {
         let op = self.ir.op(id);
-        let Site { captures, child, .. } = self.ir.closures[op.closure.index()];
         // Calls put back inside name functions that have to be there by now, but
         // for the one that is made.
         let asked = self.ir.asked;
-        let first = asked.partition_point(|asked| asked.0 < child);
-        for &(_, pc) in asked[first..].iter().take_while(|asked| asked.0 == child) {
-            let made = self.ir.by_pc[pc.index()];
-            let value = ValueId(self.ir.op(made).writes.start);
-            if made != id {
-                self.look(self.plan.variable[value.index()], value, id)?;
+        for &Site { child, .. } in self.ir.sites(op) {
+            let first = asked.partition_point(|asked| asked.0 < child);
+            for &(_, pc) in asked[first..].iter().take_while(|asked| asked.0 == child) {
+                let made = self.ir.by_pc[pc.index()];
+                let value = ValueId(self.ir.op(made).writes.start);
+                if made != id {
+                    self.look(self.plan.variable[value.index()], value, id)?;
+                }
             }
         }
-        let mut index = op.reads.start as usize;
-        for &capture in &self.ir.captures[captures.range()] {
+        let mut index = op.reads.start as usize + self.ir.evaluated(op);
+        for &capture in self.ir.taken(op) {
             let (Capture::Value(raw) | Capture::Shared(raw)) = capture else { continue };
             let wanted = self.plan.reads[index];
             index += 1;

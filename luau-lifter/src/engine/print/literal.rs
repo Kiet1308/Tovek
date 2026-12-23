@@ -2,7 +2,7 @@
 
 use super::spelling::{Constructor, Spelled};
 use super::*;
-use crate::engine::program::is_name;
+use crate::engine::program::{EACH, all_bytes, is_name};
 
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
@@ -14,10 +14,11 @@ fn write(out: &mut Vec<u8>, word: &[u8], around: &[u8]) {
     const SHORT: usize = 32;
     let at = (word.as_ptr() as usize).wrapping_sub(around.as_ptr() as usize);
     if word.len() <= SHORT
-        && let Some(wide) = around.get(at..).and_then(|rest| rest.first_chunk::<SHORT>())
+        && let Some(&wide) = around.get(at..).and_then(|rest| rest.first_chunk::<SHORT>())
     {
         let end = out.len() + word.len();
-        out.extend_from_slice(wide);
+        // From a copy: of a part of `around` LLVM forgets how long it is.
+        out.extend_from_slice(&wide);
         out.truncate(end);
     } else {
         out.extend_from_slice(word);
@@ -89,11 +90,16 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     // ---- strings
 
     pub(super) fn string(&mut self, text: &[u8]) -> Print {
-        if is_plain(text) {
+        let plain = is_plain(text);
+        // Most others are of another language, and stand as they are as well.
+        if plain || !text.iter().fold(false, |any, &byte| any | stops(byte)) && std::str::from_utf8(text).is_ok() {
             self.has_room(text)?;
             self.byte(b'"');
             write(&mut self.out, text, self.bytes);
             self.byte(b'"');
+            if !plain {
+                self.widen(text.iter().filter(|&&byte| continues(byte)).count());
+            }
             return Ok(());
         }
         if let Some(equals) = long_brackets(text) {
@@ -136,20 +142,19 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     fn quoted(&mut self, text: &[u8], valid: bool) -> Print {
         self.has_room(text)?;
         self.byte(b'"');
-        let stops = if valid { &STOPS } else { &ODD };
         // A character of several bytes takes one column.
         let mut wide = if valid { text.iter().filter(|&&byte| continues(byte)).count() } else { 0 };
         let mut done = 0;
         let mut at = 0;
-        while let Some(shown) = text[at..].iter().position(|&byte| stops[usize::from(byte)]) {
+        while let Some(shown) = text[at..].iter().position(|&byte| stops(byte) || !valid && byte >= 0x80) {
             at += shown;
             let mut end = at + 1;
             if valid && text[at] >= 0x80 {
-                end = at + if text[at] < 0xE0 { 2 } else { 3 };
-                if !std::str::from_utf8(&text[at..end]).is_ok_and(|text| text.chars().any(hides)) {
+                if !hides(&text[at..]) {
                     at = end;
                     continue;
                 }
+                end = at + if text[at] < 0xE0 { 2 } else { 3 };
                 wide -= end - at - 1;
             }
             self.out.extend_from_slice(&text[done..at]);
@@ -160,11 +165,16 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         }
         self.out.extend_from_slice(&text[done..]);
         self.byte(b'"');
-        self.at.wide += wide;
-        if self.trying() {
-            self.limit += wide;
-        }
+        self.widen(wide);
         Ok(())
+    }
+
+    /// So many bytes of the text take no column.
+    fn widen(&mut self, bytes: usize) {
+        self.at.wide += bytes;
+        if self.trying() {
+            self.limit += bytes;
+        }
     }
 
     /// Binary data over several lines: `\z` skips the space that follows it.
@@ -283,10 +293,8 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         }
         return whole(out, number.abs() as u64);
     }
-    // Of a few digits, which is what most have: the only decimal as short that
-    // reads as the number.
-    let millionths = (number.abs() * 1e6 + 0.5) as u64;
-    if (1000..1_000_000_000_000).contains(&millionths) && millionths as f64 / 1e6 == number.abs() {
+    // The only decimal as short that reads as the number.
+    if let Some(millionths) = millionths(number).filter(|&millionths| millionths >= 1000) {
         if number < 0.0 {
             out.push(b'-');
         }
@@ -314,6 +322,14 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         text.strip_suffix(".0").unwrap_or(text)
     };
     out.extend_from_slice(text.as_bytes());
+}
+
+/// How many millionths the magnitude of a number is, if that is all there is of
+/// it: most have few digits. A division gives the number next to the decimal,
+/// as reading that does.
+pub(super) fn millionths(number: f64) -> Option<u64> {
+    let millionths = (number.abs() * 1e6 + 0.5) as u64;
+    (millionths < 1_000_000_000_000 && millionths as f64 / 1e6 == number.abs()).then_some(millionths)
 }
 
 /// The digits of a number. Most are small: four digits are made always, and
@@ -351,56 +367,39 @@ fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
     });
 }
 
-/// Whether a character is not seen where it stands. The invisible ones can make
-/// two strings look alike, and those that turn the direction of the text show
-/// the code behind them in another order than it runs.
-pub(super) fn hides(c: char) -> bool {
-    c.is_control()
-        || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
-        || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
+/// Whether the character that UTF-8 text begins with is not seen where it stands.
+/// The invisible ones can make two strings look alike, and those that turn the
+/// direction of the text show the code behind them in another order than it runs.
+pub(super) fn hides(text: &[u8]) -> bool {
+    match *text {
+        [..=0x1F | 0x7F, ..] | [0xC2, ..=0x9F, ..] => true,
+        [0xE2, 0x80, 0x8B | 0x8E | 0x8F | 0xA8..=0xAE, ..] | [0xE2, 0x81, 0xA6..=0xA9, ..] | [0xEF, 0xBB, 0xBF, ..] => true,
+        _ => false,
+    }
 }
 
-/// By byte: whether it does not stand for itself between quotes.
-const ODD: [bool; 256] = {
-    let mut all = [true; 256];
-    let mut byte = b' ';
-    while byte <= b'~' {
-        all[byte as usize] = byte == b'"' || byte == b'\\';
-        byte += 1;
-    }
-    all
-};
+/// Whether a byte of UTF-8 text may not stand for itself between quotes. Of
+/// those that characters begin with only three may begin one that [`hides`].
+/// Without a branch, so that many bytes are looked at together.
+fn stops(byte: u8) -> bool {
+    (byte < b' ')
+        | (byte == b'"')
+        | (byte == b'\\')
+        | (byte == 0x7F)
+        | (byte == 0xC2)
+        | (byte == 0xE2)
+        | (byte == 0xEF)
+}
 
-/// The same in a text that is UTF-8. Of the bytes characters begin with only
-/// three may begin one that [`hides`].
-const STOPS: [bool; 256] = {
-    let mut all = ODD;
-    let mut byte = 0x80;
-    while byte < 256 {
-        all[byte] = matches!(byte, 0xC2 | 0xE2 | 0xEF);
-        byte += 1;
-    }
-    all
-};
-
-/// Whether every byte stands for itself between quotes. Looks at eight at a
-/// time: most strings are plain.
+/// Whether every byte stands for itself between quotes, as in most strings.
 fn is_plain(text: &[u8]) -> bool {
-    const EACH: u64 = u64::from_le_bytes([1; 8]);
     // The high bit of some byte is set iff one is not plain: of ASCII, a byte
     // under a space or equal to what is taken away borrows from it.
-    let odd = |eight: u64| {
+    all_bytes(text, |eight| {
         let quote = eight ^ EACH * b'"' as u64;
         let backslash = eight ^ EACH * b'\\' as u64;
         eight | eight.wrapping_sub(EACH * b' ' as u64) | eight.wrapping_add(EACH) | quote.wrapping_sub(EACH) | backslash.wrapping_sub(EACH)
-    };
-    let last = text.last_chunk().copied().unwrap_or_else(|| {
-        let mut last = [b' '; 8];
-        last[..text.len()].copy_from_slice(text);
-        last
-    });
-    let all = text.as_chunks().0.iter().fold(odd(u64::from_le_bytes(last)), |all, &eight| all | odd(u64::from_le_bytes(eight)));
-    all & EACH << 7 == 0
+    })
 }
 
 /// No digit stands behind the point, as far as 64 bits go: a larger number
@@ -424,7 +423,8 @@ fn long_brackets(text: &[u8]) -> Option<usize> {
         && long >= 2
         && !text.windows(2).any(|pair| pair[0] == b'%' && pair[1].is_ascii_alphabetic())
         && !text.windows(4).any(|part| part == b"(.-)")
-        && std::str::from_utf8(text).ok()?.chars().all(|c| !hides(c) || c == '\n' || c == '\t');
+        && std::str::from_utf8(text).is_ok()
+        && !(0..text.len()).any(|at| stops(text[at]) && !matches!(text[at], b'\n' | b'\t') && hides(&text[at..]));
     if !prose {
         return None;
     }
@@ -449,13 +449,31 @@ fn long_brackets(text: &[u8]) -> Option<usize> {
 mod tests {
     use super::*;
 
-    /// Every character that is not shown begins with a byte that is looked at.
+    /// Which characters are not shown, and that each begins with a byte that is
+    /// looked at.
     #[test]
     fn hidden_characters_are_looked_at() {
-        for c in ('\0'..=char::MAX).filter(|&c| hides(c)) {
+        for c in '\0'..=char::MAX {
+            let hidden = c.is_control()
+                || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
+                || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}');
             let mut bytes = [0; 4];
-            let text = c.encode_utf8(&mut bytes);
-            assert!(STOPS[usize::from(text.as_bytes()[0])] && text.len() <= 3, "{c:?}");
+            let text = c.encode_utf8(&mut bytes).as_bytes();
+            assert_eq!(hides(text), hidden, "{c:?}");
+            assert!(!hidden || stops(text[0]) && text.len() <= 3, "{c:?}");
+        }
+    }
+
+    /// A byte that has to be escaped is found wherever it stands in a string.
+    #[test]
+    fn plain_strings_have_nothing_to_escape() {
+        for length in 0..40 {
+            assert!(is_plain(&vec![b'~'; length]));
+            for (at, odd) in (0..length).flat_map(|at| [b'\x1f', b'"', b'\\', 0x7F, 0x80, 0xFF].map(|odd| (at, odd))) {
+                let mut text = vec![b' '; length];
+                text[at] = odd;
+                assert!(!is_plain(&text), "{odd} at {at} of {length}");
+            }
         }
     }
 }

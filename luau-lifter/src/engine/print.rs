@@ -7,6 +7,7 @@
 //! the text that stays, so nothing is measured apart from being printed, and a
 //! try that fails costs no more than the line it was for.
 
+mod class;
 mod lines;
 mod literal;
 mod spelling;

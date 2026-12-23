@@ -358,8 +358,10 @@ impl Builder<'_, '_> {
                 continue;
             }
             let given = self.given(pc);
-            if given & 0xff == 1 {
-                // All values of a pack: no jump gets here with them.
+            let closes = |word: Word| word.code == LOP_CLOSEUPVALS && word.a <= self.ir.code[pc as usize].a;
+            if given & 0xff == 1 || given != END && pc > 0 && closes(self.ir.code[pc as usize - 1]) {
+                // All values of a pack, or some whose registers were just closed: no
+                // jump gets here with them.
                 continue;
             }
             // Those no jump passes from between.
@@ -621,7 +623,7 @@ impl Builder<'_, '_> {
             Form::Dead | Form::Step | Form::Boolean(_) => false,
             Form::Plain => match word(op.pc.0).code {
                 LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN | LOP_SETGLOBAL | LOP_SETUPVAL
-                | LOP_NEWCLASSMEMBER | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
+                | LOP_NEWCLASS | LOP_RETURN | LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT
                 | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN
                 | LOP_JUMPXEQKS => true,
                 LOP_CALL | LOP_CALLFB => word(op.pc.0).c == 1,

@@ -66,13 +66,12 @@ pub(in crate::engine) fn flow(
     plan: &mut Plan,
     ranges: &mut Ranges,
 ) -> Result<(), Fault> {
-    plan.chosen.resize(ir.values.len(), ChoiceId::NONE);
+    refill(&mut plan.chosen, ir.values.len(), ChoiceId::NONE);
     let count = ir.blocks.len();
-    plan.ends.resize(count, End::Next);
+    refill(&mut plan.ends, count, End::Next);
     plan.line.extend((0..count as u32).map(BlockId));
     ranges.ranges.clear();
-    ranges.of.clear();
-    ranges.of.resize(count, 0);
+    refill(&mut ranges.of, count, 0);
     let mut flow = Flow { ir, operands, work, plan, ranges };
     if count > 1 {
         flow.group();

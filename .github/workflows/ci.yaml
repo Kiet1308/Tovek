@@ -8,6 +8,8 @@ on:
 env:
   # One compiler revision for native fixtures and the Worker VM oracle.
   LUAU_COMMIT: c2ec0d4e5ca50796ba174a7565298f59aa572268
+  # Release 0.751, for the job that keeps up with the newest compiler.
+  NEWEST_LUAU_COMMIT: 658989e5a686c2983fc47bbf28c20a4733aef232
 
 jobs:
   rust:
@@ -105,6 +107,71 @@ jobs:
             --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
             --bundle luau-worker/build --runtime "$RUNNER_TEMP/worker-runtime" \
             --report "$RUNNER_TEMP/worker-captures.json"
+
+  # What the compiler of a newer release writes, with all its features on. When
+  # Luau moves on, its commit above and in scripts/benchmark_vm goes with it.
+  newest-luau:
+    name: Newest Luau
+    needs: rust
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v5
+
+      - name: Install build tools
+        run: sudo apt-get update && sudo apt-get install --yes cmake g++
+
+      - name: Install nightly Rust
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: nightly-2026-06-15
+
+      - name: Cache Cargo
+        uses: Swatinem/rust-cache@v2
+
+      - name: Build lifter
+        run: cargo +nightly-2026-06-15 build --release -p luau-lifter
+
+      - name: Build its compiler and VM
+        run: |
+          git clone https://github.com/luau-lang/luau.git "$RUNNER_TEMP/luau"
+          git -C "$RUNNER_TEMP/luau" checkout --quiet "$NEWEST_LUAU_COMMIT"
+          cmake -S "$RUNNER_TEMP/luau" -B "$RUNNER_TEMP/luau-build" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_BUILD_TESTS=OFF
+          cmake --build "$RUNNER_TEMP/luau-build" --target Luau.Compile.CLI --parallel 2
+          cmake -S scripts/benchmark_vm -B "$RUNNER_TEMP/benchmark-vm" \
+            -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
+          cmake --build "$RUNNER_TEMP/benchmark-vm" --target benchmark-vm --parallel 2
+
+      - name: Semantic round-trip of every source fixture
+        run: |
+          python3 scripts/semantic_roundtrip.py --newest --bytecode-version 14 \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --debug-level 0 --debug-level 1 --debug-level 2
+
+      - name: Classes and exports before and after decompilation
+        run: |
+          python3 scripts/semantic_roundtrip.py --newest --bytecode-version 100 \
+            --fixtures docs/failure_fixtures/classes_newest \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --debug-level 0 --debug-level 1 --debug-level 2
+
+      - name: Run Luau's own tests and benchmark programs before and after decompilation
+        run: |
+          set -euo pipefail
+          for programs in tests/conformance bench; do
+            python3 scripts/check_bench_runtime.py --newest \
+              --bench "$RUNNER_TEMP/luau/$programs" \
+              --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+              --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+              --lifter target/release/luau-lifter --workers 2
+          done
 
   # Keep the representative bytecode fixtures and the official Luau parser in
   # the public CI contract.  Rust tests alone cannot catch a source-shaped
@@ -256,6 +323,8 @@ jobs:
           round_trip --keep "$RUNNER_TEMP/semantic-roundtrip"
           round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-v14" --bytecode-version 14 \
             --debug-level 0 --debug-level 1 --debug-level 2
+          round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-classes" --bytecode-version 100 \
+            --fixtures docs/failure_fixtures/classes --debug-level 0 --debug-level 1 --debug-level 2
 
       - name: Gate per-file output size
         run: |

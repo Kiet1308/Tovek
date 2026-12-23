@@ -11,6 +11,7 @@ use super::{
     tree::Lines,
 };
 use crate::{
+    classes::HIDDEN,
     deserializer::{
         chunk::Chunk,
         constant::Constant,
@@ -202,6 +203,9 @@ pub(in crate::engine) enum Captured {
     Value(Reg),
     Shared(Reg),
     Parent(u8),
+    /// A class for its private members alone, which the source does not show: the
+    /// one that is declared here, or that of an upvalue.
+    Hidden(Option<u8>),
 }
 
 pub(in crate::engine) struct Program<'a> {
@@ -267,6 +271,19 @@ const ROBLOX: u8 = 203;
 const LAST_LINE: i32 = 4 * 1024 * 1024;
 
 const NONE: u32 = u32::MAX;
+
+impl Captured {
+    /// What a CAPTURE says.
+    pub fn of(word: Word) -> Self {
+        let Word { a: kind, b, .. } = word;
+        match kind {
+            0 => Self::Value(Reg(b)),
+            1 => Self::Shared(Reg(b)),
+            2 => Self::Parent(b),
+            kind => Self::Hidden((kind & !HIDDEN == 2).then_some(b)),
+        }
+    }
+}
 
 impl<'a> Program<'a> {
     /// `replaceable`: any library function may be another one.
@@ -385,11 +402,7 @@ impl<'a> Program<'a> {
     pub fn captured(&self, creation: &Creation) -> impl Iterator<Item = Captured> {
         let count = usize::from(self.function(creation.child).num_upvalues);
         let first = creation.pc.index() + 1;
-        self.function(creation.home).instructions[first..first + count].iter().map(|word| match *word {
-            Word { a: 0, b, .. } => Captured::Value(Reg(b)),
-            Word { a: 1, b, .. } => Captured::Shared(Reg(b)),
-            Word { b, .. } => Captured::Parent(b),
-        })
+        self.function(creation.home).instructions[first..first + count].iter().map(|&word| Captured::of(word))
     }
 
     /// The one function an upvalue is wherever its function is made. Few ask, so
@@ -415,13 +428,13 @@ impl<'a> Program<'a> {
                 for (slot, capture) in slots.zip(&ir.captures[site.captures.range()]) {
                     let function = match *capture {
                         Capture::Value(value) => ir.function(value),
-                        Capture::Shared(_) => None,
+                        Capture::Shared(_) | Capture::Hidden(_) => None,
                         Capture::Parent(outer) => held[self.proto(home).slots.start as usize + usize::from(outer)],
                     };
                     held[slot] = function.filter(|_| first || held[slot] == function);
                 }
             }
-            work.recycle(ir);
+            work.recycle(*ir);
         }
         held
     }
@@ -499,6 +512,7 @@ impl<'a> Program<'a> {
                 let (constant, root) = match captured {
                     Captured::Value(reg) => (true, root(reg, false)),
                     Captured::Shared(reg) => (false, root(reg, true)),
+                    Captured::Hidden(_) => (true, None),
                     Captured::Parent(outer) => {
                         let outer = slots[slot(creation.home, usize::from(outer))];
                         (outer.readonly, outer.root)
@@ -625,7 +639,12 @@ fn global(function: &Function, constant: u32) -> Option<usize> {
 
 fn texts(strings: &[&[u8]]) -> Texts {
     let mut texts = Texts::default();
-    for &text in strings {
+    // Few begin and end like one of these.
+    let near = |text: &&&[u8]| {
+        let of = |byte: Option<&u8>| byte.map_or(0, |&byte| ENDS[usize::from(byte)]);
+        of(text.first()) & of(text.last()) >> 1 & 1 != 0
+    };
+    for &text in strings.iter().filter(near) {
         match text {
             b"getfenv" | b"setfenv" => texts.environment = true,
             b"debug" => texts.debug = true,
@@ -640,24 +659,69 @@ fn texts(strings: &[&[u8]]) -> Texts {
     texts
 }
 
-/// Whether source can call something so.
-pub(crate) fn is_name(name: &[u8]) -> bool {
-    let [first, ..] = name else { return false };
-    !first.is_ascii_digit()
-        && name.iter().all(|&byte| IN_NAMES[usize::from(byte)])
-        && !(name.len() <= 8 && first.is_ascii_lowercase() && is_keyword(name))
-}
-
-/// By byte: whether names have it.
-const IN_NAMES: [bool; 256] = {
-    let mut all = [false; 256];
-    let mut byte = 0;
-    while byte < 256 {
-        all[byte] = (byte as u8).is_ascii_alphanumeric() || byte as u8 == b'_';
-        byte += 1;
+/// By byte: 1 if one of the [`texts`] begins with it, 2 if one ends with it.
+const ENDS: [u8; 256] = {
+    let mut all = [0; 256];
+    let (first, last) = (b"gsditlnaf", b"vgoekslnaf");
+    let mut at = 0;
+    while at < first.len() {
+        all[first[at] as usize] |= 1;
+        at += 1;
+    }
+    at = 0;
+    while at < last.len() {
+        all[last[at] as usize] |= 2;
+        at += 1;
     }
     all
 };
+
+/// Whether source can call something so.
+pub(crate) fn is_name(name: &[u8]) -> bool {
+    // High in every byte that is a letter, a digit or `_`.
+    let in_names = |eight: u64| {
+        let low = eight & !HIGH;
+        let from = |bytes: u64, first: u8| bytes + EACH * u64::from(0x80 - first);
+        let small = low | EACH * 0x20;
+        let letter = from(small, b'a') & !from(small, b'z' + 1);
+        let digit = from(low, b'0') & !from(low, b'9' + 1);
+        let score = HIGH - (low ^ EACH * u64::from(b'_'));
+        (letter | digit | score) & !eight
+    };
+    let [first, ..] = name else { return false };
+    !first.is_ascii_digit()
+        && all_bytes(name, |eight| !in_names(eight))
+        && !(name.len() <= 8 && first.is_ascii_lowercase() && is_keyword(name))
+}
+
+/// A one, or the high bit, in each of eight bytes.
+pub(in crate::engine) const EACH: u64 = u64::from_le_bytes([1; 8]);
+const HIGH: u64 = EACH << 7;
+
+/// Whether all bytes of a text are of one kind. Looks at eight at a time, and
+/// at the first and the last ones always: no two texts in a row have the same
+/// length, and nobody guesses where a loop over the bytes ends. `odd`: high in
+/// some byte iff one of the eight is of another kind.
+pub(in crate::engine) fn all_bytes(text: &[u8], odd: impl Fn(u64) -> u64) -> bool {
+    let (first, last) = if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        (u64::from_le_bytes(*first), u64::from_le_bytes(*last))
+    } else if let (Some(first), Some(last)) = (text.first_chunk(), text.last_chunk()) {
+        let all = u64::from(u32::from_le_bytes(*first)) << 32 | u64::from(u32::from_le_bytes(*last));
+        (all, all)
+    } else if let Some(&first) = text.first() {
+        let all = text.iter().fold(EACH * u64::from(first), |all, &byte| all << 8 | u64::from(byte));
+        (all, all)
+    } else {
+        return true;
+    };
+    let mut all = odd(first) | odd(last);
+    if text.len() > 16 {
+        for &eight in text[8..].as_chunks().0 {
+            all |= odd(u64::from_le_bytes(eight));
+        }
+    }
+    all & HIGH == 0
+}
 
 fn is_keyword(name: &[u8]) -> bool {
     matches!(
@@ -711,6 +775,19 @@ fn is_library(name: &[u8]) -> bool {
 mod tests {
     use super::*;
     use crate::engine::input::Input;
+
+    #[test]
+    fn names_are_made_of_letters_digits_and_scores() {
+        for length in 1..20 {
+            for (at, byte) in (0..length).flat_map(|at| (0..=255).map(move |byte| (at, byte))) {
+                let mut name = vec![b'Z'; length];
+                name[at] = byte;
+                let fits = byte == b'_' || byte.is_ascii_alphanumeric() && !(at == 0 && byte.is_ascii_digit());
+                assert_eq!(is_name(&name), fits, "{byte} at {at} of {length}");
+            }
+        }
+        assert!(!is_name(b"") && !is_name(b"end") && !is_name(b"function") && is_name(b"End") && is_name(b"ends"));
+    }
 
     fn with(bytes: &[u8], look: impl FnOnce(&Program<'_>, &dyn Fn(&str) -> ProtoId)) {
         let Ok(Input::Program(program)) = Input::read(bytes, 1, Default::default()) else { panic!("no program") };

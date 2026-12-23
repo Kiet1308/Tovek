@@ -79,14 +79,16 @@ impl Builder<'_, '_> {
     }
 
     /// Whether anything from the word `begin` up to `end` stands below a line.
+    /// Seldom does anything of the statement so far.
     fn goes_below(&self, begin: u32, end: usize, line: u32) -> bool {
-        Lines::of(self.ir.lines, begin as usize..end).last > line
+        let known = begin >= self.since && self.ir.foreign.is_empty();
+        !(known && self.more.last <= line) && Lines::of(self.ir.lines, begin as usize..end).last > line
     }
 
     /// The register behind the last one that open results start in.
     fn end_of_open(&self, id: OpId) -> usize {
         let producer = self.ir.packs[self.ir.op(id).consumes.index()].producer;
-        usize::from(Word::from(self.ir.word(producer)).a) + 1
+        usize::from(self.ir.word(producer).a) + 1
     }
 
     /// Notes the arguments of the call built last that start lines of their own.

@@ -5,6 +5,7 @@
 
 use super::{
     Agreed, Named, Namer, Reason, SETTLED,
+    methods::Receiver,
     own::{self, Is, TYPE, Values},
     pool::{Own, Pool, Word},
     uses::{CALLED, FUNCTION, Home, Kind, THROUGH, any, bare},
@@ -24,7 +25,7 @@ pub(super) fn meet(namer: &mut Namer<'_>) {
     let known = |namer: &Namer<'_>, callee: Id| match namer.tree.expr(callee) {
         Expr::Field { name, .. } => namer.on.fields.any(name),
         Expr::Global(name) => namer.on.globals.any(name),
-        Expr::Local(local) => namer.binding(local).has(FUNCTION),
+        Expr::Local(local) => namer.binding(local).has(FUNCTION) || namer.is_real_class(callee),
         _ => true,
     };
     for &(call, within) in &namer.census.calls {
@@ -46,8 +47,9 @@ pub(super) fn meet(namer: &mut Namer<'_>) {
         };
         namer.on.links.all.push(Link { call, function, guess, kind });
         if !guess {
-            let parameters = namer.tree.functions[function.index()].parameters;
-            for (parameter, &argument) in parameters.range().zip(namer.arguments(call)) {
+            let parameters = namer.tree.functions[function.index()].parameters.range();
+            let constructs = matches!(namer.tree.expr(call), Expr::Call { callee, .. } if namer.is_real_class(callee));
+            for (parameter, &argument) in parameters.skip(usize::from(constructs)).zip(namer.arguments(call)) {
                 if matches!(namer.tree.expr(argument), Expr::String(_)) {
                     namer.on.told[namer.tree.bindings[parameter].index()] = true;
                 }
@@ -152,8 +154,12 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
     links.votes.clear();
     for at in 0..links.all.len() {
         let Link { call, function, guess, kind } = links.all[at];
-        // `x:name(a)` passes `x` first.
-        let skipped = usize::from(matches!(tree.expr(call), Expr::Method { .. }));
+        // `x:name(a)` passes `x` first, and `Class(a)` the new object.
+        let skipped = usize::from(match tree.expr(call) {
+            Expr::Method { .. } => true,
+            Expr::Call { callee, .. } => namer.is_real_class(callee),
+            _ => false,
+        });
         let arguments = namer.arguments(call);
         let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
         for (index, &parameter) in parameters.iter().enumerate().skip(skipped) {
@@ -185,7 +191,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         }
     }
     for at in 0..namer.on.elements.len() {
-        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at]) {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 34, SETTLED) {
             links.of(collection)[3].hear(WRITTEN, Some(named), namer.pool);
         }
     }
@@ -250,23 +256,29 @@ impl Namer<'_> {
 
     /// The collection a variable is one of, and what the name of that one says
     /// the collection is: `childNames` if a loop takes each `childName` out.
-    fn taken_out_of(&mut self, one: Local) -> Option<(Local, Named)> {
+    /// `least`: the rank that takes, `below`: which one the collection has not
+    /// reached yet.
+    pub(super) fn taken_out_of(&mut self, one: Local, least: u8, below: u8) -> Option<(Local, Named)> {
         let named = self.on.named[one.index()];
-        if named.rank < 34 {
+        if named.rank < least {
             return None;
         }
         let binding = self.binding(one);
         let from = match binding.home {
             Home::Each(statement, 1) if sure(named) => self.iterated(statement)?,
-            Home::Local { .. } if binding.only != NONE => match self.tree.expr(binding.only) {
+            Home::Local { .. } if binding.only != NONE => match match self.tree.expr(binding.only) {
+                Expr::Or(list) => self.tree.expr(self.tree.list(list)[0]),
+                only => only,
+            } {
                 Expr::Index { base, key } if sure(named) && !matches!(self.bare(key), Expr::String(_)) => base,
                 _ => return None,
             },
             _ => return None,
         };
-        let from = self.local(from).filter(|from| self.on.named[from.index()].rank < SETTLED)?;
+        let from = self.local(from).filter(|from| self.on.named[from.index()].rank < below)?;
         // A list of instances is one of more than anything.
-        if super::state::vague(self.pool, named.name) && named.name != w::instance {
+        let kind = named.name == w::instance || least < 34 && matches!(named.name, w::key | w::item);
+        if super::state::vague(self.pool, named.name) && !kind {
             return None;
         }
         Some((from, Named { name: self.pool.many(named.name)?, ..named }))
@@ -275,6 +287,14 @@ impl Namer<'_> {
     /// The name of an argument.
     fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
+            let binding = self.binding(local);
+            if binding.home == Home::Parameter(0)
+                && self.on.receivers[binding.function as usize] != Receiver::None
+                && let Some(class) = self.class_of(local)
+            {
+                // `Connection(self, ...)` in a method of `Signal`.
+                return self.pool.camel(class).map(|name| Named { name, rank: 45, noun: true, why: Reason::Call });
+            }
             let named = self.on.named[local.index()];
             if named.rank == 0 || !named.noun || says_nothing(named.name) {
                 return None;
@@ -290,6 +310,10 @@ impl Namer<'_> {
             // Two vectors a function takes are not `vector3` and `b`.
             let rank = if matches!(named.name, w::vector3 | w::vector2 | w::vector) { TYPE } else { named.rank };
             return Some(Named { name: name.unwrap_or(named.name), rank, ..named });
+        }
+        // A function that is passed `print` is no `Print`.
+        if self.global(value).is_some_and(words::builtin) {
+            return None;
         }
         let own = own::name(self, value).filter(|own| own.noun && !says_nothing(own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };

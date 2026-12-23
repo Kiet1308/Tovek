@@ -32,7 +32,8 @@ fn guesses(mut tree: Tree, chunk: &Chunk) -> String {
     let recorded: Vec<u32> = tree.locals.iter_mut().map(|local| std::mem::take(&mut local.debug)).collect();
     tree.functions.iter_mut().for_each(|function| (function.method, function.returns) = (false, 0));
     tree.locals.iter_mut().for_each(|local| local.annotation = 0);
-    let names = names::assign(&mut tree, &names::Input { chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default());
+    let names = names::assign(&mut tree, &names::Input { chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default())
+        .expect("names that are right");
     let text = |text| String::from_utf8_lossy(tree.text(&chunk.string_table, text)).into_owned();
     let known = recorded.into_iter().zip(&names.of).filter(|(recorded, _)| *recorded != 0);
     known.map(|(recorded, &name)| format!("{}\t{}\n", text(Text(recorded - 1)), text(name))).collect()

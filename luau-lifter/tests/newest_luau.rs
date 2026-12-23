@@ -45,14 +45,46 @@ fn calls_the_vm_copied_are_calls() {
     assert_eq!(plain, decompile(include_bytes!("fixtures/guarded_calls_folded.luaubc")));
 }
 
-/// A guard whose copy is nothing the script has is refused, not left out.
+/// The VM threw away the step of a loop that always leaves on its first turn,
+/// and the body of one that is only a `break`.
 #[test]
-fn a_copy_of_an_unknown_function_is_refused() {
+fn loops_the_vm_cut_open_are_loops() {
+    let source = decompile(include_bytes!("fixtures/guarded_calls_cut_loops.luaubc"));
+    for part in [
+        "\tfor i = start, 9 do\n\t\tfor j = i, 9 do\n\t\t\tsum += half(j) -- inferred equivalent call\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n",
+        "\tfor _ in list do\n\t\tbreak\n\tend\n",
+        "\tfor i = 1, #list do\n\t\tif half(i) ~= 1 then -- inferred equivalent call\n\t\t\tbreak\n\t\tend\n",
+    ] {
+        assert!(source.contains(part), "{part}{source}");
+    }
+}
+
+/// The VM copies functions of other scripts too. The call is all there is of
+/// one, and no function here is said to be called there.
+#[test]
+fn copies_of_functions_from_elsewhere_are_calls() {
+    let source = decompile(include_bytes!("fixtures/guarded_calls_elsewhere.luaubc"));
+    for part in [
+        "\tlocal lerped = Library.lerp(a, b, 0.5) -- inferred equivalent call\n",
+        "\treturn lerped * Library.sign(lerped) -- inferred equivalent call\n",
+        // This one is made below the function that calls it.
+        "\t\tsum += plain(p + i) -- inferred equivalent call\n",
+        "\tlocal function plain(p2) -- 1 equivalent call inferred from this helper\n",
+    ] {
+        assert!(source.contains(part), "{part}{source}");
+    }
+    assert_eq!(source.matches("from this helper").count(), 1, "{source}");
+}
+
+/// A guard whose copy does something else than the function it is for is
+/// refused, not left out.
+#[test]
+fn a_changed_copy_is_refused() {
     let mut bytecode = include_bytes!("fixtures/guarded_calls.luaubc").to_vec();
-    // MUL r r r: the area in the copy, behind the comparison of its sides.
-    let at = bytecode.windows(12).rposition(|words| words[0] == 28 && words[8] == 35).expect("a comparison before a product");
+    // JUMPIFNOTLT and MUL: the area in the copy, behind the comparison of its sides.
+    let at = bytecode.windows(12).rposition(|words| words[0] == 32 && words[8] == 35).expect("a comparison before a product");
     bytecode[at + 8] = 33;
     let refused = luau_lifter::try_decompile_bytecode_with_options(&bytecode, 1, None, Default::default());
-    let message = refused.expect_err("another function");
+    let message = refused.expect_err("something else");
     assert!(message.contains("the VM copied a function there"), "{message}");
 }

@@ -7,16 +7,25 @@ mod layout;
 
 use super::{
     Limits, budget,
-    program::{Facts, GUARDED, MISPLACED, Refused, facts},
+    program::{self, Facts, GUARDED, MISPLACED, Ops, Refused, facts},
     stages::{Stage, timed},
 };
 use crate::{
     DecompileDiagnostic, DecompileFailure,
-    deserializer::{self, bytecode::Bytecode, chunk::Chunk},
+    classes,
+    deserializer::{
+        self,
+        bytecode::{Bytecode, CLASSES},
+        chunk::Chunk,
+    },
+    op_code::OpCode::{LOP_GETPRIVATEFIELD, LOP_NEWCLASS, LOP_SETPRIVATEFIELD},
 };
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
 pub(super) use layout::mend;
+
+/// What [`classes::lower`] has to look at.
+const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
 
 /// A chunk Luau could have written, and what the check of it saw.
 pub(super) struct VerifiedChunk<'a> {
@@ -53,7 +62,7 @@ impl<'a> Input<'a> {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        let facts = timed(Stage::Facts, || match facts(&chunk) {
+        let mut facts = timed(Stage::Facts, || match facts(&chunk) {
             Err(refused) if refused.code == GUARDED => {
                 let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 Ok(Facts { guarded, ..facts(&chunk)? })
@@ -61,6 +70,11 @@ impl<'a> Input<'a> {
             Err(refused) if refused.code == MISPLACED && mend(&mut chunk) => facts(&chunk).map_err(|_| refused),
             other => other,
         }).map_err(|refused| rejected(refused.code, refused.message))?;
+        if chunk.version == CLASSES && facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
+            classes::lower(&mut chunk).map_err(|message| rejected("classes", message))?;
+            let lowered = timed(Stage::Facts, || program::facts(&chunk)).map_err(|refused| rejected(refused.code, refused.message))?;
+            facts = Facts { guarded: facts.guarded, ..lowered };
+        }
         facts.expansion.admit(limits)?;
         Ok(Self::Program(VerifiedChunk { chunk, facts }))
     }

@@ -163,25 +163,23 @@ impl Workspace {
         }
         let main = tree.functions[0].body.range();
         let mut stmts = tree.stmts[main.clone()].to_vec();
-        let mut lines: Vec<_> = tree.stmt_lines[main].iter().map(|row| row.own).collect();
+        let mut rows = tree.stmt_lines[main].to_vec();
         let locals: u32 = stmts.iter().map(|stmt| if let Stmt::Declare { names, .. } = stmt { names.len } else { 0 }).sum();
         let most = blocks.iter().map(|block| block.1).max().expect("one is there");
         let returns = usize::from(matches!(stmts.last(), Some(Stmt::Return(_))));
         let at = if locals as usize + most <= ROOM { stmts.len() - returns } else { 0 };
         let count = blocks.len();
         for (index, (block, _)) in blocks.iter().enumerate() {
-            let body = append(tree, block, &vec![Lines::default(); block.len()]);
-            stmts.insert(at + index, Stmt::Do(body));
-            lines.insert(at + index, Lines::default());
+            let start = tree.stmts.len() as u32;
+            block.iter().for_each(|&stmt| tree.say(stmt, Lines::default()));
+            let block = Stmt::Do(List { start, len: block.len() as u32 });
+            stmts.insert(at + index, block);
+            rows.insert(at + index, tree.row(block, Lines::default()));
         }
-        let body = append(tree, &stmts, &lines);
+        let body = List { start: tree.stmts.len() as u32, len: stmts.len() as u32 };
+        tree.stmts.append(&mut stmts);
+        tree.stmt_lines.append(&mut rows);
         tree.lost = body.start as usize + at..body.start as usize + at + count;
         tree.functions[0].body = body;
     }
-}
-
-fn append(tree: &mut Tree, stmts: &[Stmt], lines: &[Lines]) -> List {
-    let start = tree.stmts.len() as u32;
-    stmts.iter().zip(lines).for_each(|(&stmt, &own)| tree.say(stmt, own));
-    List { start, len: stmts.len() as u32 }
 }

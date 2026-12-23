@@ -4,6 +4,10 @@
 //! where two values meet, and only if something reads it.
 
 use super::{decode::*, kinds::*, *};
+use crate::{
+    classes::{NO_BASE, methods},
+    engine::program::Captured,
+};
 
 /// A register holds the value of this number, or a join that waits for a reader
 /// ([`WAITING`] and its place in [`Workspace::meetings`]), or [`UNSET`] or
@@ -37,7 +41,8 @@ pub(super) struct Open {
     base: u8,
 }
 
-/// So many registers are cleared at a time, most often more than there are.
+/// So many registers are cleared or copied at a time, most often more than there
+/// are: a loop of another length each time is guessed wrong.
 const STRIDE: usize = 16;
 
 /// What the registers hold now, and what they held at the end of each block that
@@ -47,7 +52,7 @@ pub(super) struct Registry {
     /// From `limit` on [`UNSET`], as is all behind the last register.
     now: [Held; 256 + STRIDE],
     limit: usize,
-    /// By block, `width` for each, and how many of them were in use.
+    /// By block, `width` for each, some [`STRIDE`]s, and how many of them were in use.
     held: Vec<Held>,
     used: Vec<u32>,
     width: usize,
@@ -61,7 +66,8 @@ impl Default for Registry {
 
 impl Registry {
     fn begin(&mut self, blocks: usize, width: usize) {
-        self.width = width;
+        self.width = width.next_multiple_of(STRIDE);
+        let width = self.width;
         self.used.clear();
         self.clear_from(0);
         if self.held.len() < blocks * width {
@@ -99,7 +105,9 @@ impl Registry {
     /// A block ends, and others may ask what it left.
     fn keep(&mut self) {
         let start = self.used.len() * self.width;
-        self.held[start..start + self.limit].copy_from_slice(&self.now[..self.limit]);
+        for at in (0..self.limit).step_by(STRIDE) {
+            self.held[start + at..][..STRIDE].copy_from_slice(&self.now[at..][..STRIDE]);
+        }
         self.used.push(self.limit as u32);
     }
 
@@ -174,6 +182,7 @@ impl Builder<'_, '_> {
         self.work.loose.clear();
         self.work.late.clear();
         self.work.meetings.clear();
+        self.work.constructs.clear();
         self.work.wanted.clear();
         self.work.frames.clear();
         self.start_ranges();
@@ -240,7 +249,10 @@ impl Builder<'_, '_> {
         let limit = others.iter().fold(regs.used[first], |least, edge| least.min(regs.used[source(edge)])) as u8;
         // They have it still if control only goes on.
         if first + 1 != at {
-            regs.now[..usize::from(limit)].copy_from_slice(&regs.held[first * regs.width..][..usize::from(limit)]);
+            // What is too much is cleared below.
+            for at in (0..usize::from(limit)).step_by(STRIDE) {
+                regs.now[at..][..STRIDE].copy_from_slice(&regs.held[first * regs.width + at..][..STRIDE]);
+            }
             regs.limit = regs.limit.max(usize::from(limit));
         }
         regs.clear_from(limit);
@@ -667,10 +679,18 @@ impl Builder<'_, '_> {
                 (0..b.saturating_sub(1)).for_each(|at| self.write(a + at, Kind::Unknown));
                 op.produces = self.results(a, b);
             }
-            LOP_NEWCLASSMEMBER => {
+            LOP_NEWCLASS => {
                 op.effect = Effect::Store;
-                self.read(a);
-                self.read(c);
+                (op.closure, op.end) = self.class(pc, word);
+            }
+            LOP_CONSTRUCT => {
+                self.work.constructs.push((self.op, self.regs.get(b)));
+                (op.code, op.effect) = (LOP_DUPTABLE, Effect::Allocate);
+                self.write(a, Kind::Table);
+            }
+            LOP_FINCONSTRUCT => {
+                op.form = Form::Dead;
+                self.construct(self.regs.get(a), self.regs.get(a - 1))?;
             }
             LOP_CLOSEUPVALS => op.effect = Effect::Close(Reg(a)),
             LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL => {
@@ -878,6 +898,13 @@ impl Builder<'_, '_> {
 
     /// A closure with what it captures; the word behind that.
     fn closure(&mut self, pc: u32, word: Word, copies: &[(u8, ValueId)]) -> (SiteId, Pc) {
+        // It has itself before it takes what it captures.
+        self.write(word.a, Kind::Function);
+        self.site(pc as usize, word, copies)
+    }
+
+    /// The function a word makes, and what it captures.
+    fn site(&mut self, pc: usize, word: Word, copies: &[(u8, ValueId)]) -> (SiteId, Pc) {
         let code = self.ir.code;
         let shared = word.code == LOP_DUPCLOSURE;
         let child = if shared {
@@ -888,26 +915,106 @@ impl Builder<'_, '_> {
         } else {
             self.function.functions[word.d() as usize]
         };
-        // It has itself before it takes what it captures.
-        self.write(word.a, Kind::Function);
         let start = self.ir.captures.len();
-        let mut end = pc as usize + 1;
-        while let Some(Word { code: LOP_CAPTURE, a: kind, b, .. }) = code.get(end).map(|&word| word) {
+        let mut end = pc + 1;
+        while let Some(&capture) = code.get(end).filter(|word| word.code == LOP_CAPTURE) {
             end += 1;
-            let capture = if kind == 2 {
-                Capture::Parent(b)
-            } else {
-                let copy = copies.iter().find(|copy| kind == 0 && copy.0 == b).map(|copy| copy.1);
-                let value = copy.unwrap_or(ValueId(self.regs.get(b)));
+            let mut value = |reg: Reg, own: bool| {
+                let copy = copies.iter().find(|copy| own && copy.0 == reg.0).map(|copy| copy.1);
+                let value = copy.unwrap_or(ValueId(self.regs.get(reg.0)));
                 self.take(value.0);
-                if kind == 0 { Capture::Value(value) } else { Capture::Shared(value) }
+                value
+            };
+            let capture = match Captured::of(capture) {
+                Captured::Value(reg) => Capture::Value(value(reg, true)),
+                Captured::Shared(reg) => Capture::Shared(value(reg, false)),
+                Captured::Parent(slot) => Capture::Parent(slot),
+                Captured::Hidden(slot) => Capture::Hidden(slot),
             };
             self.ir.captures.push(capture);
         }
         let site = SiteId(self.ir.closures.len() as u32);
         let captures = Span::between(start, self.ir.captures.len());
-        self.ir.closures.push(Site { op: self.op, child: ProtoId(child as u32), shared, captures });
+        self.ir.closures.push(Site { op: self.op, pc: Pc(pc as u32), child: ProtoId(child as u32), shared, captures });
         (site, Pc(end as u32))
+    }
+
+    /// A class: its first method, and the word behind it.
+    #[cold]
+    fn class(&mut self, pc: u32, word: Word) -> (SiteId, Pc) {
+        if word.b != NO_BASE {
+            self.read(word.b);
+        }
+        // Its methods can take it.
+        self.write(word.a, Kind::Unknown);
+        let code = self.ir.code;
+        let (mut first, mut end) = (SiteId::NONE, Pc(pc + 2));
+        for method in methods(code, pc as usize) {
+            let word = code[method.closure];
+            self.regs.clear(word.a);
+            let (site, _) = self.site(method.closure, word, &[]);
+            if !first.known() {
+                first = site;
+            }
+            end = Pc(method.member as u32 + 2);
+        }
+        (first, end)
+    }
+
+    /// The table of `f {...}` is done. The next word calls what stands before it.
+    fn construct(&mut self, table: Held, callee: Held) -> Result<(), Fault> {
+        let made = self.ir.values.get(table as usize).map(|value| value.definition);
+        let whole = match made {
+            Some(Definition::Result(table)) if self.ir.constructs(table) => {
+                self.work.constructs.pop() == Some((table, callee))
+            }
+            Some(Definition::Result(table)) => matches!(self.ir.op(table).code, LOP_NEWTABLE | LOP_DUPTABLE),
+            _ => false,
+        };
+        if whole { Ok(()) } else { Err(self.pc.fault("a constructor call taken apart")) }
+    }
+
+    /// Nothing but stores of its own names and its call sees what CONSTRUCT
+    /// makes: it may be the object already.
+    pub(super) fn constructed(&mut self) -> Result<(), Fault> {
+        if !self.program.proto(self.ir.proto()).ops.has(LOP_CONSTRUCT) {
+            return Ok(());
+        }
+        let ir = &self.ir;
+        let string = |constant: Option<&Constant>| match constant {
+            Some(&Constant::String(name)) => Some(name),
+            _ => None,
+        };
+        let names = |table: OpId, name: usize| {
+            let named = |key: usize| string(ir.constants.get(key)) == Some(name);
+            match ir.constant(table) {
+                Some(Constant::Table(keys)) => keys.iter().any(|&key| named(key)),
+                Some(Constant::TableWithConstants(pairs)) => pairs.iter().any(|pair| named(pair.0)),
+                _ => false,
+            }
+        };
+        for (at, op) in ir.ops.iter().enumerate() {
+            let id = OpId(at as u32);
+            let called = |index| op.code == LOP_CALL && index == 1 && ir.op(OpId(id.0 - 1)).code == LOP_FINCONSTRUCT;
+            let filled = |index, table| {
+                let key = match op.code {
+                    LOP_SETTABLEKS => Some(id),
+                    // Without optimizations a constant key has a register.
+                    LOP_SETTABLE => ir.maker(ir.operands(id)[1]).filter(|&key| ir.op(key).code == LOP_LOADK),
+                    _ => None,
+                };
+                index == 0 && key.and_then(|key| string(ir.constant(key))).is_some_and(|name| names(table, name))
+            };
+            let apart = ir.reads[op.reads.range()].iter().enumerate().any(|(index, &value)| {
+                let made = ir.maker(value).filter(|&maker| ir.constructs(maker));
+                made.is_some_and(|table| !called(index) && !filled(index, table))
+            });
+            let joined = ir.constructs(id) && op.writes.range().any(|value| ir.values[value].joined != 0);
+            if apart || joined {
+                return Err(op.pc.fault("a constructor call taken apart"));
+            }
+        }
+        Ok(())
     }
 
     /// Everything is read: give the joins that are needed their inputs and
@@ -934,7 +1041,10 @@ impl Builder<'_, '_> {
         }
         for join in &mut work.meetings {
             if join.value.known() {
-                join.value = ValueId(ir.values.len() as u32);
+                let at = ir.values.len();
+                join.value = ValueId(at as u32);
+                let joins = &mut ir.blocks[join.block.index()].joins;
+                *joins = Span::between(if joins.is_empty() { at } else { joins.start as usize }, at + 1);
                 ir.values.push(Value {
                     reg: join.reg,
                     kind: Kind::Unknown,

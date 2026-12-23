@@ -71,7 +71,7 @@ fn a_power_the_vm_computed_keeps_its_last_bit() {
 #[test]
 fn a_function_without_a_name_gets_none_where_names_are_read() {
     outputs(include_bytes!("fixtures/unnamed_functions.luaubc"), |source| {
-        for line in ["local fn = function(_) end", ".field = function(_) end", "function v.named(_) end", "local function name("] {
+        for line in ["local fn = function(_) end", ".field = function(_) end", "function functions.named(_) end", "local function name("] {
             assert!(source.contains(line), "{line} missing:\n{source}");
         }
     });
@@ -83,7 +83,7 @@ fn a_function_without_a_name_gets_none_where_names_are_read() {
 #[test]
 fn a_variable_of_a_loop_body_is_new_on_every_turn() {
     outputs(include_bytes!("fixtures/closed_before_the_loop_returns.luaubc"), |source| {
-        assert!(source.contains("\n\tlocal v2 = i * 2\n\tv[i] = function(p)\n\t\tv2 += p\n"), "{source}");
+        assert!(source.contains("\n\tlocal v = i * 2\n\tfunctions[i] = function(p)\n\t\tv += p\n"), "{source}");
         assert_eq!(source.matches("for i = 1, 3 do\n").count(), 2, "{source}");
     });
 }
@@ -94,8 +94,8 @@ fn a_variable_of_a_loop_body_is_new_on_every_turn() {
 fn a_constant_moved_up_is_not_replaced_by_the_copy_below_it() {
     outputs(include_bytes!("fixtures/constant_over_a_waiting_copy.luaubc"), |source| {
         // What the constants decide is not said.
-        assert!(source.contains("local v = \"ready\"\n") && source.contains("while count < 1 do\n"), "{source}");
-        assert!(source.contains("local v2 = 1e300\n") && source.contains("shop, item, v2, owner)"), "{source}");
+        assert!(source.contains("local text = \"ready\"\n") && source.contains("while count < 1 do\n"), "{source}");
+        assert!(source.contains("local v = 1e300\n") && source.contains("shop, item, v, owner)"), "{source}");
     });
 }
 

@@ -66,8 +66,8 @@ thread_local! {
 }
 
 /// A function as far as it goes without the ones around it. Both are large, so
-/// they stay where they are from here on.
-type Planned<'a> = Result<Box<(Ir<'a>, decide::Plan)>, Fault>;
+/// they stay where they are.
+type Planned<'a> = Result<(Box<Ir<'a>>, Box<decide::Plan>), Fault>;
 
 impl Planner {
     /// `built`: the function with its calls back, if it is there already.
@@ -93,7 +93,7 @@ impl Planner {
         self.planned(program, calls, ir)
     }
 
-    fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Ir<'a>) -> Planned<'a> {
+    fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Box<Ir<'a>>) -> Planned<'a> {
         ir.called = calls.made_in(ir.proto());
         ir.asked = calls.asked_in(ir.proto());
         ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
@@ -102,15 +102,15 @@ impl Planner {
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
         let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
         match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
-            Ok(plan) => Ok(Box::new((ir, plan))),
+            Ok(plan) => Ok((ir, plan)),
             Err(fault) => {
-                self.values.recycle(ir);
+                self.values.recycle(*ir);
                 Err(fault)
             }
         }
     }
 
-    fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<decide::Plan, Fault> {
+    fn checked(&mut self, program: &Program, ir: &Ir, style: decide::Style) -> Result<Box<decide::Plan>, Fault> {
         let plan = timed(Stage::Decide, || decide::decide(program, ir, style, &mut self.plans))?;
         match timed(Stage::Check, || check::check(program, ir, &plan, &mut self.proofs)) {
             Ok(()) => Ok(plan),
@@ -121,9 +121,8 @@ impl Planner {
         }
     }
 
-    fn recycle(&mut self, planned: Box<(Ir<'_>, decide::Plan)>) {
-        let (ir, plan) = *planned;
-        self.values.recycle(ir);
+    fn recycle(&mut self, (ir, plan): (Box<Ir<'_>>, Box<decide::Plan>)) {
+        self.values.recycle(*ir);
         self.plans.recycle(plan);
     }
 }
@@ -280,6 +279,7 @@ pub(in crate::engine) fn named(
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
+    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -298,6 +298,10 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
     let mut tree = std::mem::take(tree);
+    if recovered.texts.is_empty() {
+        // Those get their names last.
+        (0..program.chunk.private_count()).for_each(|_| tree.texts.push(""));
+    }
     std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
@@ -321,7 +325,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
         let mut planned = planned.map_err(refused)?;
         let first = Local(tree.locals.len() as u32);
-        let mut write = |(ir, plan): &(Ir, decide::Plan), tree: &mut Tree| {
+        let mut write = |(ir, plan): &(Box<Ir>, Box<decide::Plan>), tree: &mut Tree| {
             timed(Stage::Build, || build::function(program, ir, plan, FnId(at as u32), tree, build))
         };
         if let Err(fault) = write(&planned, &mut tree) {
@@ -386,7 +390,7 @@ fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
     let game = vectors && program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    let mut spelling = print::Spelling::new(math, vector, true, tree.fractions.iter().copied());
+    let mut spelling = print::Spelling::new(math, vector, true, &tree.fractions);
     spelling.compact = settings.compact;
     spelling
 }

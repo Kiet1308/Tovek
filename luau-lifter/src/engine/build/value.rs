@@ -155,7 +155,7 @@ impl Builder<'_, '_> {
     pub(super) fn value(&mut self, id: OpId) -> Id {
         let ir = self.ir;
         let op = ir.op(id);
-        let word = Word::from(ir.word(id));
+        let word = ir.word(id);
         // What the second operand is that the operation names itself.
         let named = usize::from(word.c);
         let binary = match op.code {
@@ -181,7 +181,8 @@ impl Builder<'_, '_> {
             LOP_CALL if let Form::Restored(call) = op.form => return self.restored(id, call),
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_MOVE => return self.read(id, 0),
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, self.lines(id)),
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, ir.sites(op)[0], self.lines(id)),
+            LOP_NEWCLASS => return self.class(id, self.lines(id)),
             LOP_NEWTABLE | LOP_DUPTABLE => {
                 let items = self.items(id, &[]);
                 let table = self.push(Expr::Table { items }, self.lines(id));
@@ -246,7 +247,8 @@ impl Builder<'_, '_> {
             && let Some(base) = self.folded(self.plan.operands(op)[0], left)
             && let Some(number) = power(base, exponent)
         {
-            return self.tree.leaf(Expr::Number(number));
+            let number = self.number(number);
+            return self.tree.leaf(number);
         }
         self.push(Expr::Binary { op: binary, left, right }, self.lines(id))
     }
@@ -373,18 +375,18 @@ impl Builder<'_, '_> {
             LOP_JUMPIFLE | LOP_JUMPIFNOTLE => (Binary::LessEqual, self.read(id, 1)),
             LOP_JUMPXEQKNIL => (Binary::Equal, self.tree.leaf(Expr::Nil)),
             LOP_JUMPXEQKB => {
-                let value = boolean(Word::from(ir.word(id)).aux & 1 != 0);
+                let value = boolean(ir.word(id).aux & 1 != 0);
                 (Binary::Equal, self.tree.leaf(value))
             }
             LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                (Binary::Equal, self.named(id, Word::from(ir.word(id)).aux as usize & 0xff_ffff))
+                (Binary::Equal, self.named(id, ir.word(id).aux as usize & 0xff_ffff))
             }
             _ => {
                 self.fail(id, "a test of nothing");
                 return left;
             }
         };
-        let (kind, left, right) = if self.stands_reversed(id, left, right) {
+        let (kind, left, right) = if self.stands_reversed(id, kind, left, right) {
             match kind {
                 Binary::Less => (Binary::Greater, right, left),
                 Binary::LessEqual => (Binary::GreaterEqual, right, left),
@@ -397,8 +399,10 @@ impl Builder<'_, '_> {
     }
 
     /// Whether the right operand of a comparison stands first in the source:
-    /// `a > b` is `b < a` for Luau. A constant reads better as the second.
-    fn stands_reversed(&self, id: OpId, left: Id, right: Id) -> bool {
+    /// `a > b` is `b < a` for Luau. A constant reads better as the second. The
+    /// order of evaluation tells the rest, but a variable is read by the
+    /// comparison itself: then what is tested stands first, its bound second.
+    fn stands_reversed(&mut self, id: OpId, kind: Binary, left: Id, right: Id) -> bool {
         let constant = |id| {
             matches!(
                 self.tree.expr(id),
@@ -406,10 +410,76 @@ impl Builder<'_, '_> {
             )
         };
         match (constant(left), constant(right)) {
-            (true, second) => !second,
-            (false, true) => false,
-            (false, false) => self.plan.reversed[id.index()],
+            (true, second) => return !second,
+            (false, true) => return false,
+            (false, false) => {}
         }
+        let own = |id| match self.tree.expr(id) {
+            Expr::Local(local) if local >= self.first => Some(VarId(local.0 - self.first.0)),
+            _ => None,
+        };
+        let (one, other) = (own(left), own(right));
+        if kind == Binary::Equal || one.is_none() && other.is_none() {
+            return self.plan.reversed[id.index()];
+        }
+        let mut later = false;
+        if let (Some(one), Some(other)) = (one, other) {
+            // `if distance < nearest then nearest = distance`
+            let (inside, outside) = (self.is_of_loop(one), self.is_of_loop(other));
+            if inside != outside {
+                return outside;
+            }
+            later = other < one;
+        }
+        let (first, second) = (self.bound(id, 0, left), self.bound(id, 1, right));
+        second < first || second == first && later
+    }
+
+    /// How much an operand of a comparison looks like the bound something is
+    /// tested against: a counter not at all, what was just computed hardly, a
+    /// constant most.
+    fn bound(&mut self, op: OpId, operand: usize, id: Id) -> u8 {
+        let called = |id| matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. });
+        match self.tree.expr(id) {
+            Expr::Local(local) => {
+                let Variable { loops, assigned, parameter, constant, .. } = self.tree.locals[local.index()];
+                let own = local >= self.first;
+                let value = self.plan.operands(self.ir.op(op))[operand];
+                let length = self.ir.maker(value).is_some_and(|maker| self.ir.op(maker).code == LOP_LENGTH);
+                match () {
+                    () if loops && own => 0,
+                    () if constant => 8,
+                    () if assigned || own && self.stores(VarId(local.0 - self.first.0)) > 1 => 1,
+                    () if length || !own => 6,
+                    () if parameter => 4,
+                    () => 3,
+                }
+            }
+            Expr::Call { .. } | Expr::Method { .. } => 2,
+            Expr::Binary { left, right, .. } if called(left) || called(right) => 2,
+            Expr::Binary { .. } | Expr::Unary { op: Unary::Minus, .. } => 5,
+            Expr::Unary { .. } => 6,
+            Expr::Field { name, .. } => match self.program.chunk.string_table.get(name.index()).map(|name| &name[..]) {
+                Some(b"Magnitude" | b"magnitude") => 2,
+                Some([b'M' | b'm', b'A' | b'a', b'X' | b'x', ..] | [b'M' | b'm', b'I' | b'i', b'N' | b'n', ..]) => 7,
+                _ => 4,
+            },
+            _ => 4,
+        }
+    }
+
+    /// Whether a variable is declared in the innermost loop that is open.
+    fn is_of_loop(&self, var: VarId) -> bool {
+        let start = self.work.open.iter().rev().find_map(|open| match *open {
+            Open::Loop { head, .. } => Some(OpId(self.ir.block(head).ops.start)),
+            Open::For { header, .. } => Some(header),
+            _ => None,
+        });
+        let home = match self.plan.vars[var.index()].home {
+            Home::Parameter => return false,
+            Home::At(op) | Home::Before(op) | Home::Loop(op) => op,
+        };
+        start.is_some_and(|start| home >= start)
     }
 }
 

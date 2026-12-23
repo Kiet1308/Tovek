@@ -35,6 +35,15 @@ fn merge(into: &mut Writes, from: &Writes) -> bool {
 fn words(ir: &Ir<'_>, op: &Op, top: Option<u8>) -> Result<Vec<Result<u8, u8>>, String> {
     let mut all = Vec::new();
     let mut pc = op.pc.index();
+    if op.code == LOP_NEWCLASS {
+        // The closures of its methods stand in a register nothing else sees.
+        let Word { a, b, .. } = ir.code[pc];
+        all.extend((b != u8::MAX).then_some(Ok(b)));
+        all.push(Err(a));
+        let captures = ir.code[pc..op.end.index()].iter().filter(|word| word.code == LOP_CAPTURE && word.a < 2);
+        all.extend(captures.map(|word| Ok(word.b)));
+        return Ok(all);
+    }
     while pc < op.end.index() {
         let known = accesses(ir.code, pc, top, &mut |access, reg| {
             all.push(if access == Access::Write { Err(reg) } else { Ok(reg) });
@@ -85,9 +94,9 @@ fn accesses(
     let Word { code: op_code, a, b, c, aux, .. } = instructions[pc];
     match op_code {
         LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
-        | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS => {}
+        | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS | LOP_FINCONSTRUCT => {}
         LOP_CAPTURE => if a < 2 { visit(Read, b) },
-        LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE => visit(Write, a),
+        LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE | LOP_CONSTRUCT => visit(Write, a),
         LOP_SETGLOBAL | LOP_SETUPVAL => visit(Read, a),
         LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
             visit(Read, b);
@@ -111,10 +120,6 @@ fn accesses(
         LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => {
             visit(Read, b);
             visit(Read, a);
-        }
-        LOP_NEWCLASSMEMBER => {
-            visit(Read, a);
-            visit(Read, c);
         }
         LOP_CONCAT => {
             for register in b..=c { visit(Read, register); }
@@ -357,17 +362,18 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
             }
         }
         let starts = |edge: &Edge| ir.ops[ir.block(edge.target).ops.start as usize].pc.index();
-        // A `break` in front of what the last turn of a `repeat` closes behind
-        // the loop goes past that.
-        let past_close = |from: usize, to: usize| {
-            let (close, _) = follow(ir, from);
-            let close = close as usize;
-            ir.code[close].code == LOP_CLOSEUPVALS && close > 0 && ir.code[close - 1].code == LOP_JUMPBACK
-                && target(ir, close - 1, ir.code[close - 1].d()) <= op.pc.index()
-                && follow(ir, close + 1) == follow(ir, to)
+        let jumps = |edge: &Edge, to: usize| {
+            let from = starts(edge);
+            // A `break` above what a turn of the loop shares goes past the close.
+            follow(ir, from) == follow(ir, to)
+                || ir.code[from].code == LOP_CLOSEUPVALS && follow(ir, from + 1) == follow(ir, to)
         };
-        let jumps = |edge: &Edge, to: usize| follow(ir, starts(edge)) == follow(ir, to) || past_close(starts(edge), to);
         let falls = |edge: &Edge| edge.target.index() == at + 1;
+        // A `break` may stop at the close that it jumps past.
+        let past_close = |edge: &Edge, to: usize| {
+            ir.ops[ir.block(edge.target).ops.range()].iter().find(|op| op.form != Form::Dead)
+                .is_some_and(|op| matches!(op.effect, Effect::Close(_)) && follow(ir, op.end.index()) == follow(ir, to))
+        };
         let right = match (op.form, word.code, edges) {
             (Form::Boolean(_) | Form::Dead | Form::Restored(_), _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             (Form::For { step, numeric, .. }, _, [exit, body]) => {
@@ -384,14 +390,16 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
             (Form::Plain, LOP_RETURN, []) => op.code == LOP_RETURN,
             (Form::Plain, LOP_RETURN, [jump]) => op.code == LOP_JUMP && follow(ir, starts(jump)) == follow(ir, op.pc.index()),
             (Form::Plain, LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK, [jump]) => {
-                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d()))
+                let to = target(ir, op.pc.index(), word.d());
+                jump.kind == EdgeKind::Jump && (jumps(jump, to) || past_close(jump, to))
             }
             (Form::Plain, LOP_LOADB, [jump]) if word.c != 0 => {
                 jump.kind == EdgeKind::Jump && starts(jump) == op.pc.index() + 1 + usize::from(word.c)
             }
             (Form::Plain, _, [taken, next]) => {
+                let to = target(ir, op.pc.index(), word.d());
                 taken.kind == EdgeKind::Taken && next.kind == EdgeKind::Fallthrough && falls(next)
-                    && jumps(taken, target(ir, op.pc.index(), word.d()))
+                    && (jumps(taken, to) || past_close(taken, to))
             }
             (Form::Plain, _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             // Nothing gets to the last word, which leads nowhere.

@@ -98,6 +98,18 @@ impl Span {
     }
 }
 
+/// Makes a list anew: `count` times `value`. Lists are short and each has another
+/// length, so a fill that is told the length mostly guesses wrong when it is done.
+/// This writes a fixed number each time, and cuts off what is too much.
+#[inline(never)]
+pub(in crate::engine) fn refill<T: Copy>(list: &mut Vec<T>, count: usize, value: T) {
+    list.clear();
+    while list.len() < count {
+        list.extend_from_slice(&[value; 16]);
+    }
+    list.truncate(count);
+}
+
 /// Why a function cannot be built. Only bytecode Luau never writes gets here.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Fault {
@@ -220,6 +232,8 @@ pub(in crate::engine) struct Block {
     pub out: Span,
     /// A run of [`Ir::into`]: the edges of live blocks alone.
     pub into: Span,
+    /// A run of [`Ir::values`]: the joins at its start, by register.
+    pub joins: Span,
     /// Whether control gets here. A dead block has edges but no values, and its
     /// operations read and write none.
     pub live: bool,
@@ -293,7 +307,7 @@ const EMPTY: Op = Op {
 fn constant_of(word: Word) -> Option<usize> {
     Some(match word.code {
         LOP_LOADK | LOP_DUPTABLE => word.d() as usize,
-        LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASSMEMBER => {
+        LOP_LOADKX | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_GETTABLEKS | LOP_SETTABLEKS | LOP_NAMECALL | LOP_NEWCLASS | LOP_CONSTRUCT => {
             word.aux as usize
         }
         // The rest is a cache of the running program.
@@ -313,11 +327,15 @@ pub(in crate::engine) enum Capture {
     Shared(ValueId),
     /// An upvalue of this function.
     Parent(u8),
+    /// See [`program::Captured::Hidden`].
+    Hidden(Option<u8>),
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Site {
     pub op: OpId,
+    /// The NEWCLOSURE or DUPCLOSURE.
+    pub pc: Pc,
     pub child: ProtoId,
     /// Luau may hand out one object every time (DUPCLOSURE).
     pub shared: bool,
@@ -383,6 +401,8 @@ pub(in crate::engine) struct Restored {
     pub held: Vec<u8>,
     /// Every way out of the helper gives exactly these many.
     pub exact: bool,
+    /// The helper takes no more than these arguments, and the last is a value.
+    pub filled: bool,
 }
 
 /// Where the function of a restored call comes from.
@@ -465,8 +485,54 @@ impl Ir<'_> {
         &self.reads[self.op(id).reads.range()]
     }
 
+    /// Whether an operation is a CONSTRUCT. A call put back can begin with that word.
+    fn constructs(&self, id: OpId) -> bool {
+        self.op(id).code == LOP_DUPTABLE && self.word(id).code == LOP_CONSTRUCT
+    }
+
+    /// The functions an operation makes: one, or the methods of a class.
+    pub fn sites(&self, op: &Op) -> &[Site] {
+        let Some(sites) = self.closures.get(op.closure.index()..) else { return &[] };
+        let count = if op.code == LOP_NEWCLASS { sites.partition_point(|site| site.op == sites[0].op) } else { 1 };
+        &sites[..count]
+    }
+
+    /// How many of its operands are evaluated: what closures take is a variable,
+    /// and nobody looks what is in it.
+    pub fn evaluated(&self, op: &Op) -> usize {
+        match op.code {
+            LOP_NEWCLASS => usize::from(self.code[op.pc.index()].b != crate::classes::NO_BASE).min(op.reads.len()),
+            _ if op.closure.known() => 0,
+            _ => op.reads.len(),
+        }
+    }
+
+    /// What the function that is made at a word is given.
+    pub fn given(&self, pc: Pc) -> &[Capture] {
+        let site = self.sites(self.op(self.by_pc[pc.index()])).iter().find(|site| site.pc == pc);
+        site.map_or(&[], |site| &self.captures[site.captures.range()])
+    }
+
+    /// What they are given.
+    pub fn taken(&self, op: &Op) -> &[Capture] {
+        match self.sites(op) {
+            [] => &[],
+            [first, .., last] | [first @ last] => &self.captures[first.captures.start as usize..last.captures.end as usize],
+        }
+    }
+
     pub fn value(&self, id: ValueId) -> &Value {
         &self.values[id.index()]
+    }
+
+    /// Whether the last operand of an operation can stand for several: the list
+    /// of a `for`, or what fills a call put back.
+    pub fn takes_rest(&self, id: OpId) -> bool {
+        match self.op(id).form {
+            Form::For { numeric, .. } => !numeric,
+            Form::Restored(at) => self.restored[at as usize].filled,
+            _ => false,
+        }
     }
 
     /// The operation that makes a value, unless it is a parameter or a join.
@@ -546,7 +612,21 @@ impl<'a> Ir<'a> {
     /// The lines an operation may stand on, for how things look: all that is
     /// free around a call put back, so that they tell nothing.
     pub fn about(&self, id: OpId) -> (u32, u32) {
-        self.copied(id).map_or_else(|| (self.recorded(id), self.recorded(id)), |words| words.lines)
+        self.free(id).unwrap_or_else(|| (self.recorded(id), self.recorded(id)))
+    }
+
+    /// The same for one that is part of such a call alone.
+    pub fn free(&self, id: OpId) -> Option<(u32, u32)> {
+        self.copied(id).map(|words| words.lines)
+    }
+
+    /// The same for who asks in order. `next`: the first call that is not passed.
+    pub fn free_after(&self, id: OpId, next: &mut usize) -> Option<(u32, u32)> {
+        let pc = self.op(id).pc.0;
+        while self.foreign.get(*next).is_some_and(|words| words.end <= pc) {
+            *next += 1;
+        }
+        self.foreign.get(*next).filter(|words| words.start <= pc).map(|words| words.lines)
     }
 
     fn copied(&self, id: OpId) -> Option<&Foreign> {
@@ -611,14 +691,8 @@ impl<'a> Ir<'a> {
 
     /// The joins at the start of a block, by register.
     pub fn joins(&self, block: BlockId) -> impl Iterator<Item = ValueId> + '_ {
-        let of = |value: &Value| match value.definition {
-            Definition::Join { block, .. } => block,
-            _ => unreachable!("joins stand behind the rest"),
-        };
-        let joins = &self.values[self.joins as usize..];
-        let start = joins.partition_point(|join| of(join) < block);
-        (joins[start..].iter().take_while(move |join| of(join) == block).enumerate())
-            .map(move |(at, _)| ValueId(self.joins + (start + at) as u32))
+        let joins = self.blocks.get(block.index()).map_or(Span::default(), |block| block.joins);
+        joins.range().map(|at| ValueId(at as u32))
     }
 
     /// What a join is, by the edges into its block.
@@ -726,6 +800,8 @@ pub(in crate::engine) struct Workspace {
     /// value.
     made: Vec<(RangeId, u32, ValueId)>,
     entered: Vec<restore::Entered>,
+    /// The tables of CONSTRUCT that are not done, and what will be called.
+    constructs: Vec<(OpId, values::Held)>,
     next_range: usize,
     next_entered: usize,
     /// The next word where a range begins or a place is noted.
@@ -733,7 +809,7 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// An [`Ir`] without what it borrows, to be kept beside the calls it has back.
-pub(in crate::engine) struct Built(Ir<'static>);
+pub(in crate::engine) struct Built(Box<Ir<'static>>);
 
 macro_rules! own {
     ($of:expr, $($name:ident),+) => {
@@ -743,12 +819,12 @@ macro_rules! own {
 
 impl Built {
     fn of(ir: Ir<'_>) -> Self {
-        Self(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign))
+        Self(Box::new(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign)))
     }
 
     /// The function again. `restored`: the calls it was built with.
-    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Ir<'a> {
-        Ir::begin(self.0, program, proto, restored)
+    pub fn with<'a>(self, program: &'a Program<'a>, proto: ProtoId, restored: &'a [Restored]) -> Box<Ir<'a>> {
+        Box::new(Ir::begin(*self.0, program, proto, restored))
     }
 }
 
@@ -779,17 +855,13 @@ const SPARE: usize = 64;
 
 impl Workspace {
     /// Take the storage of a function nobody needs any more.
-    pub fn recycle(&mut self, ir: Ir<'_>) {
-        self.take_back(ir.kept());
-    }
-
-    pub fn take_back(&mut self, Built(mut ir): Built) {
+    pub fn recycle(&mut self, mut ir: Ir<'_>) {
         macro_rules! clear {
             ($($name:ident),+) => { $(ir.$name.clear();)+ };
         }
         if self.spare.len() < SPARE {
             clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
-            self.spare.push(ir);
+            self.spare.push(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign));
         }
     }
 }
@@ -831,7 +903,7 @@ pub(in crate::engine) fn build<'a>(
     proto: ProtoId,
     restored: &'a [Restored],
     work: &mut Workspace,
-) -> Result<Ir<'a>, Fault> {
+) -> Result<Box<Ir<'a>>, Fault> {
     let function = program.function(proto);
     let words = function.instructions.len();
     // Storage that goes from function to function grows once for all of the
@@ -870,11 +942,12 @@ pub(in crate::engine) fn build<'a>(
     builder.unthread()?;
     builder.graph()?;
     builder.values()?;
+    builder.constructed()?;
     builder.trim_ranges();
     builder.ir.place_calls(function.line_defined as u32);
     let Builder { ir, work, regs, .. } = builder;
     work.regs = Some(regs);
-    Ok(ir)
+    Ok(Box::new(ir))
 }
 
 /// Room for `words` in an empty list, or for `most` if there is not.

@@ -415,7 +415,7 @@ fn copy(plan: &Plan) -> Plan {
     )
 }
 
-type Planned<'a> = (Ir<'a>, Plan);
+type Planned<'a> = (Box<Ir<'a>>, Box<Plan>);
 
 /// The text of the chunk, with another plan for one function.
 fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Result<String, String> {
@@ -425,12 +425,12 @@ fn text(program: &Program, all: &[Planned], other: Option<(usize, &Plan)>) -> Re
     while at < tree.functions.len() {
         let proto = tree.functions[at].proto as usize;
         let (ir, plan) = &all[proto];
-        let plan = other.filter(|other| other.0 == proto).map_or(plan, |other| other.1);
+        let plan = other.filter(|other| other.0 == proto).map_or(&**plan, |other| other.1);
         build::function(program, ir, plan, FnId(at as u32), &mut tree, &mut work)
             .map_err(|fault| format!("build: {}", fault.reason))?;
         at += 1;
     }
-    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default());
+    let names = names::assign(&mut tree, &names::Input { chunk: program.chunk, script: None, unique: false, reasons: false }, &mut names::Workspace::default()).ok_or("no names")?;
     print::print(&tree, &names, &program.chunk.string_table, &[], &print::Spelling::default(), usize::MAX, &mut Default::default())
         .ok_or("too long".into())
 }
