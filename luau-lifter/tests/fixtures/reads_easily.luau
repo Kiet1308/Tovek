@@ -29,4 +29,11 @@ function M.turned(sides, buf, elapsed)
 	return turn, hash
 end
 
+function M.paid(list, paid)
+	for _, item in list do
+		if item.price <= 0 then continue end
+		paid(item)
+	end
+end
+
 return M
