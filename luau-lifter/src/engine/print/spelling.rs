@@ -274,18 +274,19 @@ fn convergent(number: f64) -> Option<(u64, u64)> {
     let bits = number.to_bits();
     let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
     let shift = 1075 - (bits >> 52) as u32;
-    let (mut a, mut b) = (u128::from(mantissa), 1u128 << shift);
-    let (mut p, mut q) = ((0u128, 1u128), (1u128, 0u128));
+    let (mut a, mut b) = (mantissa, 1u64 << shift);
+    let (mut p, mut q) = ((0, 1), (1, 0));
     while b != 0 {
         let whole = a / b;
         (a, b) = (b, a % b);
-        p = (p.1, whole * p.1 + p.0);
-        q = (q.1, whole * q.1 + q.0);
-        if q.1 > u128::from(MAX_DENOMINATOR) {
+        q = (q.1, whole.saturating_mul(q.1).saturating_add(q.0));
+        if q.1 > MAX_DENOMINATOR {
             return None;
         }
-        if p.1 < u128::from(MAX_NUMERATOR) && (p.1 as f64 / q.1 as f64).to_bits() == bits {
-            return Some((p.1 as u64, q.1 as u64));
+        // About `number` times a small one.
+        p = (p.1, whole * p.1 + p.0);
+        if p.1 < MAX_NUMERATOR && (p.1 as f64 / q.1 as f64).to_bits() == bits {
+            return Some((p.1, q.1));
         }
     }
     None
