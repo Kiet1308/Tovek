@@ -14,6 +14,7 @@ use super::{
     constant::{Const, Pool},
     side::{Ask, At, Side},
 };
+use std::cell::OnceCell;
 use crate::{
     deserializer::{constant::Constant, function::Function},
     engine::ssa::*,
@@ -51,7 +52,10 @@ fn of_constant(constant: Const<'_>) -> u64 {
 
 /// By upvalue of a function: the number of the variable, and the function in it
 /// as [`Functions`](super::compare::Functions) has it.
-type Upvalues<'x> = (&'x [u64], &'x [Option<(ProtoId, Pc)>]);
+type Upvalues<'x> = (Marks<'x>, &'x [Option<(ProtoId, Pc)>]);
+/// Asked for only if an operation reads or writes an upvalue: they take a look
+/// at all functions around.
+type Marks<'x> = &'x dyn Fn() -> &'x [u64];
 
 /// What a function does, down to its constants and variables. `marks`: as for
 /// [`prints`].
@@ -101,13 +105,13 @@ const CALL: u64 = u64::MAX - 1;
 /// The prints of an operation: without its constants, and with either of the
 /// first two. A copy of an operation that has constants has them too, and may
 /// have more. `marks`: by upvalue.
-pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
+pub(super) fn prints(side: &Side<'_>, id: OpId, marks: Marks<'_>) -> [u64; 3] {
     let op = side.ir.op(id);
     let key = key(side, id);
     match op.code {
         LOP_GETUPVAL | LOP_SETUPVAL => {
             let slot = usize::from(side.ir.word(id).b);
-            return [mix(of_key(key), marks[slot]), LACKS, LACKS];
+            return [mix(of_key(key), marks()[slot]), LACKS, LACKS];
         }
         // What is written into a text may come from it as well.
         LOP_NAMECALL if formats(side, id) => return [of_key(Key { detail: [key.detail[0], 0, 0], ..key }), LACKS, LACKS],
@@ -138,6 +142,12 @@ pub(super) fn prints(side: &Side<'_>, id: OpId, marks: &[u64]) -> [u64; 3] {
         }
     }
     prints
+}
+
+/// Which of them a copy of the operation has among its own.
+fn print(side: &Side<'_>, id: OpId, marks: Marks<'_>) -> u64 {
+    let prints = prints(side, id, marks);
+    if matches!(side.ir.op(id).form, Form::Restored(_)) { prints[0] } else { wanted(prints) }
 }
 
 /// The one a copy of it has among its own.
@@ -242,8 +252,8 @@ impl Start {
 pub(super) struct Shape {
     /// The parameters it writes itself.
     pub written: u64,
-    /// By operation.
-    prints: Vec<u64>,
+    /// By operation, once somebody asks how it goes on.
+    prints: OnceCell<Vec<u64>>,
     gone: Vec<Gone>,
     /// By upvalue, if it is a variable of the function around this one: what it
     /// holds there.
@@ -271,11 +281,11 @@ const FIXED: u8 = 1;
 const GIVEN: u8 = 2;
 
 impl Shape {
-    pub fn new(side: &Side<'_>, (marks, functions): Upvalues<'_>, own: Vec<Option<Operand>>) -> Self {
+    pub fn new(side: &Side<'_>, functions: &[Option<(ProtoId, Pc)>], own: Vec<Option<Operand>>) -> Self {
         let ir = &side.ir;
         let count = ir.ops.len();
         let mut this =
-            Self { written: written(ir), prints: vec![0; count], gone: vec![Gone::Always; count], own, unrolled: false };
+            Self { written: written(ir), prints: OnceCell::new(), gone: vec![Gone::Always; count], own, unrolled: false };
         let mut known = vec![0; ir.values.len()];
         for at in 0..ir.parameters {
             known[usize::from(at)] = if this.written >> at & 1 == 0 { FIXED | GIVEN } else { FIXED };
@@ -296,8 +306,6 @@ impl Shape {
                 }
                 continue;
             }
-            let prints = prints(side, id, marks);
-            this.prints[id.index()] = if matches!(op.form, Form::Restored(_)) { prints[0] } else { wanted(prints) };
             let of = |index: usize| match operand(side, id, index) {
                 Err(_) => FIXED,
                 Ok(value) => match side.read(value, side.before(id)) {
@@ -349,7 +357,7 @@ impl Shape {
 
     /// The operations a copy can start with, whatever its arguments are: those
     /// behind others that may leave nothing.
-    pub fn starts(&self, side: &Side<'_>, helper: ProtoId) -> Vec<Start> {
+    pub fn starts(&self, side: &Side<'_>, marks: Marks<'_>, helper: ProtoId) -> Vec<Start> {
         let ir = &side.ir;
         let mut starts = Vec::new();
         // By operation: what all ways to it so far need, and the start it is.
@@ -378,7 +386,7 @@ impl Shape {
                     bare = true;
                     continue;
                 }
-                let (line, print, inner) = (ir.recorded(op), self.prints[op.index()], gone == Gone::AtHome);
+                let (line, print, inner) = (ir.recorded(op), print(side, op, marks), gone == Gone::AtHome);
                 // What the caller may have instead.
                 let other = if calls_other(side, op) {
                     Some((CALL, LOP_CALLFB, needs))
@@ -431,7 +439,14 @@ impl Shape {
     /// Whether the function can go on from one of its operations as the caller
     /// does: `places` has the operations there, from the one that is as this.
     /// `has`: what the caller has of [`Needs`].
-    pub fn goes_on(&self, side: &Side<'_>, start: &Start, has: Needs, places: &[Place], walk: &mut Walk) -> bool {
+    pub fn goes_on(
+        &self,
+        (side, marks): (&Side<'_>, Marks<'_>),
+        start: &Start,
+        has: Needs,
+        places: &[Place],
+        walk: &mut Walk,
+    ) -> bool {
         walk.looks = LOOKS;
         walk.path.clear();
         walk.bound.clear();
@@ -441,7 +456,14 @@ impl Shape {
             return true;
         }
         let called = self.gone[start.op.index()] == Gone::Called;
-        let mut ahead = Ahead { shape: self, side, has, places, walk };
+        let prints = self.prints.get_or_init(|| {
+            let of = |id: OpId| {
+                let known = side.ir.block(side.ir.op(id).block).live && !side.alone(id);
+                if known { print(side, id, marks) } else { 0 }
+            };
+            (0..side.ir.ops.len() as u32).map(OpId).map(of).collect()
+        });
+        let mut ahead = Ahead { shape: self, prints, side, has, places, walk };
         places.is_empty() || if called { ahead.goes_on(start.op) } else { ahead.stays(start.op) }
     }
 }
@@ -449,6 +471,7 @@ impl Shape {
 /// One function against one place.
 struct Ahead<'x, 'a> {
     shape: &'x Shape,
+    prints: &'x [u64],
     side: &'x Side<'a>,
     has: Needs,
     places: &'x [Place],
@@ -476,7 +499,7 @@ impl Ahead<'_, '_> {
     /// Whether an operation does what the next one of the caller does.
     fn is_like(&self, op: OpId) -> bool {
         let theirs = &self.places[self.walk.path.len()];
-        theirs.prints.contains(&self.shape.prints[op.index()])
+        theirs.prints.contains(&self.prints[op.index()])
             || theirs.prints.contains(&CALL) && calls_other(self.side, op)
             || theirs.calls && matches!(self.side.ir.op(op).form, Form::Restored(_))
     }
