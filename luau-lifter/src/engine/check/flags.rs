@@ -29,10 +29,7 @@ impl Checker<'_, '_> {
         let tails = &self.plan.tails;
         let Tail { body, tail, join, how } = tails[self.next_tail];
         let at = self.ir.end(body);
-        let (flag, further) = match how {
-            How::Flag(flag) => (flag, false),
-            How::Further(flag) => (flag, true),
-        };
+        let (flag, further) = (how.flag(), matches!(how, How::Further(_)));
         let other = |flag: &Var| flag.home != Home::At(OpId::NONE);
         if self.plan.vars.get(flag.index()).is_none_or(other)
             || self.work.vars[flag.index()].values != 0
@@ -44,8 +41,7 @@ impl Checker<'_, '_> {
         if join.0 > self.top().end {
             return self.fault(at, "a stretch that is skipped ends in another statement");
         }
-        let earlier = tails[..self.next_tail].iter().any(|tail| tail.how == How::Flag(flag));
-        if !further && !earlier {
+        if !tails[..self.next_tail].iter().any(|tail| tail.how.flag() == flag) {
             self.declare(flag, at)?;
             self.set_flag(flag, false);
         }
@@ -58,7 +54,8 @@ impl Checker<'_, '_> {
         } else {
             self.onward(join.0)
         };
-        let begins = self.work.alive[tail.index()];
+        // What asks for a `break` stands behind the loop, though nothing else may.
+        let begins = if further { self.onward(tail.0) } else { self.work.alive[tail.index()] };
         // If nothing in it ever runs there is nothing to ask.
         let empty = !further && begins >= join.0;
         self.work.guards.push(Guard {

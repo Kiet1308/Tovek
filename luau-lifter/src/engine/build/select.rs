@@ -77,7 +77,28 @@ impl Builder<'_, '_> {
                 _ => {}
             }
         }
-        self.nodes(tree, wanted, operand)
+        let id = self.nodes(tree, wanted, operand);
+        if self.shares && self.is_late(output, id) {
+            let yes = add(self.tree, Expr::True);
+            let arms = list(self.tree, &[yes, id]);
+            return add(self.tree, Expr::Select { arms, other: id });
+        }
+        id
+    }
+
+    /// Whether nothing is left of a choice but a variable that closures store
+    /// in: `if true then x else x`. A choice reads it where it stands, `x`
+    /// alone is read by the operation it is an operand of, behind all others.
+    fn is_late(&self, output: ValueId, id: Id) -> bool {
+        let Expr::Local(local) = self.tree.expr(id) else { return false };
+        let own = local.0.checked_sub(self.local_of(VarId(0)).0);
+        let shared = own.and_then(|own| self.plan.vars.get(own as usize)).is_some_and(|var| var.shared);
+        let reader = self.ir.value(output).reader;
+        !self.plan.variable[output.index()].known()
+            && reader.known()
+            && shared
+            && !(self.ir.operands(reader).iter().position(|&read| read == output))
+                .is_some_and(|index| self.ir.copies_operand(reader, index))
     }
 
     /// `not` a value, as a boolean.
