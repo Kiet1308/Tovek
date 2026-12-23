@@ -9,13 +9,16 @@ mod windows;
 #[cfg(windows)]
 pub(super) use windows::HeldDirectories;
 
+use super::threads::{FILES, everywhere};
 use super::work::{Work, validate_existing_output_chain};
+use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -220,52 +223,41 @@ pub(super) fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-/// Threads writing the outputs of a folder run. Creating a file takes several
-/// times as long as decompiling the script, and most of it is waiting, so more
-/// than eight at once gain nothing.
-pub(super) struct OutputWriter<'a> {
-    jobs: std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
-    pending: &'a std::sync::atomic::AtomicUsize,
+/// Has the outputs of a folder run written by the threads for files. Making a
+/// file takes several times as long as decompiling the script.
+pub(super) struct OutputWriter<'a, 'scope> {
+    scope: &'a rayon::Scope<'scope>,
+    pending: &'scope AtomicUsize,
+    failed: &'scope Mutex<FxHashMap<PathBuf, std::io::Error>>,
 }
 
-impl OutputWriter<'_> {
+impl OutputWriter<'_, '_> {
     /// Output bytes waiting to be written; past them a worker writes its own.
     const PENDING_LIMIT: usize = 64 << 20;
 
-    /// Run `work` with writer threads, and return its result with the outputs
-    /// that could not be written.
-    pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, rustc_hash::FxHashMap<PathBuf, std::io::Error>) {
-        use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering::Relaxed};
-        let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
-        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(rustc_hash::FxHashMap::default()));
-        let result = std::thread::scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|| {
-                    loop {
-                        let job = queue.lock().unwrap().recv();
-                        let Ok((path, bytes)) = job else { break };
-                        let written = write_fresh(&path, &bytes);
-                        pending.fetch_sub(bytes.len(), Relaxed);
-                        if let Err(error) = written {
-                            failed.lock().unwrap().insert(path, error);
-                        }
-                    }
-                });
-            }
-            // Dropped after `work`: the writers end with the last job.
-            let writer = OutputWriter { jobs, pending: &pending };
-            work(&writer)
-        });
+    /// Run `work` and return its result, and the outputs that could not be
+    /// written.
+    pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
+        let (pending, failed) = (AtomicUsize::new(0), Mutex::default());
+        let result = FILES.in_place_scope(|scope| work(&OutputWriter { scope, pending: &pending, failed: &failed }));
         (result, failed.into_inner().unwrap())
     }
 
     pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.pending.fetch_add(bytes.len(), Relaxed) > Self::PENDING_LIMIT {
-            self.pending.fetch_sub(bytes.len(), Relaxed);
+        let &Self { pending, failed, .. } = self;
+        if pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
+            pending.fetch_sub(bytes.len(), Ordering::Relaxed);
             return write_fresh(path, &bytes);
         }
-        self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
+        let path = path.to_path_buf();
+        self.scope.spawn(move |_| {
+            let written = write_fresh(&path, &bytes);
+            pending.fetch_sub(bytes.len(), Ordering::Relaxed);
+            if let Err(error) = written {
+                failed.lock().unwrap().insert(path, error);
+            }
+        });
+        Ok(())
     }
 }
 
@@ -314,23 +306,30 @@ fn make_directory(root: &Path, dir: &Path) -> std::io::Result<()> {
 /// Makes and checks every directory the outputs need, each once, before the
 /// first output is written.
 pub(super) fn precreate_dirs(work: &[Work]) -> Result<(), i32> {
-    let mut made: HashSet<&Path> = HashSet::new();
-    for w in work {
-        let folders = w.output.parent().into_iter().flat_map(Path::ancestors);
-        // Those that no earlier output had need of, the outermost last.
-        let new: Vec<&Path> = folders.take_while(|&dir| dir.starts_with(&w.output_root) && made.insert(dir)).collect();
-        for dir in new.into_iter().rev() {
-            #[cfg(windows)]
-            let result = windows::ensure_directory(&w.output_root, dir);
-            #[cfg(not(windows))]
-            let result = make_directory(&w.output_root, dir);
-            if let Err(e) = result {
-                eprintln!("error: create dir {}: {e}", dir.display());
-                return Err(2);
-            }
+    let Some(root) = work.first().map(|item| item.output_root.as_path()) else { return Ok(()) };
+    let mut known: HashSet<&Path> = HashSet::from([root]);
+    let mut below: HashMap<&Path, Vec<&Path>> = HashMap::new();
+    for item in work {
+        let folders = item.output.parent().into_iter().flat_map(Path::ancestors);
+        for dir in folders.take_while(|&dir| dir.starts_with(root) && known.insert(dir)) {
+            below.entry(dir.parent().unwrap_or(root)).or_default().push(dir);
         }
     }
-    Ok(())
+    let make = |dir: &Path| {
+        #[cfg(windows)]
+        let result = windows::ensure_directory(root, dir);
+        #[cfg(not(windows))]
+        let result = make_directory(root, dir);
+        result.map_err(|error| eprintln!("error: create dir {}: {error}", dir.display())).is_ok()
+    };
+    let refused = AtomicBool::new(!make(root));
+    // What is in one folder, one after the other: there they wait for each other.
+    everywhere(root, |parent| {
+        let mut next = below.get(parent).cloned().unwrap_or_default();
+        next.retain(|dir| !refused.load(Ordering::Relaxed) && (make(dir) || refused.swap(true, Ordering::Relaxed)));
+        next
+    });
+    if refused.into_inner() { Err(2) } else { Ok(()) }
 }
 
 pub(super) fn write_content_addressed_file(

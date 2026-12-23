@@ -6,6 +6,7 @@ mod process;
 mod publish;
 #[cfg(test)]
 mod tests;
+mod threads;
 pub mod validate;
 mod work;
 
@@ -16,6 +17,7 @@ use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
     invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
 };
+use threads::FILES;
 use work::{
     ExportManifestInventory, VoltExportCounts, Work, WorkKind, build_work_from_export_manifest,
     build_work_with_extension, overwritten,
@@ -111,15 +113,7 @@ pub fn run_with_cache(
     // I/O parallel per file, without a grouping pass reading and hashing
     // every input first (measured ~3% slower on a warm corpus).
     let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    // The inputs are read while this thread makes the directories, which more
-    // threads would make no faster.
-    let mut groups = None;
-    let made = rayon::in_place_scope(|scope| {
-        if grouped {
-            scope.spawn(|_| groups = Some(Groups::read(&work)));
-        }
-        precreate_dirs(&work)
-    });
+    let (made, groups) = FILES.join(|| precreate_dirs(&work), || grouped.then(|| Groups::read(&work)));
     if let Err(code) = made {
         return code;
     }

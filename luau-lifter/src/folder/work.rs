@@ -4,13 +4,13 @@
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::publish::sha256_hex;
-use rayon::prelude::*;
+use super::{publish::sha256_hex, threads::everywhere};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const MAX_EXPORT_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -197,10 +197,10 @@ pub(super) fn build_work_with_extension(
 /// The `.lua` files below `root`, as paths from there and in their order, and
 /// what could not be read. No link is followed.
 fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) {
-    // One folder: its scripts, the folders in it, and what is wrong with it.
-    let read = |folder: &PathBuf| {
+    let found = Mutex::new((Vec::new(), Vec::new()));
+    everywhere(PathBuf::new(), |folder| {
         let (mut files, mut folders, mut unread) = (Vec::new(), Vec::new(), Vec::new());
-        let entries = std::fs::read_dir(root.join(folder)).map_err(|error| unread.push((folder.clone(), error)));
+        let entries = std::fs::read_dir(root.join(&folder)).map_err(|error| unread.push((folder.clone(), error)));
         for entry in entries.into_iter().flatten() {
             match entry.and_then(|entry| Ok((entry.file_type()?, folder.join(entry.file_name())))) {
                 Ok((kind, path)) if kind.is_dir() => folders.push(path),
@@ -212,20 +212,13 @@ fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) 
                 Err(error) => unread.push((folder.clone(), error)),
             }
         }
-        (files, folders, unread)
-    };
-    let (mut files, mut unread, mut level) = (Vec::new(), Vec::new(), vec![PathBuf::new()]);
-    // The folders of one depth side by side, as opening them is mostly waiting.
-    while !level.is_empty() {
-        let found = level.par_iter().map(read).collect::<Vec<_>>();
-        level.clear();
-        for (scripts, folders, errors) in found {
-            files.extend(scripts);
-            level.extend(folders);
-            unread.extend(errors);
-        }
-    }
-    files.par_sort_unstable();
+        let mut found = found.lock().unwrap();
+        found.0.append(&mut files);
+        found.1.append(&mut unread);
+        folders
+    });
+    let (mut files, unread) = found.into_inner().unwrap();
+    files.sort_unstable();
     (files, unread)
 }
 

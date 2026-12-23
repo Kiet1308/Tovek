@@ -5,7 +5,7 @@ use super::*;
 #[cfg(test)]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
 /// Of each root that is being written into, by its [`path_key`]: the
 /// directories opened and checked so far. Opened without `FILE_SHARE_DELETE`,
@@ -40,27 +40,31 @@ impl Drop for HeldDirectories {
 /// was written there yet; `None` if nobody holds the directories of `root`.
 fn held_directory(root: &Path, directory: &Path) -> io::Result<Option<Arc<File>>> {
     let key = path_key(root);
-    let mut held = held();
-    let Some(directories) = held.get_mut(&key) else { return Ok(None) };
+    // Not locked while one is opened. If two threads open the same, either will do.
+    let hold = |at: &Path, handle: File| {
+        let handle = Arc::new(handle);
+        held().get_mut(&key).map(|directories| directories.insert(at.to_path_buf(), handle.clone()));
+        handle
+    };
     let mut missing = Vec::new();
+    let mut at = directory;
     let mut current = loop {
-        let at = missing.last().map_or(directory, |&(parent, _)| parent);
-        if let Some(found) = directories.get(at) {
-            break found.clone();
+        match held().get(&key).map(|directories| directories.get(at).cloned()) {
+            None => return Ok(None),
+            Some(Some(found)) => break found,
+            Some(None) => {}
         }
         if at == root {
             let mut chain = open_directory_chain(root, &[], false)?;
-            let handle = Arc::new(chain.handles.pop().expect("directory chain contains root"));
-            directories.insert(root.to_path_buf(), handle.clone());
-            break handle;
+            break hold(root, chain.handles.pop().expect("directory chain contains root"));
         }
-        missing.push(at.parent().zip(at.file_name()).ok_or(io::ErrorKind::InvalidInput)?);
+        missing.push(at);
+        at = at.parent().ok_or(io::ErrorKind::InvalidInput)?;
     };
-    for (parent, name) in missing.into_iter().rev() {
-        let child = nt_open_relative_directory(&current, name, true)?;
+    for at in missing.into_iter().rev() {
+        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), true)?;
         reject_reparse(&child)?;
-        current = Arc::new(child);
-        directories.insert(parent.join(name), current.clone());
+        current = hold(at, child);
     }
     Ok(Some(current))
 }
