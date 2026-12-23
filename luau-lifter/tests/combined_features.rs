@@ -176,3 +176,11 @@ fn nothing_is_known_behind_open_results() {
     let source = output(include_bytes!("fixtures/combined_nil_behind_open_results.luaubc"));
     assert!(source.contains("\tk = fn2(), -- inferred equivalent call\n"), "{source}");
 }
+
+/// -O0 -g0. `first, first = third % first, second`: which of the two is stored
+/// last is nothing an assignment says.
+#[test]
+fn a_variable_is_the_target_of_one_value() {
+    let source = output(include_bytes!("fixtures/combined_one_target_twice.luaubc"));
+    assert!(source.contains("\tlocal _ = p3 % p\n\tp = p2\n") && !source.contains("p, p ="), "{source}");
+}

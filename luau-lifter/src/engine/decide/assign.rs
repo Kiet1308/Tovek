@@ -376,6 +376,11 @@ impl Finder<'_, '_> {
             return None;
         }
         stores.sort_unstable();
+        // Which of two values one variable gets nobody can tell.
+        let reg = |&(_, store): &(OpId, OpId)| ir.values[ir.op(store).writes.start as usize].reg;
+        if (1..stores.len()).any(|at| stores[..at].iter().any(|other| reg(other) == reg(&stores[at]))) {
+            return None;
+        }
         // Those that closures share are the variables that were read, not new
         // ones, and nobody looks at them between the stores.
         let quiet = || ir.ops[first.index()..=end.index()].iter().all(|op| op.effect == Effect::Pure);
