@@ -290,6 +290,8 @@ pub(in crate::engine) struct Operands {
     pub moves: Vec<OpId>,
     /// Where Luau closes what closures share, in order.
     pub closings: Vec<OpId>,
+    /// The operations that make a table, in order.
+    pub tables: Vec<OpId>,
     /// Beside [`Ir::blocks`]: holds a statement, so it is no operand of a test.
     pub cut: Vec<bool>,
     /// Stores into tables that are no entries, nor is what follows them.
@@ -460,7 +462,7 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
     webs.reset(ir.values.len());
     cells::find(ir, operands, webs, cells);
     operands.find(ir, plan);
-    if program.proto(ir.proto()).ops.any(literals::TABLES) {
+    if !operands.tables.is_empty() {
         tables.find(program, ir, operands, plan);
     }
     flow::flow(ir, operands, flow, plan, ranges)
