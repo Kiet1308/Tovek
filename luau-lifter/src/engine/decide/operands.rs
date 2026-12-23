@@ -19,9 +19,16 @@ pub(super) const FRAMED: u8 = 1;
 pub(super) const CLOSE: u8 = 2;
 /// It is a variable of a `for`.
 pub(super) const COUNTS: u8 = 4;
+/// Nothing about the operation that makes it asks for a name or for another
+/// order of its operands.
+pub(super) const EASY: u8 = 8;
 
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
+/// Calls and tables may ask for a name, `and` and `or` for another order.
+const HARD: Ops = Ops::of(&[
+    LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
+]);
 /// Operations that take their operands from a row of registers.
 const FRAMES: Ops = Ops::of(&[
     LOP_CALL, LOP_NAMECALL, LOP_CONCAT, LOP_SETLIST, LOP_FORNPREP, LOP_FORGPREP, LOP_FORGPREP_NEXT, LOP_FORGPREP_INEXT,
@@ -182,7 +189,10 @@ impl Operands {
     fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
         if self.uses[value] == 1 {
             let reader = ir.op(self.reader[value]);
-            self.told[value] |= if reader.block == maker.block && !APART.has(reader.code) { CLOSE } else { 0 };
+            if reader.block == maker.block && !APART.has(reader.code) {
+                let easy = maker.form == Form::Plain && !HARD.has(maker.code);
+                self.told[value] |= if easy { CLOSE | EASY } else { CLOSE };
+            }
         }
     }
 

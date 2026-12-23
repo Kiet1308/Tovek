@@ -17,7 +17,12 @@
 //! expression reaches. Where that is not enough it goes back to the last place
 //! at which nothing waited, and compares the events from there on.
 
-use super::{operands::frame, variables::Variables, *};
+use super::{
+    operands::{CLOSE, EASY, FRAMED, frame},
+    place::DEEP,
+    variables::Variables,
+    *,
+};
 use crate::{
     engine::{names, program::Ops},
     op_code::OpCode::*,
@@ -281,6 +286,9 @@ impl<'x, 'a> Walk<'x, 'a> {
     pub(super) fn settle(&mut self) {
         let mut at = OpId(0);
         while at.index() < self.ir.ops.len() {
+            if !self.careful && self.style != Style::Plain {
+                at = self.easy(at);
+            }
             at = match self.step(at) {
                 Ok(()) => {
                     let next = OpId(at.0 + 1);
@@ -306,6 +314,35 @@ impl<'x, 'a> Walk<'x, 'a> {
             };
             self.unseen = self.unseen.min(at);
         }
+    }
+
+    /// Go over the operations of which registers alone tell that they are operands
+    /// of others right behind them: most there are. Gives the first other one.
+    fn easy(&mut self, mut id: OpId) -> OpId {
+        let ir = self.ir;
+        // The last operation of a function is no operand.
+        while self.plan.acts[id.index()] == Act::Place {
+            let op = ir.op(id);
+            let value = op.writes.start as usize;
+            if op.writes.len() != 1 || self.shares && op.reads.len() > 1 {
+                break;
+            }
+            let told = self.operands.told[value];
+            if told & (CLOSE | EASY) != CLOSE | EASY || told & FRAMED == 0 && self.certain <= id {
+                break;
+            }
+            let mut taken = Taken { first: id, depth: 0 };
+            if op.reads.range().rev().any(|at| self.take_last(at, &mut taken).is_none()) || taken.depth >= DEEP {
+                break;
+            }
+            let Taken { first, depth } = taken;
+            self.order.whole[value] =
+                Whole { first, last: id, means: ValueId(op.writes.start), depth: depth + 1, certain: true };
+            self.certain = self.certain.max(self.operands.reader[value]);
+            id.0 += 1;
+        }
+        self.farthest = self.farthest.max(self.certain);
+        id
     }
 
     /// Go on without a look at events, if nothing waits and no choice is near.

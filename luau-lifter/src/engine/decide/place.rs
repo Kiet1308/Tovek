@@ -26,7 +26,7 @@ const SHORT: u16 = 8;
 const STATEMENT: u16 = 16;
 
 /// Deeper expressions are split.
-const DEEP: u8 = 100;
+pub(super) const DEEP: u8 = 100;
 
 /// A value that may stand at its reader.
 struct Asked {
