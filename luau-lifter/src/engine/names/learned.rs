@@ -9,7 +9,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, Values},
     pool::{self, GENERATED, Pool, Word, mixed},
-    uses::{DECLARED, Home, Kind, Place, RESULT, THROUGH, any},
+    uses::{DECLARED, Home, Kind, Place, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE};
@@ -103,6 +103,31 @@ const fn index() -> ([Line; LINES], [u32; SLOTS]) {
     (lines, slots)
 }
 
+/// By hash: whether some line may have the word. Most words are in none.
+static WORDS: [u64; 128] = {
+    let (mut words, mut rest) = ([0; 128], TABLE);
+    while !rest.is_empty() {
+        let mut end = 1;
+        if in_word(rest[0]) {
+            while in_word(rest[end]) {
+                end += 1;
+            }
+            let hash = pool::hash(rest.split_at(end).0);
+            words[(hash >> 57) as usize] |= 1 << (hash >> 51 & 63);
+        }
+        rest = rest.split_at(end).1;
+    }
+    words
+};
+
+fn in_table(hash: u64) -> bool {
+    WORDS[(hash >> 57) as usize] >> (hash >> 51 & 63) & 1 != 0
+}
+
+const fn in_word(byte: u8) -> bool {
+    byte.is_ascii_alphanumeric() || byte == b'_'
+}
+
 /// What stands before a byte, and what behind it.
 const fn before(text: &[u8], end: u8) -> (&[u8], &[u8]) {
     let mut at = 0;
@@ -175,7 +200,7 @@ impl Usage {
                 continue;
             }
             let mut end = 1;
-            while end < rest.len() && (rest[end].is_ascii_alphanumeric() || rest[end] == b'_') {
+            while end < rest.len() && in_word(rest[end]) {
                 end += 1;
             }
             let (word, after) = rest.split_at(end);
@@ -193,17 +218,22 @@ impl Usage {
         Self(mixed(self.0, byte as u64))
     }
 
-    fn name(self, pool: &Pool, name: Word) -> Self {
-        Self(mixed(self.0, pool.hash_of(name)))
+    /// With a word, if the table has it.
+    fn with(self, hash: u64) -> Option<Self> {
+        in_table(hash).then(|| Self(mixed(self.0, hash)))
     }
 
-    /// A word in small letters. One that is longer than any in the table is none.
-    fn lower(self, word: &str) -> Self {
+    fn name(self, pool: &Pool, name: Word) -> Option<Self> {
+        self.with(pool.hash_of(name))
+    }
+
+    /// With a word in small letters. None in the table is longer than 32.
+    fn lower(self, word: &str) -> Option<Self> {
         let mut small = [0; 32];
-        let Some(small) = small.get_mut(..word.len()) else { return Self::NONE };
+        let small = small.get_mut(..word.len())?;
         small.copy_from_slice(word.as_bytes());
         small.make_ascii_lowercase();
-        self.word(small)
+        self.with(pool::hash(small))
     }
 
     /// Whether what was written last is called.
@@ -220,6 +250,29 @@ impl Usage {
         self.mark(b' ')
     }
 }
+
+/// The first words behind the variable: a field that is read or written, a
+/// method, a name it is stored under, the function it is passed to and what has
+/// that, what it is compared with; what makes it, with which first argument, or
+/// which method; what a loop goes over; the function it is a parameter of, a
+/// word of that name and the last one; what the function is passed to and what
+/// has that.
+const READ: u64 = pool::hash(b"r");
+const WRITTEN: u64 = pool::hash(b"w");
+const METHOD: u64 = pool::hash(b"m");
+const STORED: u64 = pool::hash(b"st");
+const PASSED: u64 = pool::hash(b"a");
+const PASSED_OF: u64 = pool::hash(b"ap");
+const MET: u64 = pool::hash(b"opn");
+const MADE: u64 = pool::hash(b"ic");
+const MADE_WITH: u64 = pool::hash(b"ica");
+const MADE_BY: u64 = pool::hash(b"im");
+const WALKED: u64 = pool::hash(b"gfw");
+const OF: u64 = pool::hash(b"fn");
+const OF_WORD: u64 = pool::hash(b"fnw");
+const OF_LAST: u64 = pool::hash(b"fnl");
+const BACK: u64 = pool::hash(b"cb");
+const BACK_OF: u64 = pool::hash(b"cbp");
 
 /// What different fields and methods of a variable must reach together. Many
 /// kinds of things have a `Position`: that alone never says `input`.
@@ -248,13 +301,13 @@ struct Poll {
 }
 
 impl Poll {
-    #[inline(always)]
-    fn kind(&self, kind: &str) -> Usage {
-        self.start.word(kind.as_bytes()).next()
+    /// The hash of the first word behind the variable.
+    fn kind(&self, kind: u64) -> Usage {
+        Usage(mixed(self.start.0, kind)).next()
     }
 
-    fn hear(&mut self, usage: Usage) {
-        if let Some(line) = line(usage) {
+    fn hear(&mut self, usage: Option<Usage>) {
+        if let Some(line) = usage.and_then(line) {
             self.count(line, line.percent);
         }
     }
@@ -278,8 +331,8 @@ impl Poll {
     }
 
     /// A field read or written, or a method called.
-    fn shape(&mut self, usage: Usage) {
-        let usage = usage.next();
+    fn shape(&mut self, usage: Option<Usage>) {
+        let Some(usage) = usage.map(Usage::next) else { return };
         let Some(line) = line(usage) else { return };
         if line.kinds & NEUTRAL != 0 {
             self.count(line, line.percent);
@@ -330,7 +383,7 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         if let Some((_, name)) = poll.best {
             let name = namer.pool.word(name);
             if name != named.name {
-                namer.on.named[local.index()] = Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit };
+                namer.rename(local, Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit });
             }
         }
     }
@@ -358,7 +411,13 @@ impl Namer<'_> {
 
     fn written(&mut self, usage: Usage, value: Id) -> Option<Usage> {
         let (name, call) = self.leaf(value)?;
-        Some(usage.name(self.pool, name).called(call))
+        Some(usage.name(self.pool, name)?.called(call))
+    }
+
+    /// The name a use has.
+    fn named(&mut self, usage: Usage, used: Use) -> Option<Usage> {
+        let name = self.text(used.name);
+        usage.name(self.pool, name)
     }
 
     fn poll(&mut self, local: Local, poll: &mut Poll) {
@@ -370,38 +429,37 @@ impl Namer<'_> {
                     && let Some((name, called)) = self.leaf(over)
                     && let Some(last) = words::words(self.pool.str(name)).last()
                 {
-                    poll.hear(poll.kind("gfw").lower(last).called(called).next().number(index.into()));
+                    let usage = poll.kind(WALKED).lower(last);
+                    poll.hear(usage.map(|usage| usage.called(called).next().number(index.into())));
                 }
             }
             _ => {}
         }
         for &used in self.census.uses(local) {
             match (used.kind, self.done(used)) {
-                (Kind::Field, _) => poll.shape(poll.kind("r").name(self.pool, used.word)),
-                (Kind::FieldSet, _) => poll.shape(poll.kind("w").name(self.pool, used.word)),
-                (Kind::Receiver, _) => poll.shape(poll.kind("m").name(self.pool, used.word)),
+                (Kind::Field, _) => poll.shape(self.named(poll.kind(READ), used)),
+                (Kind::FieldSet, _) => poll.shape(self.named(poll.kind(WRITTEN), used)),
+                (Kind::Receiver, _) => poll.shape(self.named(poll.kind(METHOD), used)),
                 (Kind::Stored, _) if !used.has(THROUGH) => {
-                    let usage = poll.kind("st").name(self.pool, used.word).next();
+                    let usage = self.named(poll.kind(STORED), used).map(Usage::next);
                     let entry = matches!(self.tree.expr(used.other), Expr::Table { .. });
-                    poll.hear(if entry { usage.word(b"t") } else { usage });
+                    poll.hear(if entry { usage.map(|usage| usage.word(b"t")) } else { usage });
                 }
                 (Kind::Argument, Expr::Call { callee, .. }) => {
-                    if let Some(usage) = self.written(poll.kind("a"), callee) {
-                        poll.hear(usage.next().number(used.slot.into()));
+                    if let Some(usage) = self.written(poll.kind(PASSED), callee) {
+                        poll.hear(Some(usage.next().number(used.slot.into())));
                     }
                     if let Is::Field { base, .. } = self.is(callee)
-                        && let Some(usage) = self.written(poll.kind("ap"), base)
+                        && let Some(usage) = self.written(poll.kind(PASSED_OF), base)
                         && let Some(usage) = self.written(usage.mark(b'.'), callee)
                     {
-                        poll.hear(usage.next().number(used.slot.into()));
+                        poll.hear(Some(usage.next().number(used.slot.into())));
                     }
                 }
                 (Kind::Operand, Expr::Binary { op, left, right }) => {
                     let other = if used.slot == 0 { right } else { left };
-                    let usage = spelled(op).bytes().fold(poll.kind("opn"), Usage::mark).next();
-                    if let Some(usage) = self.written(usage, other) {
-                        poll.hear(usage);
-                    }
+                    let usage = spelled(op).bytes().fold(poll.kind(MET), Usage::mark).next();
+                    poll.hear(self.written(usage, other));
                 }
                 (Kind::Set, _) if used.node != NONE => {
                     self.poll_value(used.node, used.flags & (DECLARED | RESULT), used.slot, poll, 0);
@@ -428,35 +486,33 @@ impl Namer<'_> {
             _ => None,
         });
         if let Some(name) = name.filter(|name| *name != w::NOTHING) {
-            poll.hear(poll.kind("fn").name(self.pool, name).next().number(index));
+            poll.hear(poll.kind(OF).name(self.pool, name).map(|usage| usage.next().number(index)));
             let mut last = None;
             for word in words::words(self.pool.str(name)) {
                 last = Some(word);
-                poll.hear(poll.kind("fnw").lower(word).next().number(index));
+                poll.hear(poll.kind(OF_WORD).lower(word).map(|usage| usage.next().number(index)));
             }
             if let Some(last) = last {
-                poll.hear(poll.kind("fnl").lower(last).next().number(index).mark(b'/').number(count));
+                let usage = poll.kind(OF_LAST).lower(last);
+                poll.hear(usage.map(|usage| usage.next().number(index).mark(b'/').number(count)));
             }
         }
         let Place::Argument(call, slot) = place else { return };
         let end = |usage: Usage| usage.mark(b'#').number(slot.into()).next().number(index);
         match self.tree.expr(call) {
             Expr::Call { callee, .. } => {
-                if let Some(usage) = self.written(poll.kind("cb"), callee) {
-                    poll.hear(end(usage));
-                }
+                poll.hear(self.written(poll.kind(BACK), callee).map(end));
                 if let Is::Field { base, .. } = self.is(callee)
-                    && let Some(usage) = self.written(poll.kind("cbp"), base)
-                    && let Some(usage) = self.written(usage.mark(b'.'), callee)
+                    && let Some(usage) = self.written(poll.kind(BACK_OF), base)
                 {
-                    poll.hear(end(usage));
+                    poll.hear(self.written(usage.mark(b'.'), callee).map(end));
                 }
             }
             Expr::Method { object, name, .. } => {
                 let name = self.text(name);
-                poll.hear(end(poll.kind("cb").name(self.pool, name)));
-                if let Some(usage) = self.written(poll.kind("cbp"), object) {
-                    poll.hear(end(usage.mark(b':').name(self.pool, name)));
+                poll.hear(poll.kind(BACK).name(self.pool, name).map(end));
+                if let Some(usage) = self.written(poll.kind(BACK_OF), object) {
+                    poll.hear(usage.mark(b':').name(self.pool, name).map(end));
                 }
             }
             _ => {}
@@ -471,16 +527,16 @@ impl Namer<'_> {
         };
         match self.is(value) {
             Is::Call { callee, .. } => {
-                let Some(usage) = self.written(poll.kind("ic"), callee) else { return };
-                poll.hear(with(usage.next()));
+                let Some(usage) = self.written(poll.kind(MADE), callee) else { return };
+                poll.hear(Some(with(usage.next())));
                 if let Some(first) = self.argument(value, 0)
-                    && let Some(usage) = self.written(poll.kind("ica"), callee)
+                    && let Some(usage) = self.written(poll.kind(MADE_WITH), callee)
                     && let Some(usage) = self.written(usage.next(), first)
                 {
-                    poll.hear(with(usage));
+                    poll.hear(Some(with(usage)));
                 }
             }
-            Is::Method { name, .. } => poll.hear(with(poll.kind("im").name(self.pool, name).next())),
+            Is::Method { name, .. } => poll.hear(poll.kind(MADE_BY).name(self.pool, name).map(|usage| with(usage.next()))),
             Is::And(last) if depth < 8 => self.poll_value(last, flags, slot, poll, depth + 1),
             Is::Or(first, second) if depth < 8 => {
                 self.poll_value(first, flags, slot, poll, depth + 1);

@@ -149,6 +149,7 @@ vocabulary! {
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
     Every, Any, All, Find, FindIndex, Partition,
+    ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }
 
 /// Whether a word is no name.
