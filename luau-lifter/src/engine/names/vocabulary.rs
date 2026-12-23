@@ -149,7 +149,7 @@ vocabulary! {
     __len, __iter, __unm, __close, getDerivedStateFromProps, validateProps, vector3, udim, range, Module,
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
-    Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound, playSound,
+    Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound, playSound, assetIds, vector2,
 }
 
 /// Whether a word is no name.
