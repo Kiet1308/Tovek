@@ -64,7 +64,7 @@ fn a_choice_between_a_variable_and_itself_reads_it_where_it_stands() {
 fn a_list_nothing_gets_to_is_no_place_for_a_call() {
     let bytecode = include_bytes!("fixtures/list_nothing_reaches.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
-    assert!(source.contains("\t\tp += p * 2\n"), "{source}");
+    assert!(source.contains("\t\tp += fn(p) -- inferred equivalent call\n"), "{source}");
 }
 
 /// `fn` gives one value until a closure stores another function in it. Compiled

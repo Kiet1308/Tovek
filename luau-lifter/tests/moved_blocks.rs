@@ -16,3 +16,12 @@ fn moved_blocks_read_as_if_nobody_had_moved_them() {
     assert_eq!(output(include_bytes!("fixtures/moved_blocks_few.luaubc")), source);
     assert_eq!(output(include_bytes!("fixtures/moved_blocks_all.luaubc")), source);
 }
+
+/// Loops that are left from a loop inside, and one that never turns: what
+/// follows is told from an arm that returns.
+#[test]
+fn loops_that_are_left_early_end_where_they_did() {
+    let source = output(include_bytes!("fixtures/moved_loops.luaubc"));
+    assert!(source.contains("\t\tfor _ = 1, count do\n\t\t\treturn items.first\n\t\tend\n\tuntil ready()\n"), "{source}");
+    assert_eq!(output(include_bytes!("fixtures/moved_loops_all.luaubc")), source);
+}

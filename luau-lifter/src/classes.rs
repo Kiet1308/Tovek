@@ -305,7 +305,7 @@ fn load_first(function: &mut Function) -> Result<(), &'static str> {
             continue;
         }
         let methods: Vec<_> = methods(&function.instructions, pc).collect();
-        let Some(end) = methods.last().map(|last| last.member + 2) else { continue };
+        let end = methods.last().map_or(pc + 2, |last| last.member + 2);
         // `export class` makes the table of the module first.
         let table = |at: usize| match function.instructions[at] {
             Word { code: LOP_NEWTABLE, .. } => at + 2 == pc,

@@ -16,6 +16,15 @@ fn read(bytes: &[u8]) -> Chunk<'_> {
     }
 }
 
+#[test]
+fn a_list_that_is_filled_has_the_length_it_was_asked_for() {
+    let mut list = vec![7u8; 90];
+    for count in [0, 1, 15, 16, 17, 64, 65] {
+        refill(&mut list, count, 3);
+        assert_eq!(list, vec![3; count]);
+    }
+}
+
 /// Build the function called so, compare it with the oracle and look at it.
 fn see(chunk: &Chunk<'_>, name: &str, look: impl FnOnce(&Ir<'_>)) {
     let program = Program::new(chunk, 1, false);
@@ -78,8 +87,8 @@ fn all_fixtures_agree_with_the_oracle() {
         for key in [1, 203] {
             let Ok(Input::Program(program)) = Input::read(&bytes, key, Default::default()) else { continue };
             let mut chunk = program.chunk;
-            // The driver puts moved blocks back once a script was refused.
-            if path.to_string_lossy().contains("moved_blocks_") {
+            // The driver puts moved code back once a script was refused.
+            if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
                 assert!(mend(&mut chunk), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);

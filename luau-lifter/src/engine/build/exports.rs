@@ -121,7 +121,11 @@ impl Exports {
             let &(at, function) = declared.get(&local)?;
             let right = match function {
                 Expr::Function(_) => true,
-                Expr::Class(class) => tree.text(strings, tree.classes[class as usize].name) == tree.text(strings, name),
+                // No function can take it from anywhere but the table.
+                Expr::Class(class) => {
+                    !tree.locals[local.index()].captured
+                        && tree.text(strings, tree.classes[class as usize].name) == tree.text(strings, name)
+                }
                 _ => false,
             };
             (right && names.insert(name) && variables.insert(local)).then_some((at, local, name))

@@ -171,16 +171,28 @@ impl Checker<'_, '_> {
             return Ok(());
         }
         // Both are, or lead over, empty blocks on the way to one place. Where
-        // that is a `return`, only the empty one is the same whatever comes.
-        let lands = self.ir.lands(target);
-        if lands != self.ir.lands(BlockId(to)) || lands > END {
+        // that is a `return` of values it has to be the very one: another one
+        // may read other variables.
+        let (lands, end) = (self.ir.lands(target), self.behind_empty(target.0));
+        if lands != self.ir.lands(BlockId(to)) || lands > END && self.behind_empty(to) != end {
             return self.fault(self.ir.end(source), "a jump to another place");
         }
-        if lands < END {
-            self.lead_over(edge, lands, given);
+        if lands != END {
+            self.lead_over(edge, end, given);
         }
         self.work.through.push(to);
         Ok(())
+    }
+
+    /// Where control goes on behind a block if there is nothing in it.
+    fn behind_empty(&self, mut at: u32) -> u32 {
+        while self.ir.lands(BlockId(at)) != at
+            && let &[Edge { target, .. }] = self.ir.successors(BlockId(at))
+            && target.0 > at
+        {
+            at = target.0;
+        }
+        at
     }
 
     /// An empty block that only ways to other empty ones were led through: what
@@ -199,7 +211,9 @@ impl Checker<'_, '_> {
             End::Leave { how: how @ (Leave::Break | Leave::Continue), test: NodeId::NONE } => self.target(how, last)?,
             _ => return self.fault(last, "a jump to another place"),
         };
-        if self.ir.same(target, BlockId(to)) { Ok(()) } else { self.fault(last, "a jump to another place") }
+        let same = self.ir.same(target, BlockId(to))
+            && (self.ir.lands(target) <= END || self.behind_empty(to) == self.behind_empty(target.0));
+        if same { Ok(()) } else { self.fault(last, "a jump to another place") }
     }
 
     /// Where `break` or `continue` goes.

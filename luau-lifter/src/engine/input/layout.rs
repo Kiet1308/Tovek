@@ -404,6 +404,9 @@ struct Flow {
     inside: Vec<u32>,
     /// By the first block of a loop: a block that jumps back there.
     back: Vec<u32>,
+    /// Every `for` whose body always leaves it on its first turn, by the block
+    /// in front of the body, and the end that nothing leads to.
+    once: Vec<(u32, u32)>,
 }
 
 impl Flow {
@@ -416,6 +419,7 @@ impl Flow {
             into: vec![Vec::new(); count],
             inside: vec![NONE; count],
             back: vec![NONE; count],
+            once: Vec::new(),
         };
         // Down the ways, the farther one first: the nearer one comes right
         // behind the block once the order is turned round.
@@ -449,6 +453,13 @@ impl Flow {
                 let known = this.into[at as usize].iter().copied().filter(|&from| this.above[from as usize] != NONE);
                 let above = known.reduce(|a, b| this.meet(a, b)).unwrap_or(NONE);
                 more |= std::mem::replace(&mut this.above[at as usize], above) != above;
+            }
+        }
+        for &at in &this.order {
+            if let Exit::Enter { body, step, .. } = blocks.all[at as usize].exit
+                && this.place[step as usize] == NONE
+            {
+                this.once.push((body, step));
             }
         }
         this.find_loops().then_some(this)
@@ -545,8 +556,7 @@ impl Flow {
         let returns = |at: u32| matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
         // The condition of a `while` or `until`.
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
-        // The body of a `for` that always leaves on its first turn.
-        let is_body = |at: u32| self.into[at as usize].iter().any(|&from| matches!(blocks.all[from as usize].exit, Exit::Enter { body, .. } if body == at));
+        let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
         let around = self.inside[head as usize];
         let mut best = ((0, false, false, false, false), NONE);
         for &at in &self.order[first as usize..] {
@@ -554,14 +564,14 @@ impl Flow {
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
                 *reach.entry(to).or_default() |= ways;
             }
-            if is_body(at) {
+            if self.once.iter().any(|&(body, _)| body == at) {
                 continue;
             }
             let from = &self.into[at as usize];
             let this = (
                 ways.count_ones(),
                 around == NONE || self.is_in(around, at),
-                from.iter().any(|&from| self.loop_of(from) == head),
+                from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
                 !returns(at),
                 from.iter().any(|&from| is_test(from)),
             );
@@ -577,7 +587,7 @@ impl Flow {
     /// follows a loop waits for its end.
     fn lay(&self, blocks: &Blocks<'_>) -> Option<Vec<u32>> {
         let count = blocks.all.len();
-        let mut expected = self.order.len();
+        let expected = self.order.len() + self.once.len();
         let mut waits = vec![0_u32; count];
         let mut frees: Vec<Vec<u32>> = vec![Vec::new(); count];
         let mut follow = vec![NONE; count];
@@ -589,12 +599,11 @@ impl Flow {
         };
         for &at in &self.order {
             blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)).for_each(|to| wait(to, at));
-            if let Exit::Enter { body, step, out, .. } = blocks.all[at as usize].exit
-                && self.place[step as usize] == NONE
-            {
-                lone[body as usize] = step;
+        }
+        for &(body, step) in &self.once {
+            lone[body as usize] = step;
+            if let Exit::Step { out, .. } = blocks.all[step as usize].exit {
                 wait(out, step);
-                expected += 1;
             }
         }
         for (head, exits) in self.exits(blocks) {

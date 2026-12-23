@@ -101,6 +101,24 @@ fn a_class_keeps_its_name_in_a_block() {
     has(&source, "print(X2 { v = 1 }:who(), X { v = 2 }:who(), X2 == X)\n");
 }
 
+/// `-O1 -g2`. The variable of a class begins behind it, also of one without
+/// methods: what its register held before is no `Empty`.
+#[test]
+fn a_recorded_class_begins_with_itself() {
+    let source = text(include_bytes!("fixtures/classes_ranges.luaubc"));
+    has(&source, "local function note(value)\n");
+    has(&source, "\nlocal class Empty\nend\nseen[Empty] = \"empty\"\n");
+}
+
+/// `-O1 -g2`. What is evaluated behind the function that holds the class is not
+/// used in it, so a variable there may have the name of `part.Name`.
+#[test]
+fn a_class_in_an_argument_leaves_the_others_where_they_are() {
+    let source = text(include_bytes!("fixtures/classes_in_an_argument.luaubc"));
+    has(&source, "\t\tlocal part = tostring(1)\n\t\tclass Derived extends Base\n");
+    has(&source, "\tend, part.Name)\n");
+}
+
 /// Luau looks for `_n` in the inner class first.
 #[test]
 fn a_class_in_a_method_has_private_members_of_its_own() {

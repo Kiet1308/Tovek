@@ -120,8 +120,9 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
                     changes = changes || match expr {
                         Expr::Local(local) => outside(&local) && keeps(&local),
                         Expr::Call { .. } => tree.restored.binary_search_by_key(&id, |call| call.0).is_ok_and(|call| {
-                            let called = tree.functions[tree.restored[call].1.index()];
-                            tree.bindings[called.captures.range()].iter().any(keeps) && cost(tree, called.body) <= COPIED
+                            tree.functions.get(tree.restored[call].1.index()).is_some_and(|called| {
+                                tree.bindings[called.captures.range()].iter().any(keeps) && cost(tree, called.body) <= COPIED
+                            })
                         }),
                         _ => false,
                     };

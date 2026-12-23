@@ -140,7 +140,7 @@ impl Seen {
             match event.what {
                 What::Function { function, .. } => around.push((event.end.byte, function)),
                 What::Call(call) => {
-                    let (helper, arguments) = self.called(call);
+                    let Some((helper, arguments)) = self.called(call) else { continue };
                     let shown = &self.text[event.start.byte..event.end.byte];
                     let name = shown.split('(').next().unwrap_or(shown);
                     helpers.entry(helper).or_insert_with(|| (name.to_owned(), 0)).1 += 1;
@@ -160,11 +160,12 @@ impl Seen {
     }
 
     /// The function a restored call calls, and how many arguments are written.
-    fn called(&self, call: Id) -> (FnId, usize) {
+    /// None: one of another script.
+    fn called(&self, call: Id) -> Option<(FnId, usize)> {
         let restored = &self.tree.restored;
         let at = restored.binary_search_by_key(&call, |&(call, _)| call).expect("a call that was put back");
         let (Expr::Call { count, .. } | Expr::Method { count, .. }) = self.tree.expr(call) else { unreachable!("a call") };
-        (restored[at].1, usize::from(count))
+        (restored[at].1.index() < self.tree.functions.len()).then_some((restored[at].1, usize::from(count)))
     }
 
     fn name(&self, strings: &[&[u8]], local: Local) -> String {

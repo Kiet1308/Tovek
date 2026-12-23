@@ -274,7 +274,8 @@ impl Walk<'_, '_> {
         }
         let end = ir.block(ir.op(reader).block).ops.end as usize;
         let mut lowest = None;
-        for op in ir.ops[reader.index()..end].iter().skip(1).take(24) {
+        for at in (reader.index() + 1..end).take(24) {
+            let op = &ir.ops[at];
             for written in op.writes.range() {
                 let written = ir.values[written].reg;
                 if written >= reg {
@@ -284,7 +285,10 @@ impl Walk<'_, '_> {
             if lowest == Some(reg) {
                 return false;
             }
-            if op.writes.is_empty() && op.form != Form::Dead && lowest.is_some() {
+            // An entry of a table is no statement: `f({ key = value })` still
+            // comes down to where the function was.
+            let entry = matches!(self.plan.acts[at], Act::Entry(_));
+            if op.writes.is_empty() && op.form != Form::Dead && lowest.is_some() && !entry {
                 break;
             }
         }

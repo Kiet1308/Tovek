@@ -61,11 +61,12 @@ fn items_behind_a_statement_are_stored_one_by_one() {
 /// `if b then list[2] = b end` is gone from the copy with nil for `b`, but the
 /// table has room for three items, and `#list` finds the third. Luau guesses
 /// that room only where no number is left out. Built with
-/// `luau-compile --binary -O2 -g0`.
+/// `luau-compile --binary -O2 -g0`; the copies stay copies here.
 #[test]
 fn a_list_with_a_hole_keeps_its_room() {
     let bytecode = include_bytes!("fixtures/room_for_a_hole.luaubc");
-    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    let options = luau_lifter::DecompileOptions { no_deinline: true, ..Default::default() };
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, options).unwrap();
     assert!(source.contains("\nlocal list = { nil, nil, nil }\nlist[1] = 1\nprint(3)\nlist[3] = 3\nprint(#list)\n"), "{source}");
     assert!(source.contains("\nlocal list2 = {}\nlist2[1] = 1\nlist2[2] = 2\n"), "{source}");
 }

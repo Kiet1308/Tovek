@@ -218,6 +218,9 @@ impl Workspace {
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        if !program.guarded.is_empty() {
+            call::finish(tree);
+        }
         exports::find(program, tree);
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
@@ -312,7 +315,9 @@ pub(in crate::engine) fn function<'a>(
     tree.functions[function.index()].body = body;
     let calls = tree.restored.partition_point(|&(call, _)| (call.0 as usize) < mark.exprs());
     for &(_, called) in &tree.restored[calls..] {
-        tree.functions[called.index()].restored += 1;
+        if let Some(helper) = tree.functions.get_mut(called.index()) {
+            helper.restored += 1;
+        }
     }
     Ok(())
 }
@@ -813,7 +818,7 @@ impl Builder<'_, '_> {
 
     /// The value a condition tests, if it is that of a choice which is written
     /// by now, and whether it tests the value or its opposite.
-    fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
+    pub(super) fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
         let (node, holds) = match self.plan.nodes[node.index()] {
             Node::Not(node) => (node, false),
             _ => (node, true),
