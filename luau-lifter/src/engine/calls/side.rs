@@ -305,7 +305,7 @@ impl<'a> Side<'a> {
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
             // Only what is in a metatable, which globals and lists have none of.
-            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => false,
+            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASS => false,
             // Lines prove that it is a copy. There Luau itself reads a variable
             // of the caller behind such an operation that the function reads
             // before it.
@@ -364,10 +364,7 @@ impl<'a> Side<'a> {
 
     /// What an operation captures.
     pub fn captures(&self, id: OpId) -> &[Capture] {
-        match self.ir.closures.get(self.ir.op(id).closure.index()) {
-            Some(site) => &self.ir.captures[site.captures.range()],
-            None => &[],
-        }
+        self.ir.taken(self.ir.op(id))
     }
 
     /// What reading a value at some point gives, copies seen through.
@@ -515,7 +512,7 @@ impl<'a> Side<'a> {
                 match *capture {
                     Capture::Value(value) => captured[value.index()] = Taken::Copied,
                     Capture::Shared(value) => captured[value.index()] = Taken::Shared,
-                    Capture::Parent(_) => {}
+                    Capture::Parent(_) | Capture::Hidden(_) => {}
                 }
             }
             captured

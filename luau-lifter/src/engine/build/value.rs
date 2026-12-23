@@ -151,7 +151,7 @@ impl Builder<'_, '_> {
     pub(super) fn value(&mut self, id: OpId) -> Id {
         let ir = self.ir;
         let op = ir.op(id);
-        let word = Word::from(ir.word(id));
+        let word = ir.word(id);
         // What the second operand is that the operation names itself.
         let named = usize::from(word.c);
         let binary = match op.code {
@@ -177,7 +177,8 @@ impl Builder<'_, '_> {
             LOP_CALL if let Form::Restored(call) = op.form => return self.restored(id, call),
             LOP_CALL | LOP_NAMECALL => return self.call(id),
             LOP_MOVE => return self.read(id, 0),
-            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, op.closure, self.lines(id)),
+            LOP_NEWCLOSURE | LOP_DUPCLOSURE => return self.closure(id, ir.sites(op)[0], self.lines(id)),
+            LOP_NEWCLASS => return self.class(id, self.lines(id)),
             LOP_NEWTABLE | LOP_DUPTABLE => {
                 let items = self.items(id, &[]);
                 let table = self.push(Expr::Table { items }, self.lines(id));
@@ -370,11 +371,11 @@ impl Builder<'_, '_> {
             LOP_JUMPIFLE | LOP_JUMPIFNOTLE => (Binary::LessEqual, self.read(id, 1)),
             LOP_JUMPXEQKNIL => (Binary::Equal, self.tree.leaf(Expr::Nil)),
             LOP_JUMPXEQKB => {
-                let value = boolean(Word::from(ir.word(id)).aux & 1 != 0);
+                let value = boolean(ir.word(id).aux & 1 != 0);
                 (Binary::Equal, self.tree.leaf(value))
             }
             LOP_JUMPXEQKN | LOP_JUMPXEQKS => {
-                (Binary::Equal, self.named(id, Word::from(ir.word(id)).aux as usize & 0xff_ffff))
+                (Binary::Equal, self.named(id, ir.word(id).aux as usize & 0xff_ffff))
             }
             _ => {
                 self.fail(id, "a test of nothing");

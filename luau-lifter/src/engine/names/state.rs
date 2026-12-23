@@ -48,6 +48,8 @@ impl Namer<'_> {
         }
         if only != NONE {
             self.one_value(local, only, best);
+        } else if let Some(table) = self.cleared(local) {
+            self.table(local, table, true, best);
         }
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
@@ -66,6 +68,7 @@ impl Namer<'_> {
         }
         // `local success, result = load()`
         if best.rank() == 0
+            && only == NONE
             && binding.stores == 1
             && let Some(&store) = self.census.uses(local).iter().find(|used| used.writes())
             && store.has(RESULT)
@@ -100,6 +103,17 @@ impl Namer<'_> {
                 best.offer(w::startTime, 61);
             }
         }
+    }
+
+    /// `{}`, if that is all a variable ever holds: a table that is thrown away
+    /// to clear it is still one.
+    fn cleared(&self, local: Local) -> Option<Id> {
+        let mut stores = self.stores(local).filter(|store| store.kind != Kind::Set || self.bare(store.node) != Expr::Nil);
+        let empty = |store: Use| {
+            store.kind == Kind::Set && matches!(self.bare(store.node), Expr::Table { items } if items.is_empty())
+        };
+        let first = stores.next().filter(|&store| empty(store))?;
+        stores.all(empty).then_some(first.node)
     }
 
     /// The literal all stores into its field `Name` give it.
@@ -991,7 +1005,10 @@ impl Namer<'_> {
                 && matches!(self.callee(value), Some((_, w::createElement)));
             elements += if made { 1 + u32::from(used.has(LOOP)) } else { 0 };
             // Once two have different names the rest does not count.
-            if values != Agreed::Not {
+            let is_key = |namer: &mut Self| namer.local(value).is_some_and(|one| matches!(namer.name(one).0, w::k | w::key));
+            if key.is_none() && is_key(self) {
+                values.note(Fill::Word(w::key));
+            } else if values != Agreed::Not {
                 self.filled_with(&mut values, value);
             }
             if let Some(key) = key
@@ -1021,10 +1038,6 @@ impl Namer<'_> {
             }
             return;
         }
-        let word = |fill: Agreed<Fill>| match fill {
-            Agreed::On(Fill::Word(word)) => Some(word),
-            _ => None,
-        };
         if elements >= 2 {
             best.offer(w::children, 48);
         }
@@ -1032,7 +1045,7 @@ impl Namer<'_> {
             best.offer(w::connections, 47);
         }
         // Any key may be a text.
-        let key = word(keys).filter(|&key| key != w::text);
+        let key = keys.word().filter(|&key| key != w::text);
         if truths == fills {
             match key {
                 Some(key) => {
@@ -1041,19 +1054,9 @@ impl Namer<'_> {
                 }
                 None => best.offer(w::set, 32),
             }
-        } else if let Some(value) = word(values)
-            && let Some(many) = self.pool.many(value)
-        {
-            let ends = |key: Word| {
-                self.pool.str(many).to_ascii_lowercase().ends_with(&self.pool.str(key).to_ascii_lowercase())
-            };
-            match key.filter(|&key| key != value && !ends(key)) {
-                Some(key) => {
-                    let name = format!("{}By{}", self.pool.str(many), words::capitalized(self.pool.str(key)));
-                    best.offer(self.pool.word(&name), 47)
-                }
-                None => best.offer(many, 47),
-            }
+        } else if let Some(name) = values.word().and_then(|value| self.pool.many_by(value, key)) {
+            // Of what, something else may say.
+            best.offer(name, if name == w::keys { 33 } else { 47 });
         } else if matches!(values, Agreed::On(Fill::Changed)) {
             best.offer(w::values, 30);
         }
@@ -1073,14 +1076,40 @@ impl Namer<'_> {
         }
     }
 
+    /// Whether all a variable ever holds are texts that are written there.
+    pub(super) fn holds_texts(&self, local: Local) -> bool {
+        let mut texts = 0;
+        let text = |value: Id| {
+            let known = matches!(self.bare(value), Expr::String(_));
+            known || self.bare(value) == Expr::Nil
+        };
+        let all = self.stores(local).all(|store| {
+            texts += u32::from(self.bare(store.node) != Expr::Nil);
+            store.kind == Kind::Set
+                && !store.has(RESULT)
+                && match self.bare(store.node) {
+                    Expr::Select { arms, other } => {
+                        text(other) && self.tree.list(arms).iter().skip(1).step_by(2).all(|&value| text(value))
+                    }
+                    // `x and "a" or "b"`
+                    Expr::Or(list) => self.tree.list(list).iter().all(|&value| match self.bare(value) {
+                        Expr::And(list) => self.tree.list(list).last().is_some_and(|&value| text(value)),
+                        _ => text(value),
+                    }),
+                    _ => text(store.node),
+                }
+        });
+        all && texts != 0
+    }
+
     /// `list` for a table of things in a row, `functions` for one of functions,
     /// `nameSet`, `byName` or `dict` for one that is looked into by other keys.
     pub(super) fn container(&mut self, local: Local) -> Option<Word> {
         let binding = self.binding(local);
-        if binding.only == NONE || !matches!(binding.home, Home::Local { .. }) {
+        if !binding.home.is_local() {
             return None;
         }
-        let mut table = binding.only;
+        let mut table = if binding.only != NONE { binding.only } else { self.cleared(local)? };
         match self.callee(table) {
             Some((w::table, w::create)) => return Some(w::list),
             Some((w::table, w::freeze)) => table = *self.arguments(table).first()?,
@@ -1106,9 +1135,10 @@ impl Namer<'_> {
         for used in uses {
             match used.kind {
                 Kind::Length => return Some(w::list),
-                Kind::Argument if used.slot == 0 && matches!(self.callee(used.node), Some((w::table, w::insert | w::concat | w::sort | w::unpack))) => {
-                    return Some(w::list);
-                }
+                Kind::Argument if used.slot == 0 => match self.callee(used.node) {
+                    Some((w::table, w::insert | w::concat | w::sort | w::unpack)) => return Some(w::list),
+                    _ => {}
+                },
                 Kind::Index | Kind::IndexSet => {
                     let Expr::Index { key, .. } = self.tree.expr(used.node) else { continue };
                     let counts = match self.bare(key) {
@@ -1149,7 +1179,7 @@ impl Namer<'_> {
     }
 
     /// Notes one more of the things in a table. `red` and `lightRed` are both red.
-    fn filled_with(&mut self, said: &mut Agreed<Fill>, value: Id) {
+    pub(super) fn filled_with(&mut self, said: &mut Agreed<Fill>, value: Id) {
         let fill = self.fill(value);
         if let (Agreed::On(Fill::Word(seen)), Fill::Word(other)) = (*said, fill)
             && seen != other
@@ -1179,9 +1209,18 @@ impl Namer<'_> {
     }
 }
 
+impl Agreed<Fill> {
+    pub(super) fn word(self) -> Option<Word> {
+        match self {
+            Agreed::On(Fill::Word(word)) => Some(word),
+            _ => None,
+        }
+    }
+}
+
 /// What a thing in a table is called.
 #[derive(Clone, Copy, PartialEq)]
-enum Fill {
+pub(super) enum Fill {
     Word(Word),
     Connection,
     /// Named after what was done to it.

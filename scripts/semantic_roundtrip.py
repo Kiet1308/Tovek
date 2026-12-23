@@ -4,7 +4,8 @@
 For every `*.luau` under the fixture directory:
 
 1. compile it with the official Luau compiler at -O0, -O1 and -O2, at each
-   debug level asked for, as version 9 or as the version 14 Roblox ships;
+   debug level asked for, as version 9, as the version 14 Roblox ships or as
+   the version 100 of classes;
 2. decompile the bytecode with the lifter;
 3. compile the emitted source at O0 for syntax and at the level of the input
    for execution, with the same flags;
@@ -93,7 +94,7 @@ def main() -> int:
     parser.add_argument("--vm", required=True, help="benchmark-vm bytecode runner")
     parser.add_argument("--lifter", required=True, help="luau-lifter executable")
     parser.add_argument("--fixtures", type=pathlib.Path, default=ROOT / "docs/failure_fixtures/semantic_roundtrip")
-    parser.add_argument("--bytecode-version", type=int, choices=(9, 12, 14), default=9)
+    parser.add_argument("--bytecode-version", type=int, choices=(9, 12, 14, 100), default=9)
     parser.add_argument("--newest", action="store_true", help="a later Luau than the pinned one, with all its features on")
     parser.add_argument("--debug-level", type=int, action="append", choices=(0, 1, 2), help="default: 1")
     parser.add_argument("--workers", type=int, default=4)

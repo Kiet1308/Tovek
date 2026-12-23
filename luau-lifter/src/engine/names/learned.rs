@@ -399,17 +399,20 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
     // loop calls the things in it, or by the kind of its keys. And what a
     // function gives is told by its name or by the text it is given.
     for at in 0..namer.on.elements.len() {
-        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 1)
-            && namer.on.named[collection.index()].rank == 0
-        {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 1, 1) {
             namer.rename(collection, Named { rank: KIND, why: Reason::Habit, ..named });
         }
     }
     for at in 0..namer.on.open.len() {
         let local = namer.on.open[at];
-        if namer.on.named[local.index()].rank == 0
-            && let Some(name) = namer.container(local).or_else(|| namer.given_by_function(local))
-        {
+        let known = namer.on.named[local.index()];
+        // That it was a call which gave it is no more than nothing.
+        if known.rank != 0 && !(known.name == w::result && known.rank < own::TYPE) {
+            continue;
+        }
+        let text = namer.binding(local).home.is_local() && namer.holds_texts(local);
+        let name = if text { Some(w::text) } else { namer.container(local) };
+        if let Some(name) = name.or_else(|| namer.given_by_function(local)) {
             namer.rename(local, Named { name, rank: KIND, noun: true, why: Reason::Habit });
         }
     }

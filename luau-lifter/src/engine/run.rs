@@ -279,6 +279,7 @@ pub(in crate::engine) fn named(
     let mut tree = tree(program, settings, work, origins)?;
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
+    let names = names.ok_or_else(|| Stop::Refused(program.main(), Pc(0).fault("a class that hides what its methods read")))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());
     if *CHECKED {
         names::misread(&tree, &names, &program.chunk.string_table).iter().for_each(|found| eprintln!("NAMES {found}"));
@@ -297,6 +298,10 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
     let mut tree = std::mem::take(tree);
+    if recovered.texts.is_empty() {
+        // Those get their names last.
+        (0..program.chunk.private_count()).for_each(|_| tree.texts.push(""));
+    }
     std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;

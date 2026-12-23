@@ -11,6 +11,7 @@
 mod anew;
 mod call;
 mod closure;
+mod exports;
 mod folded;
 mod hints;
 mod lines;
@@ -25,7 +26,7 @@ mod value;
 
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
-use crate::op_code::OpCode::*;
+use crate::{deserializer::constant::Constant, op_code::OpCode::*};
 
 /// A statement of a block that is still open.
 #[derive(Clone, Copy, Debug)]
@@ -123,13 +124,14 @@ pub(in crate::engine) struct Workspace {
 }
 
 /// How long the arrays of a tree are.
-struct Mark([usize; 11]);
+struct Mark([usize; 13]);
 
 impl Mark {
     fn of(tree: &Tree) -> Self {
         Self([
             tree.exprs.len(), tree.args.len(), tree.items.len(), tree.parts.len(), tree.arms.len(), tree.stmts.len(),
             tree.bindings.len(), tree.locals.len(), tree.functions.len(), tree.vectors.len(), tree.texts.len(),
+            tree.classes.len(), tree.members.len(),
         ])
     }
 
@@ -139,7 +141,7 @@ impl Mark {
 
     /// Takes everything out again that was written since.
     fn restore(&self, tree: &mut Tree, work: &mut Workspace) {
-        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
+        let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts, classes, members] = self.0;
         tree.exprs.truncate(exprs);
         tree.expr_lines.truncate(exprs);
         tree.args.truncate(args);
@@ -153,6 +155,8 @@ impl Mark {
         tree.functions.truncate(functions);
         tree.vectors.truncate(vectors);
         tree.texts.truncate(texts);
+        tree.classes.truncate(classes);
+        tree.members.truncate(members);
         tree.restored.truncate(tree.restored.partition_point(|&(call, _)| (call.0 as usize) < exprs));
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
@@ -189,6 +193,8 @@ impl Counts {
 }
 
 const NO_FUNCTION: FnId = FnId(u32::MAX);
+/// In the place of the function a variable holds: a class.
+const CLASS: FnId = FnId(u32::MAX - 2);
 const NO_LOCAL: Local = Local(u32::MAX);
 
 impl Workspace {
@@ -205,6 +211,7 @@ impl Workspace {
         self.again.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
+        tree.first_classes = program.chunk.first_classes;
         tree.begin(program.distinct_lines != 0);
     }
 
@@ -214,6 +221,7 @@ impl Workspace {
         if !program.guarded.is_empty() {
             call::finish(tree);
         }
+        exports::find(program, tree);
         anew::once(tree, &mut self.again);
         anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
@@ -246,6 +254,10 @@ pub(super) struct Builder<'x, 'a> {
     next_close: u32,
     next_loop: usize,
     next_tail: usize,
+    /// Classes that no statement has taken yet.
+    classes: u32,
+    /// See [`Ir::free_after`].
+    next_free: usize,
     fault: Option<Fault>,
 }
 
@@ -280,6 +292,8 @@ pub(in crate::engine) fn function<'a>(
         next_close: u32::MAX,
         next_loop: 0,
         next_tail: 0,
+        classes: 0,
+        next_free: 0,
         fault: None,
     };
     builder.start();
@@ -288,6 +302,9 @@ pub(in crate::engine) fn function<'a>(
     }
     builder.enter(BlockId(ir.blocks.len() as u32));
     let body = builder.close_block(0, Around::Function);
+    if builder.classes != 0 {
+        builder.fail(OpId(0), "a class where no source has one");
+    }
     if let Some(fault) = builder.fault {
         mark.restore(tree, work);
         return Err(fault);
@@ -340,6 +357,17 @@ impl Builder<'_, '_> {
             if let Home::Before(op) = var.home {
                 let steps = ir.op(op).form == Form::Step;
                 if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
+            }
+        }
+        if program.chunk.first_classes && program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
+            for op in ir.ops.iter().filter(|op| op.code == LOP_NEWCLASS && !op.writes.is_empty()) {
+                let var = plan.variable[op.writes.start as usize];
+                if let Some(Constant::ClassShape(shape)) = ir.constants.get(ir.code[op.pc.index()].aux as usize)
+                    && var.known()
+                    && let Some(&Constant::String(name)) = ir.constants.get(shape.name)
+                {
+                    self.tree.locals[self.first.index() + var.index()].class = name as u32;
+                }
             }
         }
         for &Named { pc, .. } in ir.called {
@@ -424,7 +452,10 @@ impl Builder<'_, '_> {
         }
         for at in block.ops.start..block.ops.end {
             let op = OpId(at);
-            self.here = if self.ir.foreign.is_empty() { self.lines_as_recorded(op) } else { self.lines_of(op) };
+            self.here = match self.ir.free_after(op, &mut self.next_free) {
+                Some((first, last)) => Lines { first, last },
+                None => self.lines_as_recorded(op),
+            };
             self.op = op;
             self.more.include(self.here);
             if at >= self.next_start {
@@ -461,6 +492,10 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn declare_alone(&mut self, local: Local) {
+        if self.tree.locals[local.index()].class != 0 && self.tree.first_classes {
+            // The class declares it, for the code above as well.
+            return;
+        }
         let names = self.names(&[local]);
         // It is on no line of its own that anything tells.
         self.work.drafts.push(Draft {

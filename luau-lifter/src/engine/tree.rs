@@ -92,6 +92,8 @@ pub(in crate::engine) struct CallMarks {
     pub grouped: bool,
     /// Gives exactly one result, whatever it is asked for.
     pub single: bool,
+    /// `f { ... }`: what makes an object where `f` is a class.
+    pub constructs: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -115,6 +117,9 @@ pub(in crate::engine) enum Expr {
     /// `restored` as in [`CallMarks`].
     Method { object: Id, name: Text, args: u32, count: u16, restored: bool },
     Function(FnId),
+    /// `class name ... end`: the one value of a declaration or an assignment,
+    /// nowhere else. Index into [`Tree::classes`].
+    Class(u32),
     /// A range of [`Tree::items`].
     Table { items: List },
     Unary { op: Unary, value: Id },
@@ -144,6 +149,25 @@ pub(in crate::engine) struct Item {
     pub value: Id,
     /// The line its store carries, zero without one.
     pub line: u32,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Class {
+    pub name: Text,
+    /// Others may extend it.
+    pub open: bool,
+    /// What it extends: a name, or one field of it. [`NONE`] if nothing.
+    pub base: Id,
+    /// A range of [`Tree::members`], the fields first.
+    pub members: List,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(in crate::engine) struct Member {
+    pub name: Text,
+    pub private: bool,
+    /// The method; [`NONE`] of a field.
+    pub method: Id,
 }
 
 /// Block bodies are ranges of [`Tree::stmts`].
@@ -283,6 +307,8 @@ pub(in crate::engine) enum Sort {
     Chosen,
     /// Has a body.
     Block,
+    /// `export` stands in front of it.
+    Exported,
 }
 
 /// The lines of a statement.
@@ -327,6 +353,11 @@ pub(in crate::engine) struct Variable {
     pub invented: bool,
     /// The register it lives in, [`u8::MAX`] if none.
     pub register: u8,
+    /// The name of the class it holds, one above the text's index: `class A`
+    /// declares or stores an `A`.
+    pub class: u32,
+    /// The script exports it, under that name.
+    pub exported: bool,
     /// Its annotation, one above the text's index.
     pub annotation: u32,
 }
@@ -356,6 +387,12 @@ pub(in crate::engine) struct Function {
     pub ends: bool,
     /// How many places call it where the compiler had copied it.
     pub restored: u32,
+}
+
+impl Class {
+    pub fn base(&self) -> Option<Id> {
+        Some(self.base).filter(|&base| base != NONE)
+    }
 }
 
 pub(in crate::engine) const RECEIVER: u32 = u32::MAX;
@@ -417,11 +454,15 @@ impl Texts {
 pub(in crate::engine) struct Tree {
     /// `--!native`.
     pub native: bool,
+    /// See [`Chunk::first_classes`](crate::deserializer::chunk::Chunk::first_classes).
+    pub first_classes: bool,
     pub exprs: Vec<Expr>,
     /// Beside [`Self::exprs`]; empty where the chunk has no lines.
     pub expr_lines: Vec<Placed>,
     pub args: Vec<Id>,
     pub items: Vec<Item>,
+    pub classes: Vec<Class>,
+    pub members: Vec<Member>,
     /// (call, argument, line) of the arguments that start a line of their own,
     /// in the order of the calls. [`RECEIVER`] stands for the object of a
     /// method that was made on a line above the method's name.
@@ -445,6 +486,8 @@ pub(in crate::engine) struct Tree {
     pub texts: Texts,
     /// The statements that hold functions no code makes, each a `do`.
     pub lost: std::ops::Range<usize>,
+    /// What `export` declares, in order. Variables among them are globals here.
+    pub exported: Vec<Text>,
 }
 
 impl Tree {
@@ -456,7 +499,7 @@ impl Tree {
             };
         }
         emptied!(
-            exprs, expr_lines, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
+            exprs, expr_lines, args, items, classes, members, parts, restored, arms, stmts, stmt_lines, bindings, locals,
             functions, vectors, fractions, texts
         )
     }
@@ -533,6 +576,11 @@ impl Tree {
             }
             Expr::Function(function) => {
                 all = all.with(Reach::of(self.functions[function.index()].lines.below(lines.first)));
+                all.asks = true;
+            }
+            Expr::Class(class) => {
+                let methods = self.methods(class);
+                self.classes[class as usize].base().into_iter().chain(methods).for_each(|id| add(id));
                 all.asks = true;
             }
         }
@@ -670,6 +718,18 @@ impl Tree {
         }
     }
 
+    /// The variables of classes that all of the script sees, wherever they stand.
+    pub fn hoisted(&self) -> impl Iterator<Item = Local> {
+        let all = if self.first_classes { self.locals.len() } else { 0 };
+        (0..all as u32).map(Local).filter(|local| self.locals[local.index()].class != 0)
+    }
+
+    /// The methods of a class, each an [`Expr::Function`].
+    pub fn methods(&self, class: u32) -> impl Iterator<Item = Id> {
+        let members = &self.members[self.classes[class as usize].members.range()];
+        members.iter().map(|member| member.method).filter(|&method| method != NONE)
+    }
+
     pub fn expr(&self, id: Id) -> Expr {
         self.exprs[id.index()]
     }
@@ -775,6 +835,7 @@ impl Tree {
                 }
             }
             Expr::And(list) | Expr::Or(list) => self.list(list).iter().copied().for_each(visit),
+            Expr::Class(class) => self.classes[class as usize].base().into_iter().chain(self.methods(class)).for_each(visit),
             Expr::Select { arms, other } => {
                 self.list(arms).iter().copied().for_each(&mut *visit);
                 visit(other);

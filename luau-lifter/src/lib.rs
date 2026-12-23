@@ -8,6 +8,7 @@
 //! builds cannot compile the one that the others use.
 
 mod builtins;
+mod classes;
 mod deserializer;
 pub mod engine;
 mod instruction;

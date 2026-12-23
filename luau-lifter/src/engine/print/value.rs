@@ -105,9 +105,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Expr::Local(local) => self.local(local, Role::Read),
             Expr::Global(name) => return self.global(name),
             Expr::Field { .. } | Expr::Index { .. } => return self.path(id),
+            Expr::Call { args, marks: CallMarks { constructs: true, restored: false, .. }, count: 1, .. }
+                if let table = self.tree.args[args as usize]
+                    && let Expr::Table { items } = self.tree.expr(table) =>
+            {
+                return self.construct(id, table, items);
+            }
             Expr::Call { callee, args, count, .. } => return self.call(id, Some(callee), args, count, Self::call_as),
             Expr::Method { .. } => return self.method(id, true),
             Expr::Function(_) => return self.function(id, Kind::Anonymous, 0..0),
+            Expr::Class(class) => return self.class(class, None),
             Expr::Table { items } => return self.table(id, items),
             Expr::Unary { op, value } => {
                 self.put(match op {

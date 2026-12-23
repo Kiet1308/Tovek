@@ -59,15 +59,17 @@ COMPILER_FLAGS = {
     12: "--fflags=false,LuauBytecodeCostModel=true,LuauEmitCallFeedback=true",
     14: "--fflags=false,LuauBytecodeCostModel=true,LuauEmitCallFeedback=true,"
         "LuauCompileEmitVectorDouble=true,LuauCompileFastpcall=true",
+    # Any script, compiled with classes on.
+    100: "--fflags=false,DebugLuauUserDefinedClasses=true",
 }
 # VM-side flags that execute the new instructions instead of their fallbacks.
 RUNTIME_FLAGS = {12: ",LuauCallFeedback=true", 14: ",LuauCallFeedback=true,LuauFastpcall=true"}
 
 
 def compiler_flags(args):
-    if getattr(args, "newest", False):
-        return ["-t1"]
     version = getattr(args, "bytecode_version", 9)
+    if getattr(args, "newest", False):
+        return ["-t1", *(["--fflags=DebugLuauUserDefinedClasses=true"] if version == 100 else [])]
     if version in COMPILER_FLAGS:
         return [COMPILER_FLAGS[version], "-t1"]
     return ["--fflags=false"]

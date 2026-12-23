@@ -182,7 +182,8 @@ impl Seen {
             let Some(place) = place.index else { continue };
             let bindings = self.tree.bindings[function.captures.range()].iter().map(|&local| BindingReference {
                 binding_id: format!("local:{:016x}", local.0),
-                display_name: Some(self.name(strings, local)),
+                // The class of a global has no variable.
+                display_name: (local.index() < self.names.of.len()).then(|| self.name(strings, local)),
             });
             emitted[place] = Some(Emitted { bindings: bindings.collect(), places: Vec::new() });
         }

@@ -16,14 +16,15 @@ use rustc_hash::FxHashMap;
 
 const NONE: u32 = u32::MAX;
 
-/// Put the blocks of a chunk in order. False if nobody moved them. Whoever did
-/// it in one function did it in the others.
+/// Put the blocks of a chunk in order. False if they are.
 pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
-    if !chunk.functions.iter().any(|function| is_moved(&function.instructions)) {
-        return false;
-    }
+    let mut some = false;
     for function in &mut chunk.functions {
         let Some(code) = Blocks::read(&function.instructions).and_then(Blocks::lay) else { continue };
+        if code == function.instructions {
+            continue;
+        }
+        some = true;
         function.instructions = code;
         // They are by word.
         function.lines = None;
@@ -33,22 +34,7 @@ pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>) -> bool {
             types.local_types.clear();
         }
     }
-    true
-}
-
-/// Whether something jumps back that ends no loop, or a loop ends that did not
-/// begin above.
-fn is_moved(code: &[Word]) -> bool {
-    let mut headers = Vec::new();
-    (0..code.len()).any(|pc| match Way::of(code[pc]) {
-        Way::On | Way::Leave => false,
-        Way::Enter => {
-            headers.push(code[pc].a);
-            false
-        }
-        Way::Step => headers.pop() != Some(code[pc].a),
-        Way::Goto | Way::Test => code[pc].code != LOP_JUMPBACK && target(code, pc).is_some_and(|to| to <= pc),
-    }) || !headers.is_empty()
+    some
 }
 
 /// Where control goes behind an operation.
@@ -418,6 +404,9 @@ struct Flow {
     inside: Vec<u32>,
     /// By the first block of a loop: a block that jumps back there.
     back: Vec<u32>,
+    /// Every `for` whose body always leaves it on its first turn, by the block
+    /// in front of the body, and the end that nothing leads to.
+    once: Vec<(u32, u32)>,
 }
 
 impl Flow {
@@ -430,6 +419,7 @@ impl Flow {
             into: vec![Vec::new(); count],
             inside: vec![NONE; count],
             back: vec![NONE; count],
+            once: Vec::new(),
         };
         // Down the ways, the farther one first: the nearer one comes right
         // behind the block once the order is turned round.
@@ -463,6 +453,13 @@ impl Flow {
                 let known = this.into[at as usize].iter().copied().filter(|&from| this.above[from as usize] != NONE);
                 let above = known.reduce(|a, b| this.meet(a, b)).unwrap_or(NONE);
                 more |= std::mem::replace(&mut this.above[at as usize], above) != above;
+            }
+        }
+        for &at in &this.order {
+            if let Exit::Enter { body, step, .. } = blocks.all[at as usize].exit
+                && this.place[step as usize] == NONE
+            {
+                this.once.push((body, step));
             }
         }
         this.find_loops().then_some(this)
@@ -543,8 +540,9 @@ impl Flow {
     }
 
     /// Where the program goes on behind a loop: at the block that most of the
-    /// ways out of it lead to, the first of those. A lone `return` is an arm of
-    /// the body if there is another one.
+    /// ways out of it lead to. Of those rather in the loop around this one, right
+    /// from this one and not from one inside, at something else than a `return`,
+    /// and from the condition of the loop; and the first.
     fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32]) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
@@ -558,13 +556,25 @@ impl Flow {
         let returns = |at: u32| matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
         // The condition of a `while` or `until`.
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
-        let mut best = ((0, false, false), NONE);
+        let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
+        let around = self.inside[head as usize];
+        let mut best = ((0, false, false, false, false), NONE);
         for &at in &self.order[first as usize..] {
             let Some(&ways) = reach.get(&at) else { continue };
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
                 *reach.entry(to).or_default() |= ways;
             }
-            let this = (ways.count_ones(), !returns(at), self.into[at as usize].iter().any(|&from| is_test(from)));
+            if self.once.iter().any(|&(body, _)| body == at) {
+                continue;
+            }
+            let from = &self.into[at as usize];
+            let this = (
+                ways.count_ones(),
+                around == NONE || self.is_in(around, at),
+                from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
+                !returns(at),
+                from.iter().any(|&from| is_test(from)),
+            );
             if this > best.0 {
                 best = (this, at);
             }
@@ -577,7 +587,7 @@ impl Flow {
     /// follows a loop waits for its end.
     fn lay(&self, blocks: &Blocks<'_>) -> Option<Vec<u32>> {
         let count = blocks.all.len();
-        let mut expected = self.order.len();
+        let expected = self.order.len() + self.once.len();
         let mut waits = vec![0_u32; count];
         let mut frees: Vec<Vec<u32>> = vec![Vec::new(); count];
         let mut follow = vec![NONE; count];
@@ -589,19 +599,19 @@ impl Flow {
         };
         for &at in &self.order {
             blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)).for_each(|to| wait(to, at));
-            if let Exit::Enter { body, step, out, .. } = blocks.all[at as usize].exit
-                && self.place[step as usize] == NONE
-            {
-                lone[body as usize] = step;
+        }
+        for &(body, step) in &self.once {
+            lone[body as usize] = step;
+            if let Exit::Step { out, .. } = blocks.all[step as usize].exit {
                 wait(out, step);
-                expected += 1;
             }
         }
         for (head, exits) in self.exits(blocks) {
             let next = self.follow(blocks, head, &exits);
             follow[head as usize] = next;
-            for exit in exits.into_iter().filter(|&exit| exit == next || !self.is_above(head, exit)) {
-                wait(exit, self.back[head as usize]);
+            let beyond = exits.into_iter().filter(|&exit| exit != next && !self.is_above(head, exit));
+            for behind in beyond.chain((next != NONE).then_some(next)) {
+                wait(behind, self.back[head as usize]);
             }
         }
         let mut order = Vec::with_capacity(expected);
@@ -637,7 +647,6 @@ mod tests {
     use super::*;
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
-        assert!(is_moved(code));
         Blocks::read(code).and_then(Blocks::lay)
     }
 

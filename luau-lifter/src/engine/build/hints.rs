@@ -90,7 +90,7 @@ impl Hints {
 impl Builder<'_, '_> {
     /// Notes a table written as `{}`, for the statement that takes it.
     pub(super) fn note_bare(&mut self, table: OpId, expr: Id) {
-        let word = Word::from(self.ir.word(table));
+        let word = self.ir.word(table);
         if word.code == LOP_NEWTABLE
             && word.b == 0
             && matches!(self.tree.expr(expr), Expr::Table { items } if items.is_empty())

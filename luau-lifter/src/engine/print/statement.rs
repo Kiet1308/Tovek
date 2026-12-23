@@ -78,7 +78,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                         unreachable!("joined as a function")
                     };
                     let name = self.tree.bindings[names.start as usize];
-                    self.define(Name::Local(name), self.tree.list(values)[0])?;
+                    self.define(Name::Local(name), self.tree.list(values)[0], false)?;
                 }
                 &Some(Join::Names(count)) => self.joined_names(at..at + count),
                 &Some(Join::Shift(count)) => self.joined_shift(at..at + count),
@@ -194,6 +194,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         const MANY: u32 = 5;
         match self.tree.expr(id) {
             Expr::Function(function) => !self.tree.functions[function.index()].body.is_empty(),
+            Expr::Class(_) => true,
             Expr::Table { items } => {
                 items.len >= MANY
                     || self.tree.items[items.range()].iter().any(|item| match self.tree.expr(item.value) {
@@ -345,7 +346,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
-    fn name(&self, local: Local) -> &[u8] {
+    pub(super) fn name(&self, local: Local) -> &[u8] {
         self.text_of(self.names.of[local.index()])
     }
 
@@ -436,6 +437,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 | Expr::String(_)
                 | Expr::Table { .. }
                 | Expr::Function(_)
+                | Expr::Class(_)
                 | Expr::VarArg => return false,
                 Expr::Unary { op, value } if !self.unary_groups(op, value) => {
                     place = Place::Alone;
@@ -470,6 +472,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return self.chosen(taker, arms, other);
         }
         match self.tree.stmts[at] {
+            Stmt::Declare { names, values } if sort == Sort::Exported => {
+                let (name, value) = (self.tree.bindings[names.start as usize], self.tree.list(values)[0]);
+                return self.exported(Name::Local(name), value);
+            }
+            Stmt::Assign { targets, values } if sort == Sort::Exported => {
+                if let (&[target], &[value]) = (self.tree.list(targets), self.tree.list(values))
+                    && matches!(self.tree.expr(value), Expr::Function(_))
+                {
+                    return self.exported(Name::Target(target), value);
+                }
+                self.put("export local ");
+                return self.assign(targets, values);
+            }
             Stmt::Declare { names, values } => return self.declare(names, values, sort == Sort::Bare),
             Stmt::Assign { targets, values } => return self.assign(targets, values),
             Stmt::Compound { op, target, value } => {
@@ -875,7 +890,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     // ---- assignments
 
-    fn target(&mut self, id: Id) -> Print {
+    pub(super) fn target(&mut self, id: Id) -> Print {
         match self.tree.expr(id) {
             Expr::Local(local) => self.local(local, Role::Target),
             _ => return self.value(id),
@@ -887,9 +902,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let names = &self.tree.bindings[names.range()];
         let values = self.tree.list(values);
         if let (&[name], &[value]) = (names, values)
+            && let Expr::Class(class) = self.tree.expr(value)
+        {
+            return self.declare_class(name, class);
+        }
+        if let (&[name], &[value]) = (names, values)
             && self.names_its_function(value)
         {
-            return self.define(Name::Local(name), value);
+            return self.define(Name::Local(name), value, false);
         }
         self.put("local ");
         let mut spans = Vec::new();
@@ -908,10 +928,15 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let targets = self.tree.list(targets);
         let values = self.tree.list(values);
         if let (&[target], &[value]) = (targets, values)
+            && let Expr::Class(class) = self.tree.expr(value)
+        {
+            return self.store_class(target, class);
+        }
+        if let (&[target], &[value]) = (targets, values)
             && self.names_its_function(value)
             && self.is_name(target, value)
         {
-            return self.define(Name::Target(target), value);
+            return self.define(Name::Target(target), value, false);
         }
         let mut spans = Vec::new();
         for (at, &target) in targets.iter().enumerate() {
@@ -976,14 +1001,24 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         }
     }
 
+    /// `export function name() ... end` or `export class name ... end`.
+    fn exported(&mut self, name: Name, value: Id) -> Print {
+        match (self.tree.expr(value), name) {
+            (Expr::Class(class), Name::Local(local)) => self.export_class(local, class),
+            _ => self.define(name, value, true),
+        }
+    }
+
     /// `function name() ... end`, a whole statement.
-    fn define(&mut self, name: Name, value: Id) -> Print {
+    fn define(&mut self, name: Name, value: Id, exported: bool) -> Print {
         let Expr::Function(id) = self.tree.expr(value) else { unreachable!("a function") };
         let function = &self.tree.functions[id.index()];
         if function.native {
             self.put("@native ");
         }
-        if matches!(name, Name::Local(_)) {
+        if exported {
+            self.put("export ");
+        } else if matches!(name, Name::Local(_)) {
             self.put("local ");
         }
         let start = self.out.len();
@@ -1062,7 +1097,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// The body on lines of its own, from behind the `)` to the `end`.
-    fn body(&mut self, function: &Function) -> Print {
+    pub(super) fn body(&mut self, function: &Function) -> Print {
         if function.body.is_empty() {
             self.put(" end");
             return Ok(());
@@ -1082,7 +1117,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// The parameters without the first `skip`, the `)` and the type of the
     /// result.
-    fn parameters(&mut self, function: &Function, skip: usize) -> Print {
+    pub(super) fn parameters(&mut self, function: &Function, skip: usize) -> Print {
         let parameters = &self.tree.bindings[function.parameters.range()][skip..];
         let on_line = |p: &mut Self| {
             for (at, &parameter) in parameters.iter().enumerate() {

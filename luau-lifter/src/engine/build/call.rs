@@ -51,10 +51,13 @@ impl Builder<'_, '_> {
         }
         let guarded = self.guarded(id, first);
         let call = if op.code == LOP_NAMECALL {
-            let name = self.name(id, value::key_of(Word::from(ir.word(id))));
+            let name = self.name(id, value::key_of(ir.word(id)));
             self.push(Expr::Method { object: first, name, args: list.start, count, restored: guarded.is_some() }, lines)
         } else {
-            let marks = CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), single: false };
+            // The word above says that the source has no parentheses.
+            let constructs = id.0 != 0 && ir.word(OpId(id.0 - 1)).code == LOP_FINCONSTRUCT;
+            let marks =
+                CallMarks { restored: guarded.is_some(), grouped: self.grouped(id, first, list), constructs, single: false };
             self.push(Expr::Call { callee: first, args: list.start, count, marks }, lines)
         };
         self.tree.restored.extend(guarded.map(|function| (call, function)));
@@ -205,6 +208,8 @@ impl Builder<'_, '_> {
         match self.tree.expr(call) {
             Expr::Call { callee, marks, .. } => {
                 marks.single
+                    // An object.
+                    || self.called_by(callee) == CLASS
                     || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
                     || self.library(callee).is_some_and(builtins::gives_one)
             }
@@ -219,7 +224,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn bytes(&self, text: Text) -> &[u8] {
-        self.program.chunk.string_table[text.index()]
+        self.tree.text(&self.program.chunk.string_table, text)
     }
 
     /// The path of a library function that nobody can replace; the library is
@@ -280,7 +285,7 @@ impl Builder<'_, '_> {
         if ir.op(maker).code != LOP_GETIMPORT {
             return None;
         }
-        let path = Word::from(ir.word(maker)).aux;
+        let path = ir.word(maker).aux;
         let name = |at: u32| match ir.constants.get((path >> (20 - 10 * at)) as usize & 1023) {
             Some(&Constant::String(name)) => program.string(name),
             _ => None,

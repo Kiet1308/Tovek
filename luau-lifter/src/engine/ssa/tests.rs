@@ -47,6 +47,8 @@ fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>)
         functions: vec![Function { max_stack_size: 12, num_parameters: parameters, instructions, constants, ..Function::default() }],
         main: 0,
         userdata_type_names: Vec::new(),
+        classes: Vec::new(),
+        first_classes: false,
     }
 }
 
@@ -342,21 +344,22 @@ fn a_library_call_reads_its_operands_in_place() {
 /// `FASTCALL1 r0; MOVE r3 r1; ...` copies another register than it reads.
 #[test]
 fn an_odd_fallback_is_a_plain_call() {
-    let code = |copied: u8| {
-        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3), bc(LOP_MOVE, 3, copied, 0)];
-        code.extend(aux(ad(LOP_GETIMPORT, 2, 0), 2 << 30 | 1 << 10));
+    let code = |more: &[Word]| {
+        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3 + more.len() as u8), bc(LOP_MOVE, 3, 0, 0)];
+        code.extend(more);
+        code.extend(aux(ad(LOP_GETGLOBAL, 2, 0), 0));
         code.extend([bc(LOP_CALL, 2, 2, 2), bc(LOP_RETURN, 2, 2, 0)]);
         program_of(2, code, vec![Constant::String(1), Constant::String(2)])
     };
-    check(&code(0), |ir| {
+    check(&code(&[]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!((ir.op(call).builtin, ir.operands(call)[1]), (Some(18), ValueId(0)));
     })
     .unwrap();
-    check(&code(1), |ir| {
+    check(&code(&[bc(LOP_MOVE, 4, 1, 0)]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!(ir.op(call).builtin, None);
-        assert_eq!(ops(ir, LOP_MOVE).count(), 1);
+        assert_eq!(ops(ir, LOP_MOVE).count(), 2);
     })
     .unwrap();
 }
