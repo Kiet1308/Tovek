@@ -106,7 +106,8 @@ fn all_fixtures_agree_with_the_oracle() {
                     let end = OpId((at + 9).min(ir.ops.len() as u32 - 1));
                     let Some(call) = oracle::region(&ir, OpId(at), end) else { continue };
                     let calls = [call];
-                    let cut = build(&program, id, &calls, &mut Workspace::default()).unwrap();
+                    let cut = build(&program, id, &calls, &mut Workspace::default())
+                        .unwrap_or_else(|fault| panic!("{path:?} {id:?} {calls:?}: {fault:?}"));
                     oracle::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 }
                 work.recycle(ir);

@@ -569,7 +569,7 @@ impl Builder<'_, '_> {
     fn construct(&mut self, base: usize) -> Result<(), Fault> {
         let made = self.ir.values.get(self.held[base] as usize).map(|value| value.definition);
         let whole = match made {
-            Some(Definition::Result(table)) if Word::from(self.ir.word(table)).code == LOP_CONSTRUCT => {
+            Some(Definition::Result(table)) if self.ir.constructs(table) => {
                 self.work.constructs.pop() == Some((table, self.held[base - 1]))
             }
             Some(Definition::Result(table)) => matches!(self.ir.op(table).code, LOP_NEWTABLE | LOP_DUPTABLE),
@@ -585,7 +585,6 @@ impl Builder<'_, '_> {
             return Ok(());
         }
         let ir = &self.ir;
-        let code = |op: OpId| Word::from(ir.word(op)).code;
         let string = |constant: Option<&Constant>| match constant {
             Some(&Constant::String(name)) => Some(name),
             _ => None,
@@ -600,7 +599,7 @@ impl Builder<'_, '_> {
         };
         for (at, op) in ir.ops.iter().enumerate() {
             let id = OpId(at as u32);
-            let called = |index| op.code == LOP_CALL && index == 1 && code(OpId(id.0 - 1)) == LOP_FINCONSTRUCT;
+            let called = |index| op.code == LOP_CALL && index == 1 && ir.op(OpId(id.0 - 1)).code == LOP_FINCONSTRUCT;
             let filled = |index, table| {
                 let key = match op.code {
                     LOP_SETTABLEKS => Some(id),
@@ -611,11 +610,11 @@ impl Builder<'_, '_> {
                 index == 0 && key.and_then(|key| string(ir.constant(key))).is_some_and(|name| names(table, name))
             };
             let apart = ir.reads[op.reads.range()].iter().enumerate().any(|(index, &value)| {
-                let made = ir.maker(value).filter(|&maker| code(maker) == LOP_CONSTRUCT);
+                let made = ir.maker(value).filter(|&maker| ir.constructs(maker));
                 made.is_some_and(|table| !called(index) && !filled(index, table))
             });
-            let joined = op.code == LOP_DUPTABLE && !op.writes.is_empty() && ir.values[op.writes.start as usize].joined != 0;
-            if apart || joined && code(id) == LOP_CONSTRUCT {
+            let joined = ir.constructs(id) && op.writes.range().any(|value| ir.values[value].joined != 0);
+            if apart || joined {
                 return Err(op.pc.fault("a constructor call taken apart"));
             }
         }

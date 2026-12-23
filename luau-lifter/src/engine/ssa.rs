@@ -460,6 +460,11 @@ impl Ir<'_> {
         &self.reads[self.op(id).reads.range()]
     }
 
+    /// Whether an operation is a CONSTRUCT. A call put back can begin with that word.
+    fn constructs(&self, id: OpId) -> bool {
+        self.op(id).code == LOP_DUPTABLE && Word::from(self.word(id)).code == LOP_CONSTRUCT
+    }
+
     /// The functions an operation makes: one, or the methods of a class.
     pub fn sites(&self, op: &Op) -> &[Site] {
         let Some(sites) = self.closures.get(op.closure.index()..) else { return &[] };
