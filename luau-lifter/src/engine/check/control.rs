@@ -312,6 +312,11 @@ impl Checker<'_, '_> {
         self.work.turn[block as usize] = self.turn;
     }
 
+    /// How many operations of a block do something.
+    fn acting_in(&self, ops: Span) -> u32 {
+        self.ir.ops[ops.range()].iter().map(|op| u32::from(values::acts(op))).sum()
+    }
+
     /// The statements of a block. Gives where the next ones begin.
     fn block(&mut self, at: u32) -> Proof<u32> {
         let block = *self.ir.block(BlockId(at));
@@ -325,7 +330,7 @@ impl Checker<'_, '_> {
                 return self.fault(OpId(block.ops.start), "statements nothing goes on to");
             }
             self.met += 1;
-            self.acting += self.ir.ops[block.ops.range()].iter().filter(|op| values::acts(op)).count() as u32;
+            self.acting += self.acting_in(block.ops);
             self.led += block.out.len() as u32;
             if self.work.through.contains(&at) {
                 self.empty(at)?;
@@ -362,9 +367,9 @@ impl Checker<'_, '_> {
         self.cover(at);
         self.met += 1;
         let last = OpId(block.ops.end - 1);
+        self.acting += self.acting_in(block.ops);
         for op in block.ops.range() {
             let id = OpId(op as u32);
-            self.acting += u32::from(values::acts(self.ir.op(id)));
             if id >= self.next_begin {
                 self.at = id;
                 self.begin(id)?;
