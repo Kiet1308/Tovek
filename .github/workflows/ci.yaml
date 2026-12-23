@@ -153,6 +153,15 @@ jobs:
             --lifter target/release/luau-lifter --workers 2 \
             --debug-level 0 --debug-level 1 --debug-level 2
 
+      - name: Classes and exports before and after decompilation
+        run: |
+          python3 scripts/semantic_roundtrip.py --newest --bytecode-version 100 \
+            --fixtures docs/failure_fixtures/classes_newest \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --vm "$RUNNER_TEMP/benchmark-vm/benchmark-vm" \
+            --lifter target/release/luau-lifter --workers 2 \
+            --debug-level 0 --debug-level 1 --debug-level 2
+
       - name: Run Luau's own tests and benchmark programs before and after decompilation
         run: |
           set -euo pipefail

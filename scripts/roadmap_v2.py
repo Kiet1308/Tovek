@@ -67,9 +67,9 @@ RUNTIME_FLAGS = {12: ",LuauCallFeedback=true", 14: ",LuauCallFeedback=true,LuauF
 
 
 def compiler_flags(args):
-    if getattr(args, "newest", False):
-        return ["-t1"]
     version = getattr(args, "bytecode_version", 9)
+    if getattr(args, "newest", False):
+        return ["-t1", *(["--fflags=DebugLuauUserDefinedClasses=true"] if version == 100 else [])]
     if version in COMPILER_FLAGS:
         return [COMPILER_FLAGS[version], "-t1"]
     return ["--fflags=false"]
