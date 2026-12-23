@@ -168,3 +168,11 @@ fn a_copy_that_is_read_twice_is_one_variable() {
     let source = output(include_bytes!("fixtures/combined_copy_read_twice.luaubc"));
     assert!(source.contains("\tlocal v = p\n\tshow(p, v - v, keep)\n"), "{source}");
 }
+
+/// -O2 -g0. A function that hands on whatever another one gives has no second
+/// result that is nil: the nil is what `quiet` gives, which gives nothing.
+#[test]
+fn nothing_is_known_behind_open_results() {
+    let source = output(include_bytes!("fixtures/combined_nil_behind_open_results.luaubc"));
+    assert!(source.contains("\tk = fn2(), -- inferred equivalent call\n"), "{source}");
+}
