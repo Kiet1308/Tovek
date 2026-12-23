@@ -261,6 +261,8 @@ for lib, names in {
 	end
 end
 
+local MAKERS = { Instance = true, Random = true, RaycastParams = true, OverlapParams = true }
+
 local function call(name, key, ...)
 	if DATA[name] then
 		return proxy(name .. "(" .. list(...) .. ")")
@@ -275,6 +277,10 @@ local function call(name, key, ...)
 	end
 	if SEED == 0 then
 		return proxy(id)
+	end
+	-- The constructors of the engine give one thing.
+	if MAKERS[match(name, "^(%u%w*)%.new%w*$") or ""] then
+		return value(id, key)
 	end
 	local h = hash(id .. "#n") % 12
 	local first = lower(match(key, "^%a%l*") or "")
