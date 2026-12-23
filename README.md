@@ -163,10 +163,7 @@ for scope, methodology and remaining regressions.
   only compiler configuration and keeps the snapshot. A
   chunk with no room for that binding (no free register, or a closure already holding
   200 upvalues) spells the constant `vector.create(...)` in place instead, under the
-  environment assumption below. The
-  Lua 5.1 lifter emits Luau and preserves both `...` and the legacy `arg` table,
-  including nil holes and `arg.n`; this compatibility path captures standard `select`
-  at chunk entry. These generated helpers require those standard bindings at entry.
+  environment assumption below.
 - **Validated output.** Public regression fixtures are checked with Luau's own
   parser, compiler and VM. V2 passes all 513 public parse/recompile profiles and
   the expanded suite of 246 runtime profiles. These checks cover the tested
