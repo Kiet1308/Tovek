@@ -170,3 +170,16 @@ fn damaged_classes_are_refused_with_a_reason() {
         assert!(read_on > 100 && refused > 100, "{read_on} and {refused}");
     }
 }
+
+/// Version 14 has the numbers of these operations, but nothing that says what a
+/// class has. A store into a field becomes one into a private one here.
+#[test]
+fn an_operation_of_a_class_needs_a_version_that_has_classes() {
+    let bytes = include_bytes!("fixtures/combined_argument_before_a_change.luaubc");
+    let refused = (0..bytes.len() - 4).filter(|&at| bytes[at] == 16).filter_map(|at| {
+        let mut bytes = bytes.to_vec();
+        (bytes[at], bytes[at + 3]) = (94, 0);
+        read(&bytes).err()
+    });
+    assert!(refused.into_iter().any(|message| message == "bytecode version 14 has no classes"));
+}

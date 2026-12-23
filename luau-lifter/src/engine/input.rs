@@ -70,7 +70,10 @@ impl<'a> Input<'a> {
             Err(refused) if refused.code == MISPLACED && mend(&mut chunk) => facts(&chunk).map_err(|_| refused),
             other => other,
         }).map_err(|refused| rejected(refused.code, refused.message))?;
-        if chunk.version == CLASSES && facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
+        if facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
+            if chunk.version != CLASSES {
+                return Err(rejected("classes", format!("bytecode version {} has no classes", chunk.version)));
+            }
             classes::lower(&mut chunk).map_err(|message| rejected("classes", message))?;
             let lowered = timed(Stage::Facts, || program::facts(&chunk)).map_err(|refused| rejected(refused.code, refused.message))?;
             facts = Facts { guarded: facts.guarded, ..lowered };
