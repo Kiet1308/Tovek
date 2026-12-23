@@ -324,7 +324,7 @@ impl Text<'_, '_> {
             LOP_MOVE => values.remove(0),
             LOP_LOADNIL => "nil".into(),
             LOP_LOADB => format!("{}", matches!(ir.word(id), Word { b: 1, .. })),
-            LOP_LOADN => ir.word(id).d.to_string(),
+            LOP_LOADN => ir.word(id).d().to_string(),
             LOP_LOADK | LOP_GETGLOBAL => constant(),
             LOP_GETIMPORT => format!("import_{}", id.0),
             LOP_GETUPVAL => format!("up{}", ir.word(id).b),

@@ -164,8 +164,8 @@ impl Builder<'_, '_> {
         // What the second operand is that the operation names itself.
         let named = usize::from(word.c);
         let binary = match op.code {
-            LOP_LOADK => return self.named(id, if word.code == LOP_LOADKX { word.aux as usize } else { word.d as usize }),
-            LOP_LOADN => return self.leaf(id, Expr::Number(word.d.into())),
+            LOP_LOADK => return self.named(id, if word.code == LOP_LOADKX { word.aux as usize } else { word.d() as usize }),
+            LOP_LOADN => return self.leaf(id, Expr::Number(word.d().into())),
             LOP_LOADB => return self.leaf(id, boolean(word.b != 0)),
             LOP_LOADNIL => return self.leaf(id, Expr::Nil),
             LOP_GETUPVAL => {

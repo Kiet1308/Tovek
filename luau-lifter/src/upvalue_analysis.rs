@@ -817,29 +817,21 @@ fn analyze_prototype(chunk: &Chunk, proto_id: usize, function: &Function) -> Pro
                 &mut accesses,
                 &mut diagnostics,
             ),
-            Word {
-                code: OpCode::LOP_NEWCLOSURE,
-                d,
-                ..
-            } => closure_sites.push(analyze_closure_site(
+            Word { code: OpCode::LOP_NEWCLOSURE, .. } => closure_sites.push(analyze_closure_site(
                 chunk,
                 function,
                 proto_id,
                 pc,
-                d,
+                instruction.d(),
                 ClosureConstructor::NewClosure,
                 &mut claimed_captures,
             )),
-            Word {
-                code: OpCode::LOP_DUPCLOSURE,
-                d,
-                ..
-            } => closure_sites.push(analyze_closure_site(
+            Word { code: OpCode::LOP_DUPCLOSURE, .. } => closure_sites.push(analyze_closure_site(
                 chunk,
                 function,
                 proto_id,
                 pc,
-                d,
+                instruction.d(),
                 ClosureConstructor::DupClosure,
                 &mut claimed_captures,
             )),
