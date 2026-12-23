@@ -394,50 +394,63 @@ impl Builder<'_, '_> {
     }
 
     /// The values of a `return` that `test` goes to, which begins at `from`.
-    /// What meets there is what comes this way.
+    /// What meets there is what comes this way, if there is one: `v = a() or b`
+    /// and `if v then return v` have two.
     pub(super) fn returned_from(&mut self, from: OpId, test: NodeId, id: OpId) -> List {
         let ir = self.ir;
         let first = ir.op(from).block;
         let last = if test.known() { self.last_of(test) } else { first };
-        // The edges to it. Between its source and the `return` are only jumps.
-        let mut way = [EdgeId::NONE; 8];
         let end = ir.op(id).block;
-        let steps = (first.0..=last.0).flat_map(|block| ir.block(BlockId(block)).out.range()).find_map(|edge| {
+        // The edges to it. Between its source and the `return` are only jumps.
+        let way = |edge: usize| {
+            let mut way = [EdgeId::NONE; 8];
             way[0] = EdgeId(edge as u32);
             let mut steps = 1;
             loop {
                 let next = ir.edges[way[steps - 1].index()].target;
                 if next == end {
-                    return Some(steps);
+                    return Some((way, steps));
                 }
                 let next = ir.blocks.get(next.index()).filter(|next| next.out.len() == 1 && next.ops.len() == 1)?;
                 *way.get_mut(steps)? = EdgeId(next.out.start);
                 steps += 1;
             }
-        });
-        let Some(steps) = steps else {
+        };
+        let ways = || (first.0..=last.0).flat_map(|block| ir.block(BlockId(block)).out.range()).filter_map(way);
+        if ways().next().is_none() {
             self.fail(from, "a `return` the jump does not lead to");
             return List::EMPTY;
+        }
+        // The constant a value without a variable is, by its words.
+        let constant = |value: ValueId| {
+            let maker = ir.maker(value).filter(|_| !self.plan.variable[value.index()].known())?;
+            let word = ir.word(maker);
+            match word.code {
+                LOP_LOADNIL => Some((maker, (word.code, 0, 0, 0))),
+                LOP_LOADB => Some((maker, (word.code, word.b, 0, 0))),
+                LOP_LOADN | LOP_LOADK => Some((maker, (word.code, word.b, word.c, word.aux))),
+                _ => None,
+            }
         };
         let base = self.work.list.len();
         for &read in self.plan.operands(ir.op(id)) {
-            let mut value = read;
-            for &edge in way[..steps].iter().rev() {
-                if matches!(ir.value(value).definition, Definition::Join { block, .. } if block == ir.edges[edge.index()].target) {
-                    value = ir.input(value, edge);
-                }
-            }
-            // A constant that is loaded there is written here as well.
-            if let Some(maker) = ir.maker(value)
-                && !self.plan.variable[value.index()].known()
-                && self.work.built[value.index()] == NONE
-                && matches!(ir.op(maker).code, LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK)
-            {
-                let constant = self.value(maker);
-                self.work.list.push(constant);
-                continue;
-            }
-            let value = self.chosen(value);
+            let mut brought = ways().map(|(way, steps)| {
+                way[..steps].iter().rev().fold(read, |value, &edge| match ir.value(value).definition {
+                    Definition::Join { block, .. } if block == ir.edges[edge.index()].target => ir.input(value, edge),
+                    _ => value,
+                })
+            });
+            let first = brought.next().expect("a way");
+            let same = |other| other == first || constant(first).zip(constant(other)).is_some_and(|(a, b)| a.1 == b.1);
+            let one = brought.all(same);
+            // A constant that is loaded there is written here as well. Anything
+            // else has run by now, and its variable has it.
+            let value = match constant(first).filter(|_| one) {
+                Some((maker, _)) if self.work.built[first.index()] == NONE => self.value(maker),
+                Some(_) => self.chosen(first),
+                None if one && self.plan.variable[first.index()].known() => self.chosen(first),
+                None => self.chosen(read),
+            };
             self.work.list.push(value);
         }
         self.cut_last(base, None, false);

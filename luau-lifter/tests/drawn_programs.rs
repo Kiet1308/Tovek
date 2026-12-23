@@ -133,3 +133,11 @@ fn a_function_whose_register_is_used_again_cannot_be_called() {
     let source = function("gone_behind_its_arm");
     assert!(!source.contains("inferred") && source.contains("return Item, Item\n"), "{source}");
 }
+
+/// The call is made once, whichever of the two values is returned.
+#[test]
+fn what_two_ways_return_is_in_a_variable() {
+    let source = function("returned_on_two_ways");
+    assert_eq!(source.matches("callback()").count(), 1, "{source}");
+    assert!(source.contains(" = callback() or p\n") && source.contains("then return v end"), "{source}");
+}
