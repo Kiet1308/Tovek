@@ -334,13 +334,20 @@ fn spelled_numbers_give_the_same_bits() {
             assert!(whole && same(computed(factor), number), "{number:?}: {}", beside[at]);
             assert!(same(computed(&alone[at]), number), "{number:?}: {}", alone[at]);
             assert!(math || !alone[at].contains("math") && !factor.contains("math"), "{factor}");
-            // Every half of a degree up to two turns, and every turn up to a hundred.
-            let halves = (number * (360.0 / PI)).round();
-            let turns = (number / PI).round();
-            let angle = (1.0..=1440.0).contains(&halves.abs()) && halves / 2.0 * (PI / 180.0) == number
-                || (1.0..=100.0).contains(&turns.abs()) && turns * PI == number;
-            assert!(!math || !angle || alone[at].contains("math"), "{number:?}: {}", alone[at]);
         }
+    }
+}
+
+/// Every half of a degree up to two turns, and every turn up to a hundred, also
+/// where it is the one number of the program.
+#[test]
+fn an_angle_is_told_from_a_decimal() {
+    let degrees = (1..=1440).map(|half| f64::from(half) / 2.0 * (PI / 180.0));
+    let turns = (1..=100).map(|turns| f64::from(turns) * PI);
+    for number in degrees.chain(turns).flat_map(|angle| [angle, -angle]).chain([180.0 / PI]) {
+        let spelling = Spelling::new(true, Constructor::Create, false, &[number]);
+        let shown = texts(|b| vec![b.number(number)], &spelling).remove(0);
+        assert!(shown.contains("math."), "{number:?}: {shown}");
     }
 }
 
