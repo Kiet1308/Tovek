@@ -152,7 +152,7 @@ impl Workspace {
             let mut debug = 0;
             if name == 0 {
                 unnamed += 1;
-                tree.texts.push(if unnamed == 1 { "unused".into() } else { format!("unused{unnamed}").into() });
+                tree.texts.push(&if unnamed == 1 { "unused".to_owned() } else { format!("unused{unnamed}") });
                 debug = (strings + tree.texts.len()) as u32;
             }
             tree.bindings.push(Local(tree.locals.len() as u32));

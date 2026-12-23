@@ -258,6 +258,41 @@ pub(in crate::engine) struct Function {
 
 pub(in crate::engine) const RECEIVER: u32 = u32::MAX;
 
+/// Texts by number, one behind the other.
+#[derive(Debug, Default)]
+pub(in crate::engine) struct Texts {
+    all: String,
+    ends: Vec<u32>,
+}
+
+impl Texts {
+    pub fn len(&self) -> usize {
+        self.ends.len()
+    }
+
+    pub fn push(&mut self, text: &str) {
+        self.all.push_str(text);
+        self.ends.push(self.all.len() as u32);
+    }
+
+    pub fn get(&self, at: usize) -> &str {
+        &self.all[self.start(at)..self.ends[at] as usize]
+    }
+
+    pub fn truncate(&mut self, count: usize) {
+        self.all.truncate(self.start(count));
+        self.ends.truncate(count);
+    }
+
+    pub fn clear(&mut self) {
+        self.truncate(0);
+    }
+
+    fn start(&self, at: usize) -> usize {
+        at.checked_sub(1).map_or(0, |before| self.ends.get(before).map_or(self.all.len(), |&end| end as usize))
+    }
+}
+
 #[derive(Default)]
 pub(in crate::engine) struct Tree {
     /// `--!native`.
@@ -284,7 +319,7 @@ pub(in crate::engine) struct Tree {
     pub functions: Vec<Function>,
     pub vectors: Vec<[f64; 4]>,
     /// Names no string of the chunk spells.
-    pub texts: Vec<Box<str>>,
+    pub texts: Texts,
     /// The statements that hold functions no code makes, each a `do`.
     pub lost: std::ops::Range<usize>,
 }
@@ -299,7 +334,7 @@ impl Tree {
         }
         emptied!(
             exprs, expr_lines, args, items, parts, restored, arms, stmts, stmt_lines, bindings, locals,
-            functions, vectors
+            functions, vectors, texts
         )
     }
 
@@ -307,7 +342,7 @@ impl Tree {
     pub fn text<'a>(&'a self, strings: &[&'a [u8]], id: Text) -> &'a [u8] {
         match strings.get(id.index()) {
             Some(text) => text,
-            None => self.texts[id.index() - strings.len()].as_bytes(),
+            None => self.texts.get(id.index() - strings.len()).as_bytes(),
         }
     }
 

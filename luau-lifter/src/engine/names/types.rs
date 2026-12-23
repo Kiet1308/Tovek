@@ -11,7 +11,7 @@ use super::{
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
-    engine::tree::{Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
+    engine::tree::{self, Binary, Expr, FnId, Id, Local, Text, Tree, Unary},
 };
 
 const NIL: u32 = 1;
@@ -44,43 +44,59 @@ const TYPES: [&str; 20] = [
 
 #[derive(Default)]
 pub(super) struct Annotations {
-    pub parameters: Vec<(Local, String)>,
-    pub results: Vec<(FnId, String)>,
+    pub parameters: Vec<(Local, Word)>,
+    pub results: Vec<(FnId, Word)>,
 }
 
-pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
+pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
     let mut annotations = Annotations::default();
-    // A global is what the host put there if the script stores nothing in it
-    // and does not reach for its environment.
-    let environment = namer
-        .census
-        .globals
-        .iter()
-        .any(|&(name, _)| matches!(namer.source.bytes(name), b"getfenv" | b"setfenv"));
-    let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
-    defined.sort_unstable();
-    let trusted = |name| !environment && defined.binary_search(&name).is_err();
+    let mut globals = None;
     for (index, function) in namer.tree.functions.iter().enumerate() {
-        for &local in &namer.tree.bindings[function.parameters.range()] {
-            if let Some(name) = namer.annotation(local) {
-                annotations.parameters.push((local, name));
+        if namer.types(function).is_some() {
+            for &local in &namer.tree.bindings[function.parameters.range()] {
+                if let Some((name, optional)) = namer.annotation(local) {
+                    let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
+                    annotations.parameters.push((local, name));
+                }
             }
         }
         // The script itself has no place for a type.
-        if index != 0
-            && let Some(name) = result(namer, FnId(index as u32), &trusted)
-        {
-            annotations.results.push((FnId(index as u32), name));
+        let id = FnId(index as u32);
+        if index != 0 && returns_evenly(namer, id) {
+            let globals = globals.get_or_insert_with(|| Globals::of(namer));
+            if let Some(name) = result(namer, id, globals) {
+                annotations.results.push((id, namer.pool.word(&name)));
+            }
         }
     }
     annotations
 }
 
+/// A global is what the host put there if the script stores nothing in it and
+/// does not reach for its environment.
+struct Globals {
+    environment: bool,
+    defined: Vec<Text>,
+}
+
+impl Globals {
+    fn of(namer: &Namer<'_>) -> Self {
+        let mut read = namer.census.globals.iter().map(|&(name, _)| namer.source.bytes(name));
+        let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
+        defined.sort_unstable();
+        Self { environment: read.any(|name| matches!(name, b"getfenv" | b"setfenv")), defined }
+    }
+
+    fn trusted(&self, name: Text) -> bool {
+        !self.environment && self.defined.binary_search(&name).is_err()
+    }
+}
+
 /// Only types the bytecode keeps whole: of a table or a function it knows no
 /// more than that.
-fn parameter(tag: u8, chunk: &Chunk<'_>) -> Option<String> {
+fn parameter<'t>(tag: u8, chunk: &'t Chunk<'_>) -> Option<(&'t str, bool)> {
     let name = match tag & !LBC_TYPE_OPTIONAL_BIT {
-        LBC_TYPE_NIL => return Some("nil".to_owned()),
+        LBC_TYPE_NIL => return Some(("nil", false)),
         LBC_TYPE_BOOLEAN => "boolean",
         LBC_TYPE_NUMBER => "number",
         LBC_TYPE_STRING => "string",
@@ -97,31 +113,31 @@ fn parameter(tag: u8, chunk: &Chunk<'_>) -> Option<String> {
         }
         _ => return None,
     };
-    Some(name.to_owned() + if tag & LBC_TYPE_OPTIONAL_BIT != 0 { "?" } else { "" })
+    Some((name, tag & LBC_TYPE_OPTIONAL_BIT != 0))
 }
 
-fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option<String> {
+/// Whether every way out of a function gives as many values, at least one.
+/// Falling off the end gives none.
+fn returns_evenly(namer: &Namer<'_>, id: FnId) -> bool {
     let function = &namer.census.functions[id.index()];
-    // Falling off the end gives none.
-    if function.falls {
-        return None;
-    }
-    let returns = namer.census.returns(id);
-    let count = returns.first()?.1.len as usize;
     // `table.sort(list, function(a, b) return a < b end)`: who reads it sees.
-    let evident = matches!(function.place, Place::Argument(..))
-        && namer.tree.functions[id.index()].body.len == 1;
-    // Every way out gives as many.
-    if count == 0
-        || evident
-        || returns.iter().any(|(_, values)| values.len as usize != count)
-    {
-        return None;
+    let evident =
+        matches!(function.place, Place::Argument(..)) && namer.tree.functions[id.index()].body.len == 1;
+    !function.falls && !evident && {
+        let returns = namer.census.returns(id);
+        returns.first().is_some_and(|(_, first)| {
+            first.len != 0 && returns.iter().all(|(_, values)| values.len == first.len)
+        })
     }
+}
+
+fn result(namer: &Namer<'_>, id: FnId, globals: &Globals) -> Option<String> {
+    let returns = namer.census.returns(id);
+    let count = returns[0].1.len as usize;
     let mut types = vec![0; count];
     for (_, values) in returns {
         for (known, &value) in types.iter_mut().zip(namer.tree.list(*values)) {
-            *known |= proven(namer.tree, namer.source.strings, value, trusted, 0)?;
+            *known |= proven(namer.tree, namer.source.strings, value, &|name| globals.trusted(name), 0)?;
         }
     }
     let written: Vec<String> = types
@@ -262,18 +278,22 @@ fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
     }
 }
 
-impl Namer<'_> {
+impl<'w> Namer<'w> {
     /// The recorded type of a parameter.
     pub(super) fn tag(&self, local: Local) -> Option<u8> {
         let binding = &self.census.bindings[local.index()];
         let Home::Parameter(index) = binding.home else { return None };
-        let function = &self.tree.functions[binding.function as usize];
+        self.types(&self.tree.functions[binding.function as usize]).map(|types| types[usize::from(index)])
+    }
+
+    /// The recorded types of all parameters of a function.
+    fn types(&self, function: &tree::Function) -> Option<&'w [u8]> {
         let types = &self.chunk.functions.get(function.proto as usize)?.type_info.as_ref()?.parameter_types;
-        (types.len() == function.parameters.len as usize).then(|| types[usize::from(index)])
+        (types.len() == function.parameters.len as usize).then_some(types)
     }
 
     /// The type that is written behind a parameter.
-    pub(super) fn annotation(&self, local: Local) -> Option<String> {
+    pub(super) fn annotation(&self, local: Local) -> Option<(&'w str, bool)> {
         parameter(self.tag(local)?, self.chunk)
     }
 

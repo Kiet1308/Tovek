@@ -378,7 +378,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(name.into());
+                    self.tree.texts.push(&name);
                 }
             }
         }

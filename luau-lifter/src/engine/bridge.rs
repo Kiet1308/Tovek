@@ -80,7 +80,7 @@ impl Bridge {
         }
         let own = std::str::from_utf8(bytes).map_err(|_| "a made up text is no UTF-8")?;
         let text = Text((self.strings + self.out.tree.texts.len()) as u32);
-        self.out.tree.texts.push(own.into());
+        self.out.tree.texts.push(own);
         self.texts.insert(bytes.to_vec(), text);
         Ok(text)
     }

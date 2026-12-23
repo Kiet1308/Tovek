@@ -62,9 +62,9 @@ const SLOTS: usize = 4096;
 /// The lines, and one above the index of each by the hash of its use, with
 /// more of the hash above it: most uses are in no line, and those are not
 /// looked at for them.
+#[allow(long_running_const_eval)]
 static INDEX: ([Line; LINES], [u32; SLOTS]) = index();
 
-#[allow(long_running_const_eval)]
 const fn index() -> ([Line; LINES], [u32; SLOTS]) {
     let mut lines = [Line { usage: 0, name: 0, length: 0, percent: 0, kinds: 0 }; LINES];
     let mut slots = [0; SLOTS];
@@ -110,10 +110,10 @@ const fn among(name: &[u8], names: &[&str]) -> bool {
     while at < names.len() {
         let other = names[at].as_bytes();
         let mut same = 0;
-        while same < name.len() && same < other.len() && name[same] == other[same] {
+        while name.len() == other.len() && same < name.len() && name[same] == other[same] {
             same += 1;
         }
-        if same == name.len() && same == other.len() {
+        if name.len() == other.len() && same == name.len() {
             return true;
         }
         at += 1;
@@ -189,9 +189,13 @@ impl Usage {
         Self(mixed(self.0, pool.hash_of(name)))
     }
 
-    /// A word in small letters.
+    /// A word in small letters. One that is longer than any in the table is none.
     fn lower(self, word: &str) -> Self {
-        self.word(word.to_ascii_lowercase().as_bytes())
+        let mut small = [0; 32];
+        let Some(small) = small.get_mut(..word.len()) else { return Self::NONE };
+        small.copy_from_slice(word.as_bytes());
+        small.make_ascii_lowercase();
+        self.word(small)
     }
 
     /// Whether what was written last is called.
