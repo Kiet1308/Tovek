@@ -457,7 +457,8 @@ impl Builder<'_, '_> {
                 self.begin_statement(op);
             }
             self.act(op);
-            if at == self.next_close {
+            // What the last operation does to control is said below, in its scope.
+            if at == self.next_close && at + 1 != block.ops.end {
                 self.close_scopes();
             }
         }
