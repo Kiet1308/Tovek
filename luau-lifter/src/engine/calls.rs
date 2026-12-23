@@ -19,6 +19,8 @@ mod frames;
 mod operation;
 mod side;
 mod start;
+#[cfg(test)]
+mod tests;
 
 use super::{
     CallFrames,
