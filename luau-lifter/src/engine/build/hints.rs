@@ -72,7 +72,7 @@ impl Builder<'_, '_> {
     /// Notes `local t = {}` where the table was made with no room.
     pub(super) fn note_table(&mut self, local: Local, value: Id, values: List) {
         if self.work.bare.take().is_some_and(|bare| bare == value || self.is_guessed(value, bare)) {
-            self.work.holds[local.index()] = EMPTY_TABLE;
+            self.holds(local, EMPTY_TABLE);
             self.work.hints.empty.push((local, values.start));
         }
     }
@@ -88,7 +88,7 @@ impl Builder<'_, '_> {
     pub(super) fn note_store(&mut self, target: Expr) {
         let (Expr::Field { base, .. } | Expr::Index { base, .. }) = target else { return };
         let Expr::Local(local) = self.tree.expr(base) else { return };
-        if self.work.holds[local.index()] != EMPTY_TABLE {
+        if self.held(local) != EMPTY_TABLE {
             return;
         }
         match target {

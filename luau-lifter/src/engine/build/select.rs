@@ -106,9 +106,24 @@ impl Builder<'_, '_> {
         negate(self.tree, id, Use::Value, self.work.shape.no_nan)
     }
 
+    fn tested(&mut self, op: OpId, wanted: Use) -> Id {
+        let id = self.test(op);
+        if wanted == Use::Test { tested(self.tree, id) } else { id }
+    }
+
     fn nodes(&mut self, root: NodeId, wanted: Use, operand: bool) -> Id {
-        let Scratch { mut steps, mut ready } = std::mem::take(&mut self.work.shape.select);
         let no_nan = self.work.shape.no_nan;
+        // Most are one test.
+        let nodes = &self.plan.nodes;
+        match nodes[root.index()] {
+            Node::Test(op) => return self.tested(op, wanted),
+            Node::Not(node) if let Node::Test(op) = nodes[node.index()] => {
+                let id = self.tested(op, Use::Test);
+                return negate(self.tree, id, wanted, no_nan);
+            }
+            _ => {}
+        }
+        let Scratch { mut steps, mut ready } = std::mem::take(&mut self.work.shape.select);
         steps.push(Step::Visit { node: root, wanted, within: None });
         while let Some(step) = steps.pop() {
             match step {
@@ -121,8 +136,8 @@ impl Builder<'_, '_> {
                     };
                     match self.plan.nodes[node.index()] {
                         Node::Test(op) => {
-                            let id = self.test(op);
-                            ready.push(if wanted == Use::Test { tested(self.tree, id) } else { id });
+                            let id = self.tested(op, wanted);
+                            ready.push(id);
                         }
                         Node::Value { value, .. } => {
                             let id = self.chosen(value);

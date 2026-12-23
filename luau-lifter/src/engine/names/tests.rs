@@ -107,6 +107,12 @@ fn a_letter_a_time_and_a_place_say_what_they_are() {
         ("local a = CollectionService:GetTagged(\"Door\") print(a)", "doors"),
         ("local a = CollectionService:GetTagged(\"Door\")[1] print(a)", "door"),
         ("local a = settings.get(\"BOTTLE_SPEED\") print(a)", "bottleSpeed"),
+        ("local a = Util.Sound:Play(\"Slash\") print(a)", "sound"),
+        ("local a = Audio.PlaySound(1) print(a)", "sound"),
+        ("local a, b = x.go() if a then print(b) end", "success v"),
+        ("local a = { Value = 0, Active = false } a.Value = 1 print(a.Value)", "state"),
+        // What stands in for a track that is not there.
+        ("local a if x then a = y:LoadAnimation(z) else a = { Play = 1 } end print(a)", "track"),
         ("local a = select(\"#\", ...) print(a)", "count"),
         ("local a = x.Amount if type(a) == \"function\" then a = a(y) end print(a)", "amount"),
         ("local a = {} for b, c in x() do a[y:gsub(\"a\", \"b\")] = c.Part end return a", "parts _ v"),
@@ -125,6 +131,8 @@ fn uses_of_a_parameter_say_which_one_it_is() {
         ("x.f = function(a) return a == y.UserId end", "userId"),
         ("x.f = function(a) return a == Enum.KeyCode.E end", "keyCode"),
         ("x.f = function(a) return a == Config.Mode end", "p"),
+        ("x.f = function(a) return a == LocalPlayer end", "player"),
+        ("Promise.new(function(a, b, c) if x then a() else b() end end)", "resolve reject _"),
         // Two ends of one thing, and a parent.
         ("x.f = function(a, b) y.Part0 = a y.Part1 = b y.Parent = b end", "part0 part1"),
         ("x.f = function(a) y.Parent = a end", "parent"),
