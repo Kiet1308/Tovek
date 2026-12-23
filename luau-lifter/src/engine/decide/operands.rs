@@ -6,7 +6,7 @@
 use super::{Act, Operands, Plan, Reading};
 use crate::{
     deserializer::constant::Constant,
-    engine::{program::Ops, ssa::*},
+    engine::{program::Codes, ssa::*},
     instruction::Word,
     op_code::OpCode::*,
 };
@@ -24,13 +24,16 @@ pub(super) const EASY: u8 = 8;
 pub(super) const SEVERAL: u8 = 16;
 /// A MOVE makes it.
 pub(super) const MOVED: u8 = 32;
+/// It is a new table.
+pub(super) const FRESH: u8 = 64;
 
+static TABLES: Codes = Codes::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
 /// Calls and tables may ask for a name, `and` and `or` for another order.
-const HARD: Ops = Ops::of(&[
+static HARD: Codes = Codes::of(&[
     LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE, LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR,
 ]);
 /// See [`Operands::moves`].
-const MOVES: Ops = Ops::of(&[
+static MOVES: Codes = Codes::of(&[
     LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL, LOP_CALL, LOP_NAMECALL,
 ]);
 
@@ -77,6 +80,7 @@ impl Operands {
         plan.acts.resize(ir.ops.len(), Act::Nothing);
         self.moves.clear();
         self.closings.clear();
+        self.tables.clear();
         for block in ir.blocks.iter().filter(|block| block.live) {
             for at in block.ops.range() {
                 let (id, op) = (OpId(at as u32), &ir.ops[at]);
@@ -126,12 +130,18 @@ impl Operands {
                 of.told = MOVED;
                 return Act::Forward;
             }
-            of.told = told(ir, op, of);
+            of.told = told(ir, op, of, true);
+            if TABLES.has(op.code) {
+                self.tables.push(id);
+            }
             return Act::Place;
         }
         let needed = of.uses != 0 || value.joined != 0 || of.shared;
         if !needed && !says(ir, id, op) {
             return Act::Nothing;
+        }
+        if TABLES.has(op.code) {
+            self.tables.push(id);
         }
         if is_header(op) {
             of.told = COUNTS;
@@ -143,7 +153,7 @@ impl Operands {
         let forced = self.is_forced(ir, at);
         let of = &mut self.of[at];
         of.forced = forced;
-        of.told = if op.code == LOP_MOVE { MOVED } else { told(ir, op, of) };
+        of.told = if op.code == LOP_MOVE { MOVED } else { told(ir, op, of, value.joined == 0) };
         match op.code {
             _ if forced => Act::Store,
             LOP_MOVE if of.uses == 1 && value.joined == 0 => Act::Forward,
@@ -235,7 +245,7 @@ impl Operands {
         let id = ir.op(table).writes.start as usize;
         self.of[id].uses -= entries;
         self.of[id].forced = self.is_forced(ir, id);
-        self.of[id].told = told(ir, ir.op(table), &self.of[id]);
+        self.of[id].told = told(ir, ir.op(table), &self.of[id], ir.values[id].joined == 0);
     }
 
     fn is_forced(&self, ir: &Ir<'_>, id: usize) -> bool {
@@ -273,15 +283,17 @@ fn is_header(op: &Op) -> bool {
     matches!(op.form, Form::For { .. })
 }
 
-/// Bits of [`Reading::told`] for what one operation makes.
-fn told(ir: &Ir<'_>, maker: &Op, of: &Reading) -> u8 {
+/// Bits of [`Reading::told`] for what one operation makes. `alone`: it goes into
+/// no join.
+fn told(ir: &Ir<'_>, maker: &Op, of: &Reading, alone: bool) -> u8 {
+    let table = if TABLES.has(maker.code) { FRESH } else { 0 };
     if of.uses != 1 || of.forced {
-        return 0;
+        return table;
     }
     let reader = ir.op(of.reader);
     let close = reader.block == maker.block && reader.code != LOP_MOVE && reader.code != LOP_RETURN;
-    let easy = maker.form == Form::Plain && !HARD.has(maker.code);
-    if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
+    let easy = maker.form == Form::Plain && !HARD.has(maker.code) && alone;
+    table | if close { CLOSE | if easy { EASY } else { 0 } } else { 0 }
 }
 
 fn nothing_made(op: &Op) -> Act {

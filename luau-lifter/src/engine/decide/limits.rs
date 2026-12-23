@@ -58,7 +58,7 @@ pub(super) fn scopes(
         most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
     }
     // Not all of them need a register: Luau works constants out.
-    if most <= room.max(ROOM) {
+    if most <= ROOM {
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))

@@ -5,8 +5,7 @@
 //! whether the value has a name of its own, and how much it would add there.
 
 use super::{
-    literals::TABLES,
-    operands::{CLOSE, frame, framed},
+    operands::{CLOSE, FRESH, frame, framed},
     order::*,
     *,
 };
@@ -56,7 +55,7 @@ impl Walk<'_, '_> {
         // the registers and lines matter.
         let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
         if close {
-            if TABLES.has(ir.op(maker).code) && self.reads_badly(maker, reader, value) {
+            if told & FRESH != 0 && self.reads_badly(maker, reader, value) {
                 return None;
             }
             if pending || framed(ir, reader, value) {

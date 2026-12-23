@@ -124,9 +124,11 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     namer.facts();
     links::meet(&mut namer);
     namer.decide();
+    let before = namer.on.now;
     links::follow(&mut namer);
     namer.decide_again();
-    if links::follow(&mut namer) {
+    // The calls say the same again where nothing has another name.
+    if namer.on.now != before && links::follow(&mut namer) {
         namer.decide_again();
     }
     learned::fill(&mut namer);
@@ -138,17 +140,22 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     if input.reasons {
         said.extend(namer.on.named.iter().map(|named| (named.why, named.rank)));
     }
-    let mut new = |text: &str| {
-        tree.texts.push(text);
+    // The words of the script go along as one text.
+    let base = tree.texts.append(pool.texts());
+    let mut new = |word: Word| {
+        match pool.part(word) {
+            Some((start, length)) => tree.texts.push_part(base + start, length),
+            None => tree.texts.push(pool.str(word)),
+        }
         Text((input.chunk.string_table.len() + tree.texts.len()) as u32 - 1)
     };
-    let of = speller.texts(pool, &mut new);
+    let of = speller.texts(&mut new);
     // One above the index, as the tree wants it.
     for (local, name) in types.parameters {
-        tree.locals[local.index()].annotation = speller.text(name, pool, &mut new).0 + 1;
+        tree.locals[local.index()].annotation = speller.text(name, &mut new).0 + 1;
     }
     for (function, name) in types.results {
-        tree.functions[function.index()].returns = speller.text(name, pool, &mut new).0 + 1;
+        tree.functions[function.index()].returns = speller.text(name, &mut new).0 + 1;
     }
     for function in methods {
         tree.functions[function.index()].method = true;
@@ -684,7 +691,35 @@ impl Values for Namer<'_> {
         self.pool
     }
 
-    #[inline(always)]
+    fn global(&mut self, value: Id) -> Option<Word> {
+        match self.bare(value) {
+            Expr::Global(name) => Some(self.text(name)),
+            _ => None,
+        }
+    }
+
+    fn literal(&mut self, value: Id) -> Option<Word> {
+        match self.bare(value) {
+            Expr::String(text) => Some(self.text(text)),
+            _ => None,
+        }
+    }
+
+    fn number(&mut self, value: Id) -> Option<f64> {
+        match self.bare(value) {
+            Expr::Number(number) => Some(number),
+            _ => None,
+        }
+    }
+
+    fn is_nil(&mut self, value: Id) -> bool {
+        self.bare(value) == Expr::Nil
+    }
+
+    fn is_variable(&mut self, value: Id) -> bool {
+        self.local(value).is_some()
+    }
+
     fn is(&mut self, mut value: Id) -> Is<Id> {
         while value != NONE
             && let Expr::One(inner) = self.tree.expr(value)

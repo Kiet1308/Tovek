@@ -32,6 +32,17 @@ pub enum Constant {
 }
 
 impl Constant {
+    /// Whether a table can have it for a key: a store to any other raises.
+    pub(crate) fn is_key(&self) -> bool {
+        match *self {
+            Self::Nil => false,
+            Self::Number(number) => !number.is_nan(),
+            Self::Vector(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
+            Self::VectorD(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
+            _ => true,
+        }
+    }
+
     pub(crate) fn parse(reader: &mut Reader<'_>, version: u8) -> Read<Self> {
         let double = |reader: &mut Reader<'_>| reader.array().map(f64::from_le_bytes);
         let single = |reader: &mut Reader<'_>| reader.array().map(f32::from_le_bytes);

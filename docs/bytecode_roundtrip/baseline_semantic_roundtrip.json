@@ -1,18 +1,17 @@
 {
  "provenance": {
   "compiler_commit": "c2ec0d4e5ca50796ba174a7565298f59aa572268",
-  "lifter_sha256": "a8c5db5b7177ff60a194a83ef4004d5270bdcbc7d81d9c73491b61e5d36ae68b",
-  "review": "Regenerated for V3: 539 prototypes that were not equivalent became 159. Three files have more: a swap moved into the loop that leaves at once, and conditional values written as `and` or an if expression. Their output was run beside the source at O0, O1 and O2 for every input level and printed the same."
+  "review": "Made again for the V3 core: 159 prototypes that were not equivalent became 119, with 14 more programs. 19 programs have more than before. Their outputs were read beside those of V3 Beta: a value written where it is read, a table filled where it is made, `return f(x)`, an if expression, an unused constant left out. scripts/semantic_roundtrip.py runs every one of them before and after, as version 9 and 14 at every level, and they do the same."
  },
  "summary": {
-  "inputs": 341,
-  "protos": 2306,
-  "exact": 2051,
-  "equiv": 96,
-  "differ": 146,
-  "missing": 3,
-  "extra": 10,
-  "equiv_ratio": 0.93105
+  "inputs": 355,
+  "protos": 2365,
+  "exact": 2140,
+  "equiv": 106,
+  "differ": 113,
+  "missing": 0,
+  "extra": 6,
+  "equiv_ratio": 0.94968
  },
  "files": [
   {
@@ -52,6 +51,12 @@
    "protos": 6
   },
   {
+   "file": "breaks_of_nested_loops",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 2
+  },
+  {
    "file": "builtin_alias_across_blocks",
    "status": "ok",
    "nonequiv": 0,
@@ -66,7 +71,7 @@
   {
    "file": "builtin_last_argument_kinds",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 1,
    "protos": 12
   },
   {
@@ -114,7 +119,7 @@
   {
    "file": "captured_cell_block_param_rename",
    "status": "ok",
-   "nonequiv": 4,
+   "nonequiv": 3,
    "protos": 12
   },
   {
@@ -126,7 +131,7 @@
   {
    "file": "captured_connection_after_branch",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 6
   },
   {
@@ -138,7 +143,7 @@
   {
    "file": "captured_handle_from_merge",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 6
   },
   {
@@ -162,13 +167,19 @@
   {
    "file": "captured_swap_cell_phi",
    "status": "ok",
-   "nonequiv": 3,
+   "nonequiv": 1,
    "protos": 6
+  },
+  {
+   "file": "captured_value_read_before_it_changes",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 4
   },
   {
    "file": "cell_copy_dead_update",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 2
   },
   {
@@ -186,7 +197,7 @@
   {
    "file": "cell_joins_its_register_phi",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 3,
    "protos": 7
   },
   {
@@ -198,7 +209,7 @@
   {
    "file": "cell_phi_other_variable_folded",
    "status": "ok",
-   "nonequiv": 4,
+   "nonequiv": 2,
    "protos": 8
   },
   {
@@ -222,7 +233,7 @@
   {
    "file": "closure_capturing_a_folded_constant",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 6,
    "protos": 18
   },
   {
@@ -240,8 +251,14 @@
   {
    "file": "closure_constant_cached_by_another_copy",
    "status": "ok",
-   "nonequiv": 6,
+   "nonequiv": 0,
    "protos": 11
+  },
+  {
+   "file": "closure_for_each_turn",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 2
   },
   {
    "file": "closure_identity_across_inlined_copies",
@@ -258,7 +275,7 @@
   {
    "file": "codefined_results_kept_apart",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 4
   },
   {
@@ -276,11 +293,17 @@
   {
    "file": "collapsed_conditional_stays_ssa",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 5
   },
   {
    "file": "comparison_inside_comparison",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 2
+  },
+  {
+   "file": "comparison_kept_for_its_error",
    "status": "ok",
    "nonequiv": 0,
    "protos": 2
@@ -336,14 +359,20 @@
   {
    "file": "constructor_split_keeps_list_slots",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 3
   },
   {
    "file": "copied_tail_keeps_cell_per_iteration",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 1,
    "protos": 3
+  },
+  {
+   "file": "counter_shared_with_a_helper",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 2
   },
   {
    "file": "cps_copy_without_return",
@@ -354,7 +383,7 @@
   {
    "file": "dead_const_tables",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 3
   },
   {
@@ -438,13 +467,13 @@
   {
    "file": "deinline_constant_folded_helper_copies",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 14
   },
   {
    "file": "deinline_constant_keyed_locals",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 4
   },
   {
@@ -498,7 +527,7 @@
   {
    "file": "deinline_error_level_helper_rebuilt",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 12
   },
   {
@@ -552,7 +581,7 @@
   {
    "file": "deinline_helper_kept_beside_its_named_store",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 7
   },
   {
@@ -564,7 +593,7 @@
   {
    "file": "deinline_hosted_values",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 13
   },
   {
@@ -660,7 +689,7 @@
   {
    "file": "deinline_orphan_function",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 6
   },
   {
@@ -684,7 +713,7 @@
   {
    "file": "deinline_result_stored_into_its_argument",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 2,
    "protos": 11
   },
   {
@@ -714,7 +743,7 @@
   {
    "file": "deinline_returns_written_parameter",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 5
   },
   {
@@ -756,25 +785,25 @@
   {
    "file": "deinline_specialized_copies",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 2,
    "protos": 9
   },
   {
    "file": "deinline_specialized_returned_value",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 5
   },
   {
    "file": "deinline_store_rebuilt_below_its_caller_copy",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 11
   },
   {
    "file": "deinline_stored_and_folded_sites",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 8
   },
   {
@@ -786,7 +815,7 @@
   {
    "file": "deinline_tuple_flipped_guard",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 4
   },
   {
@@ -816,13 +845,13 @@
   {
    "file": "deinline_typeof_default_left_out",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 2
   },
   {
    "file": "deinline_value_moves_into_its_reader",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 9
   },
   {
@@ -852,7 +881,7 @@
   {
    "file": "deinline_written_literal_keeps_folded_copy",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -870,13 +899,13 @@
   {
    "file": "deinline_written_parameter_live_outside",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 9
   },
   {
    "file": "drained_field_positional_slot",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -942,7 +971,7 @@
   {
    "file": "event_parameter_roles",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 7
   },
   {
@@ -960,7 +989,7 @@
   {
    "file": "fall_off_helper_arity",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 5
   },
   {
@@ -1068,7 +1097,7 @@
   {
    "file": "generic_loop_body_only_breaks",
    "status": "ok",
-   "nonequiv": 4,
+   "nonequiv": 0,
    "protos": 5
   },
   {
@@ -1080,7 +1109,7 @@
   {
    "file": "generic_loop_result_keeps_outer_value",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 3
   },
   {
@@ -1098,7 +1127,7 @@
   {
    "file": "import_alias_script_globals",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 6
   },
   {
@@ -1132,6 +1161,12 @@
    "protos": 9
   },
   {
+   "file": "inlined_helpers_hold_a_value_over_a_call",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 34
+  },
+  {
    "file": "inner_loop_continues_outer",
    "status": "ok",
    "nonequiv": 0,
@@ -1140,7 +1175,7 @@
   {
    "file": "interpolated_string_in_last_position",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 3,
    "protos": 5
   },
   {
@@ -1152,7 +1187,7 @@
   {
    "file": "late_control_flow_shapes",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 7
   },
   {
@@ -1164,8 +1199,14 @@
   {
    "file": "library_fetch_with_replaced_library",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 3
+  },
+  {
+   "file": "list_items_win_over_keys",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 1
   },
   {
    "file": "live_self_updates",
@@ -1182,7 +1223,7 @@
   {
    "file": "locals_past_the_limit_take_if_expressions",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 1,
    "protos": 11
   },
   {
@@ -1218,7 +1259,7 @@
   {
    "file": "loop_breaking_at_once_after_a_swap",
    "status": "ok",
-   "nonequiv": 4,
+   "nonequiv": 1,
    "protos": 4
   },
   {
@@ -1236,7 +1277,7 @@
   {
    "file": "loop_carried_cell_declared_before_loop",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 6,
    "protos": 21
   },
   {
@@ -1244,6 +1285,12 @@
    "status": "ok",
    "nonequiv": 1,
    "protos": 9
+  },
+  {
+   "file": "loop_left_on_its_first_turn",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 1
   },
   {
    "file": "loop_result_exports",
@@ -1326,7 +1373,7 @@
   {
    "file": "naming_counter_compaction_respects_captures",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 7
   },
   {
@@ -1350,7 +1397,7 @@
   {
    "file": "naming_sequential_bindings_stay_distinct",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 3
   },
   {
@@ -1386,13 +1433,13 @@
   {
    "file": "native_builtin_literal_arguments",
    "status": "ok",
-   "nonequiv": 3,
+   "nonequiv": 0,
    "protos": 9
   },
   {
    "file": "native_builtin_site_arguments",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 2,
    "protos": 15
   },
   {
@@ -1408,6 +1455,12 @@
    "protos": 2
   },
   {
+   "file": "negated_comparison_of_nan",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 1
+  },
+  {
    "file": "nested_calls_after_blocks",
    "status": "ok",
    "nonequiv": 1,
@@ -1416,7 +1469,7 @@
   {
    "file": "nested_capture_argument",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 7
   },
   {
@@ -1458,7 +1511,7 @@
   {
    "file": "numeric_loops_sharing_registers",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 3
   },
   {
@@ -1492,6 +1545,12 @@
    "protos": 5
   },
   {
+   "file": "parameter_written_after_its_calls",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 4
+  },
+  {
    "file": "paren_call_truncates_multret",
    "status": "ok",
    "nonequiv": 0,
@@ -1502,6 +1561,12 @@
    "status": "ok",
    "nonequiv": 1,
    "protos": 6
+  },
+  {
+   "file": "parentheses_cut_results",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 3
   },
   {
    "file": "promise_advancers_capture_their_handlers",
@@ -1594,6 +1659,12 @@
    "protos": 5
   },
   {
+   "file": "results_of_either_branch",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 4
+  },
+  {
    "file": "returned_local_helper",
    "status": "ok",
    "nonequiv": 0,
@@ -1656,8 +1727,14 @@
   {
    "file": "signed_zero_table_keys",
    "status": "ok",
-   "nonequiv": 3,
+   "nonequiv": 0,
    "protos": 3
+  },
+  {
+   "file": "simultaneous_assignment_in_a_loop",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 1
   },
   {
    "file": "snapshot_compared_after_callback",
@@ -1716,7 +1793,7 @@
   {
    "file": "swap_of_two_captured_cells",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 2,
    "protos": 11
   },
   {
@@ -1734,7 +1811,7 @@
   {
    "file": "table_array_mixed_keys",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -1752,7 +1829,7 @@
   {
    "file": "table_duplicate_numeric_capacity",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -1842,7 +1919,7 @@
   {
    "file": "table_numeric_hash_layout",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -1866,13 +1943,13 @@
   {
    "file": "table_open_list_key_errors",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 5
   },
   {
    "file": "table_open_list_late_key_read",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 5
   },
   {
@@ -1884,7 +1961,7 @@
   {
    "file": "table_open_list_positional_prefix",
    "status": "ok",
-   "nonequiv": 2,
+   "nonequiv": 0,
    "protos": 7
   },
   {
@@ -1914,7 +1991,7 @@
   {
    "file": "table_shape_over_padding_limit",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
@@ -1956,19 +2033,19 @@
   {
    "file": "typed_params",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 5
   },
   {
    "file": "ui_setlist_order",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 10
   },
   {
    "file": "unfoldable_temporaries_over_local_limit",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 3
   },
   {
@@ -1980,7 +2057,7 @@
   {
    "file": "unused_local_vs_global_underscore",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 1,
    "protos": 2
   },
   {
@@ -2016,7 +2093,7 @@
   {
    "file": "value_chain_and_or_clamp",
    "status": "ok",
-   "nonequiv": 0,
+   "nonequiv": 2,
    "protos": 5
   },
   {
@@ -2034,13 +2111,13 @@
   {
    "file": "vector_nan_sign",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 2
   },
   {
    "file": "vector_single_constructor_snapshot",
    "status": "ok",
-   "nonequiv": 1,
+   "nonequiv": 0,
    "protos": 1
   },
   {
@@ -2054,6 +2131,12 @@
    "status": "ok",
    "nonequiv": 0,
    "protos": 4
+  },
+  {
+   "file": "zero_key_beside_an_empty_list",
+   "status": "ok",
+   "nonequiv": 0,
+   "protos": 1
   },
   {
    "file": "zero_trip_suffix",

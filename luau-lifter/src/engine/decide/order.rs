@@ -24,7 +24,7 @@ use super::{
     *,
 };
 use crate::{
-    engine::{names, program::Ops},
+    engine::{names, program::Codes},
     op_code::OpCode::*,
 };
 
@@ -201,7 +201,7 @@ pub(super) struct Walk<'x, 'a> {
 }
 
 /// What evaluates its operands and makes no value.
-const CONTROL: Ops = Ops::of(&[
+static CONTROL: Codes = Codes::of(&[
     LOP_JUMPIF,
     LOP_JUMPIFNOT,
     LOP_JUMPIFEQ,
@@ -222,7 +222,7 @@ const CONTROL: Ops = Ops::of(&[
 ]);
 
 /// Comparisons that Luau turns round: `b > a` is `a < b`.
-const RELATIONS: Ops = Ops::of(&[LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE]);
+static RELATIONS: Codes = Codes::of(&[LOP_JUMPIFLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLT, LOP_JUMPIFNOTLE]);
 
 impl<'x, 'a> Walk<'x, 'a> {
     pub(super) fn new(
@@ -303,7 +303,12 @@ impl<'x, 'a> Walk<'x, 'a> {
                 Err(_) if self.order.stuck => return,
                 Err(Again::From(from)) if self.careful => {
                     let waited = self.order.waiting.partition_point(|waiting| waiting.end < from);
-                    self.top = self.order.waiting[waited].below;
+                    // Forged code reads a place of a compound store elsewhere.
+                    let Some(&Waiting { below, .. }) = self.order.waiting.get(waited) else {
+                        self.order.stuck = true;
+                        return;
+                    };
+                    self.top = below;
                     self.order.waiting.truncate(waited);
                     self.next = self.order.ends.partition_point(|end| self.ir.end(end.0) < from);
                     self.decided = self.decided.min(from);
@@ -844,8 +849,11 @@ impl<'x, 'a> Walk<'x, 'a> {
         let ir = self.ir;
         ir.op(entry).code == LOP_SETTABLE && {
             let key = ir.operands(entry)[1];
-            let constant = ir.maker(key).is_some_and(|op| matches!(ir.op(op).code, LOP_LOADK | LOP_LOADN));
-            !constant && !matches!(ir.value(key).kind, Kind::String | Kind::Boolean | Kind::Table | Kind::Function)
+            match ir.maker(key).map(|op| (ir.op(op).code, ir.constant(op))) {
+                Some((LOP_LOADN, _)) => false,
+                Some((LOP_LOADK, Some(constant))) => !constant.is_key(),
+                _ => !matches!(ir.value(key).kind, Kind::String | Kind::Boolean | Kind::Table | Kind::Function),
+            }
         }
     }
 

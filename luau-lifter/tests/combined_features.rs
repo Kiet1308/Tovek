@@ -37,3 +37,51 @@ fn a_chosen_value_stays_in_its_table() {
         assert!(source.contains("local v4 = v and (if v3 then v2 else v) or 1\n"), "{source}");
     }
 }
+
+/// -O1 -g0. `value % value` may run a metamethod, and behind it a function that
+/// closures share a variable with finds what that left there; not what the
+/// operation stored itself, which the function never does.
+#[test]
+fn an_update_is_no_copy_of_a_function_that_only_reads() {
+    let source = output(include_bytes!("fixtures/combined_update_beside_a_read.luaubc"));
+    assert!(source.contains("p %= p\n") && !source.contains("inferred"), "{source}");
+}
+
+/// -O2 -g2. `local c, d = nil, nil` is no `pick(true)`: Luau would have added
+/// to nil for the third result, though nothing takes it.
+#[test]
+fn a_result_nothing_takes_is_still_worked_out() {
+    let source = output(include_bytes!("fixtures/combined_result_nothing_takes.luaubc"));
+    assert!(!source.contains("pick(true)"), "{source}");
+    assert!(source.contains("local e, f = pick(true, 7) -- inferred equivalent call\n"), "{source}");
+}
+
+/// -O2 -g0. The key may raise before the statements that come next, so the
+/// table is closed; how many items the last call gives is known when it is done.
+#[test]
+fn an_open_list_goes_into_a_closed_table_item_by_item() {
+    let source = output(include_bytes!("fixtures/combined_statement_in_an_open_table.luaubc"));
+    let filled = "v2[key] = 1\nv2[1] = 2\nlocal v3 = Next()\nv2.k = v3 + v3\n\ndo\n\tlocal v4 = table.pack(v, Next(nil, 3, nil))\n\t\
+                  for i = 1, v4.n do\n\t\tv2[1 + i] = v4[i]\n\tend\nend\n";
+    assert!(source.contains(filled), "{source}");
+}
+
+/// -O2 -g2. Luau worked `negate(false)` out, and `negate(-1)` in `never`. The
+/// argument of the first can be nil or `false`, which is no argument that says
+/// nothing: `never()` gives the other boolean.
+#[test]
+fn a_call_with_something_false_is_none_with_something_true() {
+    let source = output(include_bytes!("fixtures/combined_calls_of_constants.luaubc"));
+    assert!(source.contains("print({ k = negate(false), 1 }) -- inferred equivalent call"), "{source}");
+}
+
+/// -O2 -g0. A vector raises as a key only if a part of it is no number, as a
+/// number does; filling a table that `or` may not ask for is nothing anybody
+/// notices.
+#[test]
+fn keys_raise_as_luau_has_it_and_entries_do_not() {
+    let source = output(include_bytes!("fixtures/combined_keys_that_raise.luaubc"));
+    assert!(source.contains("\t[vector.create(1, 2, 3)] = value2,\n"), "{source}");
+    assert!(source.contains("[(0 / 0)] = 1\nlocal v"), "{source}");
+    assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
+}

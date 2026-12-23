@@ -78,7 +78,13 @@ impl Planner {
             None => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
         };
         let planned = ir.and_then(|ir| self.planned(program, calls, ir));
-        if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) }
+        let planned = if restored.is_empty() { planned } else { planned.or_else(|_| self.plain(program, proto, calls)) };
+        planned.or_else(|fault| {
+            self.values.copies = true;
+            let planned = self.plain(program, proto, calls).map_err(|_| fault);
+            self.values.copies = false;
+            planned
+        })
     }
 
     /// A function as Luau left it: with the code it copied.
@@ -223,7 +229,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
-        print::print(&tree, &names, &chunk.string_table, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
+        print::print(&tree, &names, &chunk.string_table, chunk.bytes, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
     text

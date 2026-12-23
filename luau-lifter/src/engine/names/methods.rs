@@ -269,7 +269,7 @@ impl Script {
                 continue;
             }
             match namer.is(only) {
-                Is::Call { callee, count: 2 } if namer.is(callee) == Is::Global(w::setmetatable) => {
+                Is::Call { callee, count: 2 } if namer.global(callee) == Some(w::setmetatable) => {
                     self.objects.push((local, namer.path(namer.arguments(only)[1])));
                 }
                 Is::Method { name: w::extend, .. } => self.components.push(local_path(local)),

@@ -60,4 +60,17 @@ function drawn.return_in_a_repeat(ask)
 	until ask(4)
 end
 
+-- `half` is no 0.5 and `only` may give several results once the handler ran.
+local half = 0.5
+local only = function(x)
+	return x
+end
+function drawn.handler(new)
+	half = new
+	only = new
+end
+function drawn.stored_by_the_handler(use)
+	use((only(half ^ 2)))
+end
+
 print(drawn)

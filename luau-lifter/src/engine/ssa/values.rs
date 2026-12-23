@@ -37,25 +37,33 @@ pub(super) struct Open {
     base: u8,
 }
 
-/// What all registers hold at the end of each block that is done, and now in
-/// the one at hand. The registers a call ran over are free: most blocks end
-/// with few of theirs in use, and only those are looked at.
-#[derive(Default)]
+/// So many registers are cleared at a time, most often more than there are.
+const STRIDE: usize = 16;
+
+/// What the registers hold now, and what they held at the end of each block that
+/// is done. The registers a call ran over are free: most blocks end with few of
+/// theirs in use, and only those are looked at.
 pub(super) struct Registry {
-    /// By block and register.
-    held: Vec<Held>,
-    /// By block: the registers from here on hold nothing, whatever is there.
-    free: Vec<u32>,
-    width: usize,
-    /// Of the block at hand.
-    start: usize,
+    /// From `limit` on [`UNSET`], as is all behind the last register.
+    now: [Held; 256 + STRIDE],
     limit: usize,
+    /// By block, `width` for each, and how many of them were in use.
+    held: Vec<Held>,
+    used: Vec<u32>,
+    width: usize,
+}
+
+impl Default for Registry {
+    fn default() -> Self {
+        Self { now: [UNSET; 256 + STRIDE], limit: 0, held: Vec::new(), used: Vec::new(), width: 0 }
+    }
 }
 
 impl Registry {
     fn begin(&mut self, blocks: usize, width: usize) {
         self.width = width;
-        self.free.clear();
+        self.used.clear();
+        self.clear_from(0);
         if self.held.len() < blocks * width {
             self.held.resize(blocks * width, UNSET);
         }
@@ -63,34 +71,41 @@ impl Registry {
 
     #[inline(always)]
     pub fn get(&self, reg: u8) -> Held {
-        if usize::from(reg) < self.limit { self.held[self.start + usize::from(reg)] } else { UNSET }
+        self.now[usize::from(reg)]
     }
 
     #[inline(always)]
     pub fn set(&mut self, reg: u8, held: Held) {
-        let reg = usize::from(reg);
-        if reg >= self.limit {
-            self.held[self.start + self.limit..self.start + reg].fill(UNSET);
-            self.limit = reg + 1;
-        }
-        self.held[self.start + reg] = held;
+        self.now[usize::from(reg)] = held;
+        self.limit = self.limit.max(usize::from(reg) + 1);
     }
 
     pub fn clear(&mut self, reg: u8) {
-        if usize::from(reg) < self.limit {
-            self.held[self.start + usize::from(reg)] = UNSET;
-        }
+        self.now[usize::from(reg)] = UNSET;
     }
 
-    /// The registers from one on hold nothing any more.
+    /// The registers from one on hold nothing any more. There are few, so what
+    /// is behind them is cleared again and not counted.
     #[inline(always)]
-    fn clear_from(&mut self, reg: u32) {
-        self.limit = self.limit.min(reg as usize);
+    fn clear_from(&mut self, reg: u8) {
+        let first = usize::from(reg);
+        self.now[first..first + STRIDE].fill(UNSET);
+        if self.limit > first + STRIDE {
+            self.now[first + STRIDE..self.limit].fill(UNSET);
+        }
+        self.limit = self.limit.min(first);
+    }
+
+    /// A block ends, and others may ask what it left.
+    fn keep(&mut self) {
+        let start = self.used.len() * self.width;
+        self.held[start..start + self.limit].copy_from_slice(&self.now[..self.limit]);
+        self.used.push(self.limit as u32);
     }
 
     /// At the end of a block that is done.
     fn at(&self, block: usize, reg: usize) -> Held {
-        if reg < self.free[block] as usize { self.held[block * self.width + reg] } else { UNSET }
+        if reg < self.used[block] as usize { self.held[block * self.width + reg] } else { UNSET }
     }
 }
 
@@ -155,7 +170,6 @@ impl Builder<'_, '_> {
         if width * self.ir.blocks.len() > MOST_HELD {
             return Err(Pc(0).fault("a function too large to follow its registers"));
         }
-        self.regs = std::mem::take(&mut self.work.regs);
         self.regs.begin(self.ir.blocks.len(), width);
         self.work.loose.clear();
         self.work.late.clear();
@@ -185,7 +199,7 @@ impl Builder<'_, '_> {
                 return Err(Pc(start).fault("a jump into an operation"));
             }
             self.ir.blocks[at].ops.end = self.ir.ops.len() as u32;
-            self.regs.free.push(self.regs.limit as u32);
+            self.regs.keep();
         }
         self.ir.joins = self.ir.values.len() as u32;
         if !self.work.wanted.is_empty() {
@@ -196,21 +210,18 @@ impl Builder<'_, '_> {
             self.kinds();
         }
         self.landings();
-        self.work.regs = std::mem::take(&mut self.regs);
         Ok(())
     }
 
     /// What the registers hold where a block begins.
     fn enter(&mut self, at: usize) {
         let (ir, work, regs) = (&mut self.ir, &mut *self.work, &mut self.regs);
-        regs.start = at * regs.width;
         let source = |edge: &EdgeId| ir.edges[edge.index()].source.index();
         let entries = &ir.into[ir.blocks[at].into.range()];
         // The jumps back come last: they are from below.
         let known = entries.iter().rposition(|edge| source(edge) < at).map_or(0, |last| last + 1);
         let carried = if known < entries.len() { work.carried[at] } else { Registers::default() };
         let Some((first, others)) = entries[..known].split_first() else {
-            regs.limit = 0;
             for reg in 0..self.function.num_parameters {
                 regs.set(reg, u32::from(reg));
                 ir.values.push(Value {
@@ -226,14 +237,17 @@ impl Builder<'_, '_> {
             return;
         };
         let first = source(first);
-        regs.limit = others.iter().fold(regs.free[first], |least, edge| least.min(regs.free[source(edge)])) as usize;
-        let (done, now) = regs.held.split_at_mut(regs.start);
-        let now = &mut now[..regs.limit];
-        now.copy_from_slice(&done[first * regs.width..][..regs.limit]);
+        let limit = others.iter().fold(regs.used[first], |least, edge| least.min(regs.used[source(edge)])) as u8;
+        // They have it still if control only goes on.
+        if first + 1 != at {
+            regs.now[..usize::from(limit)].copy_from_slice(&regs.held[first * regs.width..][..usize::from(limit)]);
+            regs.limit = regs.limit.max(usize::from(limit));
+        }
+        regs.clear_from(limit);
         if !others.is_empty() || !carried.is_empty() {
             let pc = Pc(work.starts[at]);
-            for (reg, now) in now.iter_mut().enumerate() {
-                let from = |edge: &EdgeId| done[source(edge) * regs.width + reg];
+            for (reg, now) in regs.now[..usize::from(limit)].iter_mut().enumerate() {
+                let from = |edge: &EdgeId| regs.held[source(edge) * regs.width + reg];
                 let same = others.iter().all(|edge| from(edge) == *now);
                 if same && (!carried.has(reg as u8) || *now >= SPOILT) {
                     continue;
@@ -299,7 +313,7 @@ impl Builder<'_, '_> {
 
     /// Nothing gets here, so nothing has a value.
     fn dead(&mut self, mut pc: u32, end: u32, jump: Option<&Jump>) -> u32 {
-        self.regs.limit = 0;
+        self.regs.clear_from(0);
         let mut fast = None;
         while pc < end {
             let op = match self.region(pc) {
@@ -582,7 +596,7 @@ impl Builder<'_, '_> {
         if base < self.frame {
             return Err(self.pc.fault("a loop whose own registers are written"));
         }
-        self.regs.clear_from(base + results);
+        self.regs.clear_from((base + results) as u8);
         let produces = self.results(word.a, call.c);
         self.push(Op {
             pc: Pc(pc),
@@ -615,7 +629,13 @@ impl Builder<'_, '_> {
         match code {
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
                 op.effect = Effect::Allocate;
-                (op.closure, op.end) = self.closure(pc, word);
+                let copies = if self.work.copies { self.copies(pc, a) } else { Vec::new() };
+                let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
+                (op.closure, op.end) = self.closure(pc, word, &copies);
+                op.reads = Span::between(reads, self.ir.reads.len());
+                op.writes = Span::between(writes, self.ir.values.len());
+                self.push(op);
+                return Ok(op.end.0);
             }
             LOP_CONCAT => {
                 let (mut known, mut texts) = (true, true);
@@ -834,8 +854,30 @@ impl Builder<'_, '_> {
         id
     }
 
+    /// See [`Workspace::copies`]: a MOVE that has no word for each variable but
+    /// the closure's own, and what it gives.
+    fn copies(&mut self, pc: u32, own: u8) -> Vec<(u8, ValueId)> {
+        let mut copies = Vec::new();
+        let captured = self.ir.code[pc as usize + 1..].iter().take_while(|word| word.code == LOP_CAPTURE);
+        for word in captured.filter(|word| word.a == 0 && word.b != own) {
+            let (reads, writes) = (self.ir.reads.len(), self.ir.values.len());
+            let kind = self.read(word.b);
+            copies.push((word.b, self.make(Reg(self.function.max_stack_size), kind)));
+            self.push(Op {
+                pc: Pc(pc),
+                end: Pc(pc),
+                code: LOP_MOVE,
+                reads: Span::between(reads, reads + 1),
+                writes: Span::between(writes, writes + 1),
+                ..EMPTY
+            });
+            self.op.0 += 1;
+        }
+        copies
+    }
+
     /// A closure with what it captures; the word behind that.
-    fn closure(&mut self, pc: u32, word: Word) -> (SiteId, Pc) {
+    fn closure(&mut self, pc: u32, word: Word, copies: &[(u8, ValueId)]) -> (SiteId, Pc) {
         let code = self.ir.code;
         let shared = word.code == LOP_DUPCLOSURE;
         let child = if shared {
@@ -855,8 +897,9 @@ impl Builder<'_, '_> {
             let capture = if kind == 2 {
                 Capture::Parent(b)
             } else {
-                let value = ValueId(self.regs.get(b));
-                self.read(b);
+                let copy = copies.iter().find(|copy| kind == 0 && copy.0 == b).map(|copy| copy.1);
+                let value = copy.unwrap_or(ValueId(self.regs.get(b)));
+                self.take(value.0);
                 if kind == 0 { Capture::Value(value) } else { Capture::Shared(value) }
             };
             self.ir.captures.push(capture);
