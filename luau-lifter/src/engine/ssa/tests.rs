@@ -16,6 +16,15 @@ fn read(bytes: &[u8]) -> Chunk<'_> {
     }
 }
 
+#[test]
+fn a_list_that_is_filled_has_the_length_it_was_asked_for() {
+    let mut list = vec![7u8; 90];
+    for count in [0, 1, 15, 16, 17, 64, 65] {
+        refill(&mut list, count, 3);
+        assert_eq!(list, vec![3; count]);
+    }
+}
+
 /// Build the function called so, compare it with the oracle and look at it.
 fn see(chunk: &Chunk<'_>, name: &str, look: impl FnOnce(&Ir<'_>)) {
     let program = Program::new(chunk, 1, false);
