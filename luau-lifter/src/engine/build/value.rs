@@ -425,24 +425,26 @@ impl Builder<'_, '_> {
             }
             later = other < one;
         }
-        let (first, second) = (self.bound(left), self.bound(right));
+        let (first, second) = (self.bound(id, 0, left), self.bound(id, 1, right));
         second < first || second == first && later
     }
 
     /// How much an operand of a comparison looks like the bound something is
     /// tested against: a counter not at all, what was just computed hardly, a
     /// constant most.
-    fn bound(&mut self, id: Id) -> u8 {
+    fn bound(&mut self, op: OpId, operand: usize, id: Id) -> u8 {
         let called = |id| matches!(self.tree.expr(id), Expr::Call { .. } | Expr::Method { .. });
         match self.tree.expr(id) {
             Expr::Local(local) => {
                 let Variable { loops, assigned, parameter, constant, .. } = self.tree.locals[local.index()];
                 let own = local >= self.first;
+                let value = self.plan.operands(self.ir.op(op))[operand];
+                let length = self.ir.maker(value).is_some_and(|maker| self.ir.op(maker).code == LOP_LENGTH);
                 match () {
                     () if loops && own => 0,
                     () if constant => 8,
                     () if assigned || own && self.stores(VarId(local.0 - self.first.0)) > 1 => 1,
-                    () if !own => 6,
+                    () if length || !own => 6,
                     () if parameter => 4,
                     () => 3,
                 }
