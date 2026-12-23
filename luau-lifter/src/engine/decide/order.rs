@@ -18,7 +18,7 @@
 //! at which nothing waited, and compares the events from there on.
 
 use super::{
-    operands::{CLOSE, EASY, FRAMED, frame},
+    operands::{CLOSE, EASY, frame, framed},
     place::DEEP,
     variables::Variables,
     *,
@@ -328,7 +328,10 @@ impl<'x, 'a> Walk<'x, 'a> {
                 break;
             }
             let told = self.operands.of[value].told;
-            if told & (CLOSE | EASY) != CLOSE | EASY || told & FRAMED == 0 && self.certain <= id {
+            let reader = self.operands.of[value].reader;
+            if told & (CLOSE | EASY) != CLOSE | EASY
+                || self.certain <= id && !framed(ir, reader, ValueId(op.writes.start))
+            {
                 break;
             }
             let mut taken = Taken { first: id, depth: 0 };
@@ -338,7 +341,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             let Taken { first, depth } = taken;
             self.order.whole[value] =
                 Whole { first, last: id, means: ValueId(op.writes.start), depth: depth + 1, certain: true };
-            self.certain = self.certain.max(self.operands.of[value].reader);
+            self.certain = self.certain.max(reader);
             id.0 += 1;
         }
         self.farthest = self.farthest.max(self.certain);

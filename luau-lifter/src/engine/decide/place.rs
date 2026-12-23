@@ -6,7 +6,7 @@
 
 use super::{
     literals::TABLES,
-    operands::{CLOSE, FRAMED, frame, framed},
+    operands::{CLOSE, frame, framed},
     order::*,
     *,
 };
@@ -59,7 +59,7 @@ impl Walk<'_, '_> {
             if TABLES.has(ir.op(maker).code) && self.reads_badly(maker, reader, value) {
                 return None;
             }
-            if pending || told & FRAMED != 0 {
+            if pending || framed(ir, reader, value) {
                 return (self.program.exact || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {

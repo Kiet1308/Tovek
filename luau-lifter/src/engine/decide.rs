@@ -314,10 +314,9 @@ pub(in crate::engine) struct Reading {
     pub told: u8,
 }
 
-impl Default for Reading {
-    fn default() -> Self {
-        Self { uses: 0, reader: OpId::NONE, forced: false, shared: false, captured: false, told: 0 }
-    }
+impl Reading {
+    pub const NONE: Self =
+        Self { uses: 0, reader: OpId::NONE, forced: false, shared: false, captured: false, told: 0 };
 }
 
 /// A stretch of the program in which a variable can be declared: the function,
