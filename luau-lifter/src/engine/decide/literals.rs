@@ -194,7 +194,10 @@ impl Table {
         if owned != 0 {
             // Keyed entries can follow the last item.
             let before = stores[..owned].iter().filter(|store| ir.op(**store).code != LOP_SETLIST).count();
-            let room = if before > hash / 2 { 0 } else { hash - before };
+            // The hash part is explained: more may be statements, but not in
+            // `x or { ... }`.
+            let made = ir.value(ValueId(ir.op(self.op).writes.start));
+            let room = if before > hash / 2 && made.joined == 0 { 0 } else { hash - before.min(hash) };
             return owned.max(direct.min(owned + room));
         }
         if hash == 0 {
