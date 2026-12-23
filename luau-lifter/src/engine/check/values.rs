@@ -240,7 +240,11 @@ impl Checker<'_, '_> {
         self.at = id;
         self.depth = 0;
         let op = self.ir.op(id);
-        match self.plan.acts[id.index()] {
+        let act = self.plan.acts[id.index()];
+        if !matches!(act, Act::Literal(_) | Act::Entry(_)) {
+            self.may_stand(id)?;
+        }
+        match act {
             Act::Nothing | Act::Place | Act::Forward => return Ok(()),
             Act::Literal(literal) | Act::Entry(literal) => {
                 let Some(&Literal { table, last, .. }) = self.plan.literals.get(literal.index()) else {
@@ -250,6 +254,7 @@ impl Checker<'_, '_> {
                 if last != id || !self.plan.variable[made.index()].known() {
                     return Ok(());
                 }
+                self.may_stand(id)?;
                 self.literal(literal, table, id)?;
                 self.name(made, id)?;
                 self.store(made, id)?;
