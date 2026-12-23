@@ -85,7 +85,7 @@ fn all_fixtures_agree_with_the_oracle() {
                     let cut = build(&program, id, &calls, &mut Workspace::default()).unwrap();
                     regions::compare_region(&ir, &cut, program.function(id)).unwrap_or_else(|error| panic!("{path:?} {id:?}: {error}"));
                 }
-                work.recycle(ir);
+                work.recycle(*ir);
                 functions += 1;
             }
         }

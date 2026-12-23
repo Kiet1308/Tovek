@@ -346,7 +346,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn raw(&self, id: ProtoId) -> Option<&'s Side<'a>> {
         self.raw[id.index()].get_or_init(|| {
             let ir = timed(Stage::Values, || ssa::build(self.program, id, &[], &mut self.work.borrow_mut())).ok()?;
-            Some(Box::new(Side::new(self.program, ir)))
+            Some(Box::new(Side::new(self.program, *ir)))
         }).as_deref()
     }
 
@@ -404,7 +404,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
             let side = match calls {
                 Some(calls) => self.again[id.index()].get_or_init(|| match whole {
-                    Some(whole) => Some(Box::new(Side::new(program, whole.with(program, id, calls)))),
+                    Some(whole) => Some(Box::new(Side::new(program, *whole.with(program, id, calls)))),
                     None => self.build(id, calls).map(Box::new),
                 }).as_deref(),
                 // The compiler may have copied what it calls, along with it.
@@ -436,7 +436,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         'a: 'l,
     {
         let ir = timed(Stage::Values, || ssa::build(self.program, id, calls, &mut self.work.borrow_mut())).ok()?;
-        Some(Side::new(self.program, ir))
+        Some(Side::new(self.program, *ir))
     }
 
     /// Whether a function has code on a line where a copy can start.
