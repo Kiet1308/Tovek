@@ -94,6 +94,8 @@ pub(super) struct Whole {
     pub tree: NodeId,
     pub output: ValueId,
     pub last: u32,
+    /// The block of the join, where the rest goes on.
+    pub join: u32,
     /// The part behind it is [`Part::given`].
     pub given: bool,
 }
@@ -410,13 +412,19 @@ impl Flow<'_, '_> {
         let mut best = part;
         loop {
             let next = part.last + 1;
-            if self.work.barrier[next as usize] || !self.entered_only(next, block, part.last) {
+            if let Exit::Value { tests, edge, .. } = part.exit {
+                // Behind a constant that decides, Luau leaves operands nothing runs.
+                let join = self.target(edge);
+                if tests
+                    && self.ir.blocks[next as usize..join as usize].iter().all(|block| !block.live)
+                    && !self.work.barrier[join as usize]
+                    && self.entered_only(join, block, part.last)
+                {
+                    return self.go_on(block, part, join, given);
+                }
                 break;
             }
-            if let Exit::Value { tests, edge, .. } = part.exit {
-                if tests && self.target(edge) == next {
-                    return self.go_on(block, part, given);
-                }
+            if self.work.barrier[next as usize] || !self.entered_only(next, block, part.last) {
                 break;
             }
             let below = self.work.parts[next as usize];
@@ -468,9 +476,8 @@ impl Flow<'_, '_> {
 
     /// Every way into the join comes from this choice: its value stands in the
     /// block that goes on from there.
-    fn go_on(&mut self, block: u32, part: Part, given: bool) -> Part {
+    fn go_on(&mut self, block: u32, part: Part, next: u32, given: bool) -> Part {
         let Exit::Value { tree, join: output, .. } = part.exit else { unreachable!("a choice") };
-        let next = part.last + 1;
         let mut below = self.work.parts[next as usize];
         let (mut loaded, mut by) = (part.loaded, part.by);
         let mut owes = part.owes;
@@ -496,7 +503,7 @@ impl Flow<'_, '_> {
                 (loaded, by) = (part.loaded, part.by);
             }
         }
-        self.work.wholes.push(Whole { tree, output, last: part.last, given: fits });
+        self.work.wholes.push(Whole { tree, output, last: part.last, join: next, given: fits });
         let whole = self.work.wholes.len() as u32 - 1;
         let value = self.ir.value(output);
         let read = if fits && below.wants == output {
@@ -553,7 +560,8 @@ impl Flow<'_, '_> {
                 }
                 let exit = match below.exit {
                     Exit::Other => return None,
-                    Exit::Test { .. } if below.tall => return None,
+                    // What a value on its way to a join is compared with would else need a flag.
+                    Exit::Test { yes, no, .. } if below.tall && !yes.carries.known() && !no.carries.known() => return None,
                     Exit::Test { tree: right, yes, no } => {
                         self.both(tree, right, truth, other, [yes, no], below.last + 1)?
                     }
@@ -769,10 +777,15 @@ impl Flow<'_, '_> {
     fn pending(&self, head: OpId, mut value: ValueId) -> bool {
         let ir = self.ir;
         for _ in 0..8 {
-            if self.operands.of[value.index()].uses != 1 || ir.value(value).joined != 0 {
+            if !value.known() || ir.value(value).joined > 1 || self.operands.of[value.index()].uses != 1 {
                 return false;
             }
             let reader = self.operands.of[value.index()].reader;
+            if ir.value(value).joined == 1 {
+                // Tested, and handed on to the join behind.
+                value = self.join(EdgeId(ir.block(ir.op(reader).block).out.start), value).unwrap_or(ValueId::NONE);
+                continue;
+            }
             if let Act::Entry(literal) = self.plan.acts[reader.index()] {
                 return self.plan.literals[literal.index()].table < head;
             }

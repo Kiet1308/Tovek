@@ -58,6 +58,8 @@ pub(super) struct State {
     slots: Span,
     cells: Span,
     clock: Clock,
+    /// How many ways and loops will ask for it.
+    uses: u32,
 }
 
 /// A way into a block.
@@ -309,14 +311,38 @@ impl Checker<'_, '_> {
             slots: Span::between(slots, work.kept.len()),
             cells: Span::between(cells, work.kept_cells.len()),
             clock: self.clock,
+            uses: 0,
         });
         self.state
+    }
+
+    /// What is known here, until it is given back.
+    pub(super) fn hold_on(&mut self) -> u32 {
+        let state = self.keep();
+        self.work.states[state as usize].uses += 1;
+        state
+    }
+
+    /// Nobody asks for a state on this account any more. Most end in the order
+    /// opposite to the one they begin in, so what lies on top makes room.
+    pub(super) fn give_back(&mut self, state: u32) {
+        let work = &mut *self.work;
+        // A loop nothing gets to has none.
+        let Some(given) = work.states.get_mut(state as usize) else { return };
+        given.uses -= 1;
+        while let Some(&State { slots, cells, uses: 0, .. }) = work.states.last()
+            && self.state != work.states.len() as u32 - 1
+        {
+            work.kept.truncate(slots.start as usize);
+            work.kept_cells.truncate(cells.start as usize);
+            work.states.pop();
+        }
     }
 
     /// The program goes from here to the start of a block.
     pub(super) fn lead(&mut self, block: u32, by: By, given: ValueId) {
         self.goes_to(block);
-        let state = self.keep();
+        let state = self.hold_on();
         let first = &mut self.work.reached[block as usize];
         self.work.ways.push(Way { next: *first, state, by, given });
         *first = self.work.ways.len() as u32 - 1;
@@ -359,7 +385,7 @@ impl Checker<'_, '_> {
         let joins = self.joined(block);
         let first = std::mem::replace(&mut self.work.reached[block as usize], NONE);
         let Some(&Way { next, state, .. }) = self.work.ways.get(first as usize) else { return Ok(false) };
-        let State { slots, cells, clock } = self.work.states[state as usize];
+        let State { slots, cells, clock, .. } = self.work.states[state as usize];
         self.clock = clock;
         // Nothing to do where the program just goes on.
         if state != self.state || next != NONE {
@@ -375,7 +401,7 @@ impl Checker<'_, '_> {
         }
         let mut way = next;
         while let Some(&Way { next, state, .. }) = self.work.ways.get(way as usize) {
-            let State { slots, cells, clock } = self.work.states[state as usize];
+            let State { slots, cells, clock, .. } = self.work.states[state as usize];
             for at in 0..self.work.now.len() {
                 let now = self.work.now[at];
                 let other = self.arriving(slots, at);
@@ -397,6 +423,11 @@ impl Checker<'_, '_> {
             if var.known() {
                 self.settle_join(block, join, var, first)?;
             }
+        }
+        let mut way = first;
+        while let Some(&Way { next, state, .. }) = self.work.ways.get(way as usize) {
+            self.give_back(state);
+            way = next;
         }
         Ok(true)
     }

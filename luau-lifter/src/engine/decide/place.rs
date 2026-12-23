@@ -147,14 +147,19 @@ impl Walk<'_, '_> {
         if !straight {
             // A constant says the same wherever it is written, and so does a
             // function nobody can replace. `f(1, v)` has both in the frame
-            // while tests choose `v`.
+            // while tests choose `v`, and `{ [1] = v }` has its key.
             let fixed = |maker: OpId| {
                 let op = ir.op(maker);
                 is_constant(ir, maker)
                     || op.effect == Effect::Pure && matches!(op.code, LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL)
             };
-            let framed = matches!(from, From::Op(maker) if fixed(maker)) && framed(ir, reader, value);
-            return Some(framed.then_some(false));
+            let is_key = || {
+                matches!(self.plan.acts[reader.index()], Act::Entry(_))
+                    && ir.op(reader).code == LOP_SETTABLE
+                    && ir.operands(reader)[1] == value
+            };
+            let placed = matches!(from, From::Op(maker) if fixed(maker)) && (framed(ir, reader, value) || is_key());
+            return Some(placed.then_some(false));
         }
         if depth >= DEEP || self.reads_badly(maker, reader, value) {
             return Some(None);
