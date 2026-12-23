@@ -92,7 +92,8 @@ impl Checker<'_, '_> {
         self.runs(id)?;
         let op = self.ir.op(id);
         let turned = self.plan.reversed.get(id.index()) == Some(&true);
-        if op.closure.known() | turned | UNLIKE.has(op.code) {
+        let filled = matches!(op.form, Form::Restored(_)) && self.ir.takes_rest(id);
+        if op.closure.known() | turned | UNLIKE.has(op.code) | filled {
             self.operands(id, op, turned)?;
         } else {
             let mut late = false;
@@ -134,7 +135,7 @@ impl Checker<'_, '_> {
                 late |= self.operand(id, 1)?;
                 late |= self.operand(id, 0)?;
             }
-            LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT if !turned => {
+            _ if !turned && self.ir.takes_rest(id) => {
                 let mut at = 0;
                 while at < op.reads.len() {
                     at = match self.spread(id, at)? {
@@ -168,8 +169,8 @@ impl Checker<'_, '_> {
         self.run(producer)
     }
 
-    /// `for ... in f()`: the results of one call that are the rest of the
-    /// operands stand there as one.
+    /// `for ... in f()`, `helper(a, f())`: the results of one call that are the
+    /// rest of the operands stand there as one.
     fn spread(&mut self, id: OpId, at: usize) -> Proof<Option<usize>> {
         let operands = self.plan.operands(self.ir.op(id));
         let Some(maker) = self.ir.maker(operands[at]) else { return Ok(None) };

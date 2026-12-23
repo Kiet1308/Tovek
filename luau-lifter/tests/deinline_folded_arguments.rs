@@ -66,10 +66,10 @@ fn constants_a_helper_compares_are_passed_again() {
     let source = luau_lifter::try_decompile_bytecode_with_options(COMPARED, 1, None, Default::default())
         .expect("fixture decompiles");
     for call in [
-        "encode(state, list, 1, 0)",
-        "encode(state, list, 2, 1)",
-        "encode(state, list, position + 1, position)",
-        "price(list, 1, 0) + price(list, position + 1, 1)",
+        "encode(state, list2, 1, 0)",
+        "encode(state, list2, 2, 1)",
+        "encode(state, list2, position + 1, position)",
+        "price(list2, 1, 0) + price(list2, position + 1, 1)",
         "apply(state2, \"open\", position2)",
         "apply(state2, \"closed\", position)",
         "apply(state2, mode, 3)",

@@ -395,6 +395,8 @@ pub(in crate::engine) struct Restored {
     pub held: Vec<u8>,
     /// Every way out of the helper gives exactly these many.
     pub exact: bool,
+    /// The helper takes no more than these arguments, and the last is a value.
+    pub filled: bool,
 }
 
 /// Where the function of a restored call comes from.
@@ -479,6 +481,16 @@ impl Ir<'_> {
 
     pub fn value(&self, id: ValueId) -> &Value {
         &self.values[id.index()]
+    }
+
+    /// Whether the last operand of an operation can stand for several: the list
+    /// of a `for`, or what fills a call put back.
+    pub fn takes_rest(&self, id: OpId) -> bool {
+        match self.op(id).form {
+            Form::For { numeric, .. } => !numeric,
+            Form::Restored(at) => self.restored[at as usize].filled,
+            _ => false,
+        }
     }
 
     /// The operation that makes a value, unless it is a parameter or a join.

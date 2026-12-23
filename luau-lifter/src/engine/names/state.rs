@@ -7,7 +7,7 @@ use super::{
     Agreed, Best, Namer,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
-    uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use, any},
+    uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, NEGATED, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Unary};
@@ -63,6 +63,18 @@ impl Namer<'_> {
             if stores.next().is_some_and(several) && stores.next().is_none() {
                 best.offer(w::success, 33);
             }
+        }
+        // `local success, result = load()`
+        if best.rank() == 0
+            && binding.stores == 1
+            && let Some(&store) = self.census.uses(local).iter().find(|used| used.writes())
+            && store.has(RESULT)
+            && store.slot == 1
+            && let Stmt::Declare { names, .. } = self.tree.stmts[store.other.index()]
+            && let &[first, _] = &self.tree.bindings[names.range()]
+            && self.name(first).0 == w::success
+        {
+            best.offer(w::result, 12);
         }
         if best.rank() == 0
             && binding.stores != 0
@@ -215,6 +227,12 @@ impl Namer<'_> {
         {
             best.offer(unit, 46);
         }
+        if best.0.is_some_and(|own| own.name == w::color)
+            && let Some((w::Color3, kind @ (w::new | w::fromRGB))) = self.callee(value)
+            && let Some(color) = self.plain_color(value, if kind == w::new { 1.0 } else { 255.0 })
+        {
+            best.offer(color, best.rank() + 1);
+        }
         match self.bare(value) {
             Expr::Table { items } => self.table(local, value, items.is_empty(), best),
             // What is named for the function that made it is none of these.
@@ -242,6 +260,12 @@ impl Namer<'_> {
                     best.own(own);
                 }
                 Some((w::table, w::create)) => self.filled(local, &[], best),
+                Some((w::table, w::freeze))
+                    if let Some(&frozen) = self.arguments(value).first()
+                        && let Expr::Table { items } = self.bare(frozen) =>
+                {
+                    self.table(local, frozen, items.is_empty(), best)
+                }
                 _ => {}
             },
             Expr::Binary { op: Binary::Concat, .. } => self.message(uses, best),
@@ -274,6 +298,27 @@ impl Namer<'_> {
             }
             _ => {}
         }
+    }
+
+    /// The word for a color each part of which is there in full or not at all.
+    fn plain_color(&self, call: Id, full: f64) -> Option<Word> {
+        let mut parts = [false; 3];
+        for (part, &value) in parts.iter_mut().zip(self.arguments(call)) {
+            *part = match self.bare(value) {
+                Expr::Number(0.0) => false,
+                Expr::Number(share) if share == full => true,
+                _ => return None,
+            };
+        }
+        Some(match parts {
+            [false, false, false] => w::black,
+            [true, true, true] => w::white,
+            [true, false, false] => w::red,
+            [false, true, false] => w::green,
+            [false, false, true] => w::blue,
+            [true, true, false] => w::yellow,
+            _ => return None,
+        })
     }
 
     /// `table.freeze`, or a variable that may stand for it.
@@ -629,9 +674,51 @@ impl Namer<'_> {
         if guard && falses != 0 {
             return best.offer(w::debounce, 45);
         }
+        if let Some(name) = self.phase(local) {
+            return best.offer(name, 45);
+        }
         if self.binding(local).has(any(&[Kind::Tested])) {
             best.offer(w::flag, 30);
         }
+    }
+
+    /// What a flag tells whose tests and stores show the order they go in.
+    fn phase(&self, local: Local) -> Option<Word> {
+        let uses = self.census.uses(local);
+        let test = uses.iter().find(|used| used.kind == Kind::Tested)?;
+        let stored = |value: Expr| uses.iter().filter(move |used| used.kind == Kind::Set && self.bare(used.node) == value);
+        let last = |value: Expr| stored(value).last().filter(|store| store.at > test.at);
+        let ends = uses.iter().find_map(|used| match self.tree.stmts.get(used.node.index()) {
+            _ if used.kind != Kind::Tested => None,
+            // `while x do`, `repeat until not x`
+            Some(Stmt::While { .. }) => Some(used.has(NEGATED)),
+            Some(Stmt::Repeat { .. }) => Some(!used.has(NEGATED)),
+            _ => None,
+        });
+        match ends {
+            Some(true) => return stored(Expr::True).next().map(|_| w::done),
+            // `while x do x = false ... x = true end`
+            Some(false) => {
+                let again = |store: &Use| store.has(LOOP) && store.function == test.function;
+                let cleared = stored(Expr::False).find(|store| again(store));
+                let changed = cleared.is_some_and(|cleared| stored(Expr::True).any(|store| again(store) && store.at > cleared.at));
+                return stored(Expr::False).next().map(|_| if changed { w::changed } else { w::running });
+            }
+            None => {}
+        }
+        // `if x then return end x = true`, for good.
+        if self.guards(*test)
+            && stored(Expr::False).all(|store| store.has(DECLARED))
+            && last(Expr::True).is_some_and(|store| store.function == test.function)
+        {
+            return Some(w::done);
+        }
+        // `if x then ... end x = false` in a loop, and never true again.
+        let first = test.has(LOOP)
+            && stored(Expr::True).all(|store| store.has(DECLARED))
+            && last(Expr::False).is_some_and(|store| store.has(LOOP) && store.function == test.function)
+            && stored(Expr::False).all(|store| store.at > test.at);
+        first.then_some(w::first)
     }
 
     /// `stopped`, set only by the functions connected to `Stopped`.
@@ -984,6 +1071,81 @@ impl Namer<'_> {
                 best.offer(w::valuesByKey, 27);
             }
         }
+    }
+
+    /// `list` for a table of things in a row, `functions` for one of functions,
+    /// `nameSet`, `byName` or `dict` for one that is looked into by other keys.
+    pub(super) fn container(&mut self, local: Local) -> Option<Word> {
+        let binding = self.binding(local);
+        if binding.only == NONE || !matches!(binding.home, Home::Local { .. }) {
+            return None;
+        }
+        let mut table = binding.only;
+        match self.callee(table) {
+            Some((w::table, w::create)) => return Some(w::list),
+            Some((w::table, w::freeze)) => table = *self.arguments(table).first()?,
+            _ => {}
+        }
+        let Expr::Table { items } = self.bare(table) else { return None };
+        let items = &self.tree.items[items.range()];
+        if !items.is_empty() && items.iter().all(|item| item.key == Key::Next) {
+            return Some(w::list);
+        }
+        let uses = self.census.uses(local);
+        let stored = uses.iter().filter(|used| matches!(used.kind, Kind::FieldSet | Kind::IndexSet)).map(|used| used.other);
+        let mut values = items.iter().map(|item| item.value).chain(stored).map(|value| self.bare(value)).peekable();
+        if values.peek().is_some() && values.all(|value| matches!(value, Expr::Function(_))) {
+            let mut stored = uses.iter().filter(|used| used.kind == Kind::FieldSet);
+            return Some(if stored.any(|used| self.source.bytes(used.name) == b"new") { w::class } else { w::functions });
+        }
+        let record = binding.has(any(&[Kind::Field, Kind::FieldSet, Kind::Receiver]));
+        if record && !items.is_empty() {
+            return None;
+        }
+        let mut keys = Agreed::Unseen;
+        for used in uses {
+            match used.kind {
+                Kind::Length => return Some(w::list),
+                Kind::Argument if used.slot == 0 && matches!(self.callee(used.node), Some((w::table, w::insert | w::concat | w::sort | w::unpack))) => {
+                    return Some(w::list);
+                }
+                Kind::Index | Kind::IndexSet => {
+                    let Expr::Index { key, .. } = self.tree.expr(used.node) else { continue };
+                    let counts = match self.bare(key) {
+                        Expr::Number(_) => true,
+                        Expr::Local(key) => matches!(self.binding(key).home, Home::Counter(_)),
+                        _ => false,
+                    };
+                    if counts {
+                        return if record { None } else { Some(w::list) };
+                    }
+                    let name = match self.bare(key) {
+                        Expr::Local(key) => Some(self.name(key).0).filter(|&name| !vague(self.pool, name) && name != w::text),
+                        Expr::Field { name, .. } => {
+                            let name = self.text(name);
+                            self.pool.of_key(name).ok()
+                        }
+                        _ => None,
+                    };
+                    keys.note(name);
+                }
+                _ => {}
+            }
+        }
+        // `byCurrentlyEquippedSword` is no help.
+        let key = match keys {
+            Agreed::Unseen => return None,
+            keys => keys.on().flatten().filter(|&key| self.pool.str(key).len() <= 12),
+        };
+        let truths = !items.is_empty() && items.iter().all(|item| self.bare(item.value) == Expr::True);
+        let Some(key) = key else { return Some(if truths { w::set } else { w::dict }) };
+        let key = self.pool.str(key);
+        let name = match (truths, key.contains('_')) {
+            (true, _) => key.to_owned() + "Set",
+            (false, true) => "by_".to_owned() + key.trim_end_matches('_'),
+            (false, false) => "by".to_owned() + &words::capitalized(key),
+        };
+        Some(self.pool.word(&name))
     }
 
     /// Notes one more of the things in a table. `red` and `lightRed` are both red.

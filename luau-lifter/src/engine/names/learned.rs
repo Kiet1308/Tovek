@@ -395,9 +395,46 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             }
         }
     }
+    // A table nothing names is at least told apart from a number: by what a
+    // loop calls the things in it, or by the kind of its keys. And what a
+    // function gives is told by its name or by the text it is given.
+    for at in 0..namer.on.elements.len() {
+        if let Some((collection, named)) = namer.taken_out_of(namer.on.elements[at], 1)
+            && namer.on.named[collection.index()].rank == 0
+        {
+            namer.rename(collection, Named { rank: KIND, why: Reason::Habit, ..named });
+        }
+    }
+    for at in 0..namer.on.open.len() {
+        let local = namer.on.open[at];
+        if namer.on.named[local.index()].rank == 0
+            && let Some(name) = namer.container(local).or_else(|| namer.given_by_function(local))
+        {
+            namer.rename(local, Named { name, rank: KIND, noun: true, why: Reason::Habit });
+        }
+    }
 }
 
+/// The rank of a word for the kind of a thing.
+const KIND: u8 = 10;
+
 impl Namer<'_> {
+    /// `rarity` of `factor(subject, "Rarity")`, `plot` of `plotOf(player)`.
+    fn given_by_function(&mut self, local: Local) -> Option<Word> {
+        let call = self.binding(local).only;
+        let Is::Call { callee, count } = self.is(if call == NONE { return None } else { call }) else { return None };
+        let (function, rank) = self.called(callee).filter(|_| self.local(callee).is_some())?;
+        if rank < super::FUNCTION {
+            return None;
+        }
+        let given = self.pool.of_function(function);
+        match given {
+            // `trim("a")`
+            Some(changed) if changed == w::copy || self.pool.participle(changed) => given,
+            _ => own::told_by_text(self, call, count).or(given),
+        }
+    }
+
     /// The last name of a path, and whether that is called.
     fn leaf(&mut self, value: Id) -> Option<(Word, bool)> {
         match self.is(value) {

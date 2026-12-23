@@ -324,6 +324,7 @@ pub(super) enum By {
     Many,
     Setter,
     Variable,
+    Function,
     Global,
     Member,
     Method,

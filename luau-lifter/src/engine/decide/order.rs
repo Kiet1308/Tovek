@@ -669,9 +669,9 @@ impl<'x, 'a> Walk<'x, 'a> {
         let mut last = None;
         for index in (from + behind..count).chain(from..from + behind.min(count)) {
             let index = if turned { 1 - index } else { index };
-            // `in f()` is one call for all the operands.
+            // `in f()` is one call for all the operands, `helper(a, f())` for the last.
             let made = self.operand(ir.operands(id)[index]).1;
-            if made.is_some() && made == last && matches!(op.form, Form::For { .. }) {
+            if made.is_some() && made == last && ir.takes_rest(id) {
                 self.plan.reads[reads.start + index] = ir.operands(id)[index];
                 continue;
             }

@@ -229,13 +229,16 @@ impl Operands {
         }
         let first = ValueId(op.writes.start);
         let given = self.of[first.index()].reader;
-        // `in f()`: the last operands of the header.
+        // `in f()`: the last operands of the header; `helper(a, f())`.
         let listed = given.known()
-            && matches!(ir.op(given).form, Form::For { numeric: false, .. })
+            && ir.takes_rest(given)
             && writes.clone().all(|value| {
-                self.of[value].uses == 1 && self.of[value].reader == given && ir.values[value].joined == 0
+                let named = ir.values[value].range.known() && !is_header(ir.op(given));
+                self.of[value].uses == 1 && self.of[value].reader == given && ir.values[value].joined == 0 && !named
             })
-            && ir.operands(given)[3 - op.writes.len().min(3)] == first;
+            && ir.operands(given).len().checked_sub(op.writes.len()).is_some_and(|at| {
+                ir.operands(given)[at..].iter().map(|value| value.index()).eq(writes.clone())
+            });
         for of in &mut self.of[writes] {
             of.told = SEVERAL;
             of.forced = !listed;
