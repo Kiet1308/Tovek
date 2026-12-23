@@ -83,6 +83,7 @@ mod review_bytecode;
 mod same_thread;
 mod scopes_around_handlers;
 mod setlist_index_gap;
+mod settled;
 mod shared_return_tail;
 mod single_file_usage_errors;
 mod source_layout;

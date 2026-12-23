@@ -188,6 +188,9 @@ pub struct Function<'a> {
     /// The words were put in the order of the compiler, and what is known by
     /// word is gone.
     pub moved: bool,
+    /// What it would have done in code that never runs and was taken out, for a
+    /// person to read.
+    pub left_out: String,
 }
 
 /// Kinds of [slots](Function::parse) for what a running program learns.
@@ -279,6 +282,7 @@ impl<'a> Function<'a> {
             debug_upvalue_name_indices,
             type_info,
             moved: false,
+            left_out: String::new(),
         })
     }
 }

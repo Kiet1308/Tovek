@@ -2,6 +2,8 @@
 //! test whose outcome is known sends it one way only.
 
 use super::*;
+use crate::engine::program::Ops;
+use std::collections::BTreeSet;
 
 /// A set of registers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -24,12 +26,20 @@ impl Regs {
         Self(std::array::from_fn(|at| self.0[at] & !other.0[at]))
     }
 
-    pub fn is_empty(self) -> bool {
-        self == Self::default()
+    /// Those below `size`.
+    pub fn below(self, size: usize) -> impl Iterator<Item = usize> {
+        (0..size.div_ceil(64)).flat_map(move |word| {
+            let mut bits = self.0[word];
+            std::iter::from_fn(move || {
+                let bit = (bits != 0).then(|| bits.trailing_zeros() as usize)?;
+                bits &= bits - 1;
+                Some(word * 64 + bit).filter(|&reg| reg < size)
+            })
+        })
     }
 
-    pub fn iter(self) -> impl Iterator<Item = usize> {
-        (0..REGISTERS).filter(move |&reg| self.has(reg))
+    pub fn is_empty(self) -> bool {
+        self == Self::default()
     }
 }
 
@@ -49,6 +59,11 @@ impl Use {
         self.ways[0] as usize
     }
 
+    /// The registers that do not keep what they had.
+    pub fn changes(&self) -> Regs {
+        self.writes.with(self.frees)
+    }
+
     /// What something reads from here on, if that is so `behind` it.
     pub fn before(&self, behind: Regs) -> Regs {
         behind.without(self.writes).without(self.frees).with(self.reads)
@@ -61,8 +76,10 @@ pub(super) struct Body<'c, 'a> {
     pub function: &'c Function<'a>,
     /// By upvalue: the constant that every closure of it takes.
     pub given: &'c [Option<Value<'a>>],
-    /// Closures share them: any call may store there.
+    /// Closures share them, and see what is in them.
     pub shared: Regs,
+    /// And may store there, whenever something is called.
+    loose: Regs,
 }
 
 /// Where control goes on from a block, and with what in the registers; none for
@@ -70,14 +87,31 @@ pub(super) struct Body<'c, 'a> {
 type Ways<'a> = [Option<(u32, Vec<Fact<'a>>)>; 2];
 
 impl<'c, 'a> Body<'c, 'a> {
-    pub fn new(chunk: &'c Chunk<'a>, function: &'c Function<'a>, given: &'c [Option<Value<'a>>]) -> Self {
-        let mut shared = Regs::default();
-        for word in &function.instructions {
-            if let Word { code: LOP_CAPTURE, a: 1, b, .. } = *word {
-                shared.add(b.into());
+    /// `stores`: whether a function may store in an upvalue, by itself or through
+    /// one in it.
+    pub fn new(
+        chunk: &'c Chunk<'a>,
+        function: &'c Function<'a>,
+        given: &'c [Option<Value<'a>>],
+        stores: &dyn Fn(usize, usize) -> bool,
+    ) -> Self {
+        let mut this = Self { chunk, function, given, shared: Regs::default(), loose: Regs::default() };
+        // The closure whose captures are read, and the next slot of it.
+        let mut child = (0, 0);
+        for &word in &function.instructions {
+            if let Some(made) = this.made(word) {
+                child = (made, 0);
             }
+            let Word { code: LOP_CAPTURE, a, b, .. } = word else { continue };
+            if a == 1 {
+                this.shared.add(b.into());
+                if stores(child.0, child.1) {
+                    this.loose.add(b.into());
+                }
+            }
+            child.1 += 1;
         }
-        Self { chunk, function, given, shared }
+        this
     }
 
     fn size(&self) -> usize {
@@ -130,13 +164,14 @@ impl<'c, 'a> Body<'c, 'a> {
                 if act.frees < env.len() {
                     env[act.frees..].fill(Fact::ANY);
                 }
-                for &reg in &act.writes {
-                    *env.get_mut(usize::from(reg))? = value.map_or(Fact::ANY, Fact::of);
+                for reg in act.writes.iter().map(|&reg| usize::from(reg)) {
+                    let value = value.filter(|_| !self.loose.has(reg));
+                    *env.get_mut(reg)? = value.map_or(Fact::ANY, Fact::of);
                 }
                 return Some(());
             }
         };
-        env[a] = if self.shared.has(a) { Fact::ANY } else { fact };
+        env[a] = if self.loose.has(a) { Fact::ANY } else { fact };
         Some(())
     }
 
@@ -256,7 +291,7 @@ impl<'c, 'a> Body<'c, 'a> {
                     }
                 };
                 for (reg, fact) in told {
-                    if let Some(reg) = reg.filter(|&reg| !self.shared.has(reg.into())) {
+                    if let Some(reg) = reg.filter(|&reg| !self.loose.has(reg.into())) {
                         env[usize::from(reg)] = fact;
                     }
                 }
@@ -273,7 +308,8 @@ impl<'c, 'a> Body<'c, 'a> {
         (step != 0.0).then_some(if step > 0.0 { first <= limit } else { limit <= first })
     }
 
-    fn leave(&self, exit: Exit, env: Vec<Fact<'a>>) -> Ways<'a> {
+    /// `open`: what a test asks is not looked at.
+    fn leave(&self, exit: Exit, env: Vec<Fact<'a>>, open: bool) -> Ways<'a> {
         let turn = |head: Word, more: usize| {
             let mut env = env.clone();
             let first = usize::from(head.a);
@@ -283,6 +319,7 @@ impl<'c, 'a> Body<'c, 'a> {
         };
         match exit {
             Exit::Goto(to) => [Some((to, env)), None],
+            Exit::Test { taken, next, .. } if open => [Some((taken, env.clone())), Some((next, env))],
             Exit::Test { word, taken, next } => {
                 let mut ways = self.test(word, &env);
                 // Whether it jumps if it holds.
@@ -294,7 +331,7 @@ impl<'c, 'a> Body<'c, 'a> {
             }
             Exit::Enter { word, body, step, .. } if body == NONE => [Some((step, turn(word, 0))), None],
             Exit::Enter { word, body, out, .. } => {
-                let enters = self.enters(word, &env) != Some(false);
+                let enters = open || self.enters(word, &env) != Some(false);
                 [enters.then(|| (body, turn(word, 0))), Some((out, turn(word, 0)))]
             }
             Exit::Step { word, body, out } => {
@@ -342,17 +379,20 @@ pub(super) struct Flow<'a> {
 }
 
 impl<'a> Flow<'a> {
-    /// `states`: registers that make a block another one with each number in
-    /// them; `live`: by block, what something reads from there on.
-    pub fn run(body: &Body<'_, 'a>, blocks: &Blocks<'_>, states: &[u8], live: &[Regs]) -> Option<Self> {
+    /// `open`: the blocks whose test stays, whatever it asks. `states`: registers
+    /// that make a block another one with each number in them; `live`: by block,
+    /// what something reads from there on.
+    pub fn run(body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: &[bool], states: &[u8], live: &[Regs]) -> Option<Self> {
         let size = body.size();
         let most = (MOST / size.max(1)).min(4 * blocks.all.len() + 64);
         let mut nodes = vec![Node { block: 0, env: vec![Fact::ANY; size], ways: [NONE; 2], live: false }];
         let mut known: FxHashMap<(u32, Vec<Option<Value<'a>>>), u32> = FxHashMap::default();
         known.insert((0, vec![None; states.len()]), 0);
-        let mut waiting = vec![0_u32];
-        while let Some(at) = waiting.pop() {
-            let ways = nodes[at as usize].leave(body, blocks)?;
+        // In the order of the code: what comes in is known before a block then.
+        let mut waiting = BTreeSet::from([(0, 0)]);
+        while let Some((_, at)) = waiting.pop_first() {
+            let node = &nodes[at as usize];
+            let ways = node.leave(body, blocks, open[node.block as usize])?;
             nodes[at as usize].ways = [NONE; 2];
             for (side, way) in ways.into_iter().enumerate() {
                 let Some((block, mut env)) = way else { continue };
@@ -371,7 +411,7 @@ impl<'a> Flow<'a> {
                         return None;
                     }
                     nodes.push(Node { block, env, ways: [NONE; 2], live: false });
-                    waiting.push(new);
+                    waiting.insert((block, new));
                     continue;
                 }
                 let there = &mut nodes[to as usize].env;
@@ -381,7 +421,7 @@ impl<'a> Flow<'a> {
                     more |= std::mem::replace(old, met) != met;
                 }
                 if more {
-                    waiting.push(to);
+                    waiting.insert((block, to));
                 }
             }
         }
@@ -398,7 +438,48 @@ impl<'a> Flow<'a> {
     pub fn live(&self) -> impl Iterator<Item = &Node<'a>> {
         self.nodes.iter().filter(|node| node.live)
     }
+
+    /// Whether a test that is settled says something to a reader, and no code goes
+    /// with it that would do anything: it asks again what is known, or it is about
+    /// a value, as the 1 of `x and 1 or 2`. `live`: what is read behind each word.
+    pub fn repeats(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>, node: &Node<'a>, uses: &[Use], live: &[Regs]) -> bool {
+        let Block { end, exit, .. } = blocks.all[node.block as usize];
+        let mut seen = vec![false; blocks.all.len()];
+        self.live().for_each(|node| seen[node.block as usize] = true);
+        let never = leads(exit).into_iter().zip(node.ways).find(|&(_, way)| way == NONE).map_or(NONE, |(to, _)| to);
+        let again = !node.asks_constants(body, blocks);
+        let chooses = never != NONE
+            && seen[never as usize]
+            && matches!(exit, Exit::Test { word: Word { code: LOP_JUMPIF | LOP_JUMPIFNOT, a, .. }, .. } if live[end as usize].has(a.into()))
+            && node.value(body, blocks).is_some_and(|(reg, value)| {
+                let Block { start, end, .. } = blocks.all[never as usize];
+                // `true` may be a flag as well, which nothing gives another value there.
+                let writes = || uses[start as usize..end as usize].iter().any(|this| this.writes.has(reg));
+                matches!(value, Value::Number(_) | Value::Text(_)) || writes()
+            });
+        if !again && !chooses {
+            return false;
+        }
+        let mut open = vec![never];
+        while let Some(at) = open.pop() {
+            if at == NONE || std::mem::replace(&mut seen[at as usize], true) {
+                continue;
+            }
+            let Block { start, end, exit } = blocks.all[at as usize];
+            if blocks.code[start as usize..end as usize].iter().any(|word| ACTS.has(word.code)) {
+                return false;
+            }
+            open.extend(leads(exit));
+        }
+        true
+    }
 }
+
+/// What a script can tell that it did not happen.
+const ACTS: Ops = Ops::of(&[
+    LOP_CALL, LOP_CALLFB, LOP_NAMECALL, LOP_NAMECALLUDATA, LOP_SETGLOBAL, LOP_SETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN,
+    LOP_SETUDATAKS,
+]);
 
 impl<'a> Node<'a> {
     /// What is known at the end of the block.
@@ -408,8 +489,26 @@ impl<'a> Node<'a> {
         Some(env)
     }
 
-    fn leave(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>) -> Option<Ways<'a>> {
-        Some(body.leave(blocks.all[self.block as usize].exit, self.end(body, blocks)?))
+    /// Where the block leads that has `value` in a register when it begins, and
+    /// what is in it then.
+    pub fn follow(
+        &self,
+        body: &Body<'_, 'a>,
+        blocks: &Blocks<'_>,
+        reg: u8,
+        value: Option<Value<'a>>,
+    ) -> impl Iterator<Item = (u32, Option<Value<'a>>)> + use<'a> {
+        let mut env = self.env.clone();
+        env[usize::from(reg)] = value.map_or(Fact::ANY, Fact::of);
+        let block = blocks.all[self.block as usize];
+        let known = body.run(blocks, block, &mut env).is_some();
+        let ways = body.leave(block.exit, env, !known);
+        let held = move |env: &[Fact<'a>]| env[usize::from(reg)].known().filter(|_| known);
+        ways.into_iter().zip(self.ways).filter(|&(_, way)| way != NONE).filter_map(move |(way, _)| way.map(|(to, env)| (to, held(&env))))
+    }
+
+    fn leave(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: bool) -> Option<Ways<'a>> {
+        Some(body.leave(blocks.all[self.block as usize].exit, self.end(body, blocks)?, open))
     }
 
     /// Whether its exit goes one way only that could go two.
@@ -420,6 +519,22 @@ impl<'a> Node<'a> {
             _ => false,
         };
         two && self.ways.contains(&NONE)
+    }
+
+    /// The register its exit asks for, and the constant in it.
+    fn value(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>) -> Option<(usize, Value<'a>)> {
+        let Exit::Test { word, .. } = blocks.all[self.block as usize].exit else { return None };
+        let reg = usize::from(word.a);
+        Some((reg, self.end(body, blocks)?[reg].known()?))
+    }
+
+    /// Whether its exit asks for constants alone.
+    fn asks_constants(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>) -> bool {
+        let Exit::Test { word, .. } = blocks.all[self.block as usize].exit else { return true };
+        self.end(body, blocks).is_some_and(|env| match body.tested(word, &env) {
+            None => env[usize::from(word.a)].known().is_some(),
+            Some(sides) => sides.iter().all(|(_, fact)| fact.known().is_some()),
+        })
     }
 
     /// Each word of the block with what is known in front of it.

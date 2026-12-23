@@ -5,6 +5,7 @@
 //! what has one answer.
 
 use super::*;
+use std::collections::{BTreeSet, hash_map::Entry};
 
 /// How much work the proof of a function may be, for each of its words.
 const STEPS: usize = 1 << 7;
@@ -18,6 +19,8 @@ struct State<'a> {
     theirs: Vec<Fact<'a>>,
     /// Registers that hold the same on both sides.
     same: Regs,
+    /// Registers that closures see now: they hold the same whenever one may run.
+    seen: Regs,
     /// The old side has asked alone since the last operation of both.
     asked: bool,
 }
@@ -29,18 +32,39 @@ impl<'a> State<'a> {
             ours: both(&self.ours, &other.ours),
             theirs: both(&self.theirs, &other.theirs),
             same: self.same.without(self.same.without(other.same)),
+            seen: self.seen.with(other.seen),
             asked: self.asked || other.asked,
         }
     }
 
+    /// What closures see from an operation on.
+    fn sees(&mut self, code: &[Word], pc: usize) {
+        if code[pc].code == LOP_CLOSEUPVALS {
+            let mut ends = Regs::default();
+            (code[pc].a.into()..REGISTERS).for_each(|reg| ends.add(reg));
+            self.seen = self.seen.without(ends);
+        }
+        for word in code[pc + 1..].iter().take_while(|word| word.code == LOP_CAPTURE).filter(|word| word.a == 1) {
+            self.seen.add(word.b.into());
+        }
+    }
+
+    /// Both have done something with these registers: what the old side knows of
+    /// them now the new one knows too, if it has the same.
+    fn share(&mut self, regs: Regs) {
+        for reg in regs.below(self.ours.len()) {
+            self.theirs[reg] = if self.same.has(reg) { self.ours[reg] } else { Fact::ANY };
+        }
+    }
+
     /// The old side knows `env` now, and the new one as much of what it has too.
-    fn learn(&mut self, env: Vec<Fact<'a>>) {
-        for (reg, (theirs, &ours)) in self.theirs.iter_mut().zip(&env).enumerate() {
+    fn learn(&mut self, env: &[Fact<'a>]) {
+        for (reg, (theirs, &ours)) in self.theirs.iter_mut().zip(env).enumerate() {
             if self.same.has(reg) {
                 *theirs = ours;
             }
         }
-        self.ours = env;
+        self.ours.copy_from_slice(env);
     }
 }
 
@@ -61,6 +85,11 @@ impl<'a> Body<'_, 'a> {
     pub fn agrees(&self, old: &[Word], new: &[Word], given: Option<&Given<'a>>) -> bool {
         let uses = [old, new].map(|code| self.uses(code, &[]));
         let [Some(ours), Some(theirs)] = uses else { return false };
+        // Each way of a test may be a place to remember.
+        let places = ours.iter().filter(|this| this.ways[1] != NONE).count();
+        if places * usize::from(self.function.max_stack_size) > MOST / 4 {
+            return false;
+        }
         let left = old.len().max(1 << 10) * STEPS;
         Sides { body: self, old, new, uses: [ours, theirs], given, left }.agree().is_some()
     }
@@ -71,17 +100,24 @@ impl<'a> Sides<'_, '_, 'a> {
         let size = usize::from(self.body.function.max_stack_size);
         let mut same = Regs::default();
         (0..size).for_each(|reg| same.add(reg));
-        let start = State { ours: vec![Fact::ANY; size], theirs: vec![Fact::ANY; size], same, asked: false };
+        let start = State { ours: vec![Fact::ANY; size], theirs: vec![Fact::ANY; size], same, seen: Regs::default(), asked: false };
         let mut seen: FxHashMap<(u32, u32), State<'a>> = FxHashMap::default();
-        seen.insert((0, 0), start.clone());
-        let mut waiting = vec![((0, 0), start)];
-        while let Some((at, state)) = waiting.pop() {
-            for (to, state) in self.run(at, state)? {
-                let met = seen.get(&to).map_or_else(|| state.clone(), |known| known.meet(&state));
-                if seen.get(&to) != Some(&met) {
-                    seen.insert(to, met.clone());
-                    waiting.push((to, met));
+        seen.insert((0, 0), start);
+        // In the order of the code: what comes in is known before most then.
+        let mut waiting = BTreeSet::from([(0, 0)]);
+        while let Some(at) = waiting.pop_first() {
+            for (to, state) in self.run(at, seen[&at].clone())? {
+                match seen.entry(to) {
+                    Entry::Vacant(place) => drop(place.insert(state)),
+                    Entry::Occupied(mut place) => {
+                        let met = place.get().meet(&state);
+                        if *place.get() == met {
+                            continue;
+                        }
+                        place.insert(met);
+                    }
                 }
+                waiting.insert(to);
             }
         }
         Some(())
@@ -128,8 +164,8 @@ impl<'a> Sides<'_, '_, 'a> {
                 }
                 continue;
             }
-            let shared = self.body.shared;
-            if this.reads != that.reads || !this.reads.with(shared).without(state.same).is_empty() {
+            state.sees(self.old, pc);
+            if this.reads != that.reads || !this.reads.with(state.seen).without(state.same).is_empty() {
                 return None;
             }
             (quiet, acted, state.asked) = (0, true, false);
@@ -138,10 +174,9 @@ impl<'a> Sides<'_, '_, 'a> {
                 return Some(Vec::new());
             }
             let known = is_test(word).then(|| self.body.test(word, &state.ours));
-            let mut env = state.ours.clone();
-            self.body.step(self.old, pc, &mut env)?;
+            self.body.step(self.old, pc, &mut state.ours)?;
             state.same = state.same.without(this.frees).with(this.writes);
-            state.learn(env);
+            state.share(this.changes());
             if this.ways[1] == NONE {
                 (our, their) = (this.ways[0], that.ways[0]);
                 continue;
@@ -153,7 +188,7 @@ impl<'a> Sides<'_, '_, 'a> {
                 match known.as_ref().map(|ways| &ways[side]) {
                     None => {}
                     Some(None) => continue,
-                    Some(Some(env)) => state.learn(env.clone()),
+                    Some(Some(env)) => state.learn(env),
                 }
                 ways.push(((this.ways[side], that.ways[side]), state));
             }
@@ -170,7 +205,7 @@ impl<'a> Sides<'_, '_, 'a> {
             let asks = !matches!(word.code, LOP_JUMPIFEQ | LOP_JUMPIFNOTEQ | LOP_JUMPIFLE | LOP_JUMPIFNOTLE | LOP_JUMPIFLT | LOP_JUMPIFNOTLT);
             return match ways.iter().position(Option::is_none) {
                 Some(never) => {
-                    state.learn(ways.into_iter().flatten().next()?);
+                    state.learn(ways.iter().flatten().next()?);
                     Some(vec![this.ways[1 - never]])
                 }
                 None => asks.then(|| this.ways.to_vec()),

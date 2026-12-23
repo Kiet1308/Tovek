@@ -17,7 +17,7 @@ pub(in crate::engine) fn parse(source: &'static str) -> Parsed {
     let mut parser = Parser { source, rest: source, tree: Tree::default(), strings: Vec::new(), names: Vec::new(), scope: Vec::new() };
     parser.tree.functions.push(Function {
         proto: u32::MAX, parent: FnId(0), pc: 0, method: false, native: false, unnamed: false, parameters: List::EMPTY,
-        captures: List::EMPTY, returns: 0, vararg: true, body: List::EMPTY, name: 0, lines: Lines::default(), ends: false, restored: 0,
+        captures: List::EMPTY, returns: 0, vararg: true, body: List::EMPTY, name: 0, lines: Lines::default(), ends: false, restored: 0, left_out: 0,
     });
     parser.tree.begin(true);
     let body = parser.block();

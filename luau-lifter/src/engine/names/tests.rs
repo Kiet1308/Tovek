@@ -36,7 +36,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         main: 0,
         userdata_type_names: Vec::new(),
         classes: Vec::new(),
-        first_classes: false,
+        first_classes: false, settled: false,
     };
     let start = Instant::now();
     let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default())

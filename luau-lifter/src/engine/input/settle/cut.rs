@@ -27,7 +27,8 @@ impl Cut {
         // The end of a loop stays with its header, whether or not a turn ends.
         let mut ends = vec![false; count];
         for (at, node) in nodes.iter().enumerate() {
-            if let (Some(_), Exit::Enter { word, body, .. }) = (node, blocks.all[at].exit)
+            if let (Some(node), Exit::Enter { word, body, .. }) = (node, blocks.all[at].exit)
+                && !node.is_settled(blocks)
                 && let Some(&step) = steps.get(&(word.a, body))
             {
                 ends[step as usize] = true;
@@ -163,7 +164,7 @@ impl Cut {
 }
 
 /// Where a block may go on.
-fn leads(exit: Exit) -> [u32; 2] {
+pub(super) fn leads(exit: Exit) -> [u32; 2] {
     match exit {
         Exit::Goto(to) => [to, NONE],
         Exit::Test { taken, next, .. } => [taken, next],

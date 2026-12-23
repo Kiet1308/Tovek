@@ -1413,7 +1413,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1458,7 +1458,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1505,7 +1505,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let raw = RawUpvalueAnalysis::build(&chunk);
@@ -1542,7 +1542,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
         let raw = RawUpvalueAnalysis::build(&chunk);
         let position = |byte_offset, line_one_based| DecompiledPosition {
@@ -1609,7 +1609,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let analysis = RawUpvalueAnalysis::build(&chunk);
@@ -1645,7 +1645,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         let prototype = &RawUpvalueAnalysis::build(&chunk).prototypes[0];
@@ -1683,7 +1683,7 @@ mod tests {
             main: 0,
             userdata_type_names: Vec::new(),
             classes: Vec::new(),
-            first_classes: false,
+            first_classes: false, settled: false,
         };
 
         assert_eq!(

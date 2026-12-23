@@ -25,7 +25,7 @@ use crate::{
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
 pub(super) use layout::mend;
-pub(super) use settle::{exchange, settle};
+pub(super) use settle::{Kept, exchange, settle, settles};
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);

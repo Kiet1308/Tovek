@@ -57,7 +57,7 @@ fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>)
         main: 0,
         userdata_type_names: Vec::new(),
         classes: Vec::new(),
-        first_classes: false,
+        first_classes: false, settled: false,
     }
 }
 

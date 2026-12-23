@@ -145,16 +145,17 @@ impl<'c> Blocks<'c> {
             let mut block = Block { start, end: start, exit: Exit::Leave };
             loop {
                 let (word, next) = (code[pc], pc + words(pc));
-                // The last block has to end the function.
                 let on = || at.get(next).copied();
                 let to = |pc: usize| Some(at[target(code, pc)?]);
                 block.end = pc as u32;
                 block.exit = match Way::of(word) {
+                    // Behind a `return` Luau may leave words that nothing gets to.
+                    Way::On if next == code.len() => {
+                        block.end = next as u32;
+                        Exit::Leave
+                    }
                     Way::On if !leads[next] => {
                         pc = next;
-                        if pc == code.len() {
-                            return None;
-                        }
                         continue;
                     }
                     Way::On => {
@@ -343,7 +344,7 @@ impl<'c> Blocks<'c> {
                 }
                 Exit::Goto(_) | Exit::Leave => {
                     if exit == Exit::Leave {
-                        out.push(self.code[end as usize]);
+                        out.push(*self.code.get(end as usize)?);
                     }
                 }
                 Exit::Test { word, taken, next: on } => {

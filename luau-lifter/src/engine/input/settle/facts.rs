@@ -14,9 +14,37 @@ const OTHER: u8 = 8;
 pub(super) struct Fact<'a> {
     /// All it can be.
     may: u8,
-    is: Option<Value<'a>>,
+    is: Option<Sort<'a>>,
     /// The last one it was found not to be.
-    not: Option<Value<'a>>,
+    not: Option<Sort<'a>>,
+}
+
+/// A number, by its bits, or a text. There are many facts, so they are small.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Sort<'a> {
+    Number(u64),
+    Text(&'a [u8]),
+}
+
+impl<'a> Sort<'a> {
+    fn of(value: Value<'a>) -> Option<Self> {
+        match value {
+            Value::Number(bits) => Some(Self::Number(bits)),
+            Value::Text(text) => Some(Self::Text(text)),
+            _ => None,
+        }
+    }
+
+    fn value(self) -> Value<'a> {
+        match self {
+            Self::Number(bits) => Value::Number(bits),
+            Self::Text(text) => Value::Text(text),
+        }
+    }
+
+    fn equals(self, other: Self) -> bool {
+        self.value().equals(other.value())
+    }
 }
 
 impl<'a> Fact<'a> {
@@ -29,8 +57,7 @@ impl<'a> Fact<'a> {
             Value::Nil => Self { may: NIL, ..Self::ANY },
             Value::Boolean(false) => Self { may: FALSE, ..Self::ANY },
             Value::Boolean(true) => Self { may: TRUE, ..Self::ANY },
-            Value::Number(_) | Value::Text(_) => Self { is: Some(value), ..Self::THING },
-            Value::Vector(_) | Value::Itself | Value::Some(_) => Self::THING,
+            _ => Self { is: Sort::of(value), ..Self::THING },
         }
     }
 
@@ -40,13 +67,13 @@ impl<'a> Fact<'a> {
             NIL => Some(Value::Nil),
             FALSE => Some(Value::Boolean(false)),
             TRUE => Some(Value::Boolean(true)),
-            _ => self.is,
+            _ => self.is.map(Sort::value),
         }
     }
 
     /// What is known if it is one of two.
     pub fn meet(self, other: Self) -> Self {
-        let isnt = |fact: Self, value: Value<'a>| fact.not == Some(value) || fact.is.is_some_and(|is| !is.equals(value));
+        let isnt = |fact: Self, value: Sort<'a>| fact.not == Some(value) || fact.is.is_some_and(|is| !is.equals(value));
         Self {
             may: self.may | other.may,
             is: self.is.filter(|_| self.is == other.is),
@@ -112,7 +139,7 @@ pub(super) fn learned<'a>(code: OpCode, holds: bool, a: Fact<'a>, b: Fact<'a>) -
             (true, Some(Value::Number(bits))) if f64::from_bits(bits) == 0.0 => a.within(OTHER),
             (true, Some(Value::Number(_) | Value::Text(_))) => b,
             (true, _) => a.within(b.may),
-            (false, Some(value @ (Value::Number(_) | Value::Text(_)))) => Fact { not: Some(value), ..a },
+            (false, Some(value @ (Value::Number(_) | Value::Text(_)))) => Fact { not: Sort::of(value), ..a },
             (false, Some(_)) => a.within(!b.may),
             (false, None) => a,
         }
