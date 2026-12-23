@@ -145,7 +145,7 @@ fn loop_variables_and_copied_returns_are_planned_as_regions() {
 #[test]
 fn results_nothing_reads_have_no_name() {
     outputs(include_bytes!("fixtures/loop_variables_and_returns.luaubc"), |source| {
-        assert!(source.contains("\tpcall(callback, p)\n\tlocal success = pcall(callback)\n\tlocal v = callback(p)\n\tcallback(1)\n"), "{source}");
+        assert!(source.contains("\tpcall(callback, p)\n\tlocal success = pcall(callback)\n\tlocal result = callback(p)\n\tcallback(1)\n"), "{source}");
     });
     let job = Request::new(include_bytes!("fixtures/loop_variables_and_returns.luaubc"), 1);
     let source = job.execute().unwrap().source;

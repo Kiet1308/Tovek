@@ -196,7 +196,7 @@ fn a_known_value_stays_a_variable() {
         assert!(source.contains("\t\tif kind == \"a\" then\n\t\t\treport(\"same\")\n"), "{source}");
         assert!(source.contains("\t\tif check(kind) then\n\t\t\treport(kind < p)\n"), "{source}");
         assert!(source.contains("\tif kind == nil then\n\t\tif kind ~= nil then\n\t\t\treport(\"never\")\n\t\tend\n"), "{source}");
-        assert!(source.contains("\t\t\tv = false\n\t\telseif kind == \"attribute\" then\n\t\t\tlocal v2 = p[key]\n\t\t\tv = shaped(v2, v2)\n"), "{source}");
+        assert!(source.contains("\t\t\tv = false\n\t\telseif kind == \"attribute\" then\n\t\t\tlocal entry = p[key]\n\t\t\tv = shaped(entry, entry)\n"), "{source}");
     });
 }
 

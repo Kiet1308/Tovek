@@ -41,7 +41,7 @@ fn a_slot_stored_twice_is_no_entry_of_a_literal() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("local v = {}\n\tv[1] = nil\n\tv[1] = nil\n\tv.kind = callback(3)\n"), "{source}");
     // Beside `[key]` Luau puts `[1]` in the hash part too.
-    assert!(source.contains("local v = {}\n\tv[1] = callback(1)\n"), "{source}");
+    assert!(source.contains("local dict = {}\n\tdict[1] = callback(1)\n"), "{source}");
 }
 
 /// A function Luau copied into the middle of a constructor, whose call is not

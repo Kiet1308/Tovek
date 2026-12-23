@@ -812,7 +812,7 @@ impl Values for Namer<'_> {
     }
 
     fn called(&mut self, variable: Id) -> Option<(Word, u8)> {
-        self.local(variable).map(|local| self.name(local)).filter(|&(_, rank)| rank != 0)
+        self.local(variable).map(|local| self.name(local)).filter(|&(_, rank)| rank > learned::HOW_MADE)
     }
 
     fn is_class(&self, callee: Id) -> bool {
