@@ -69,15 +69,16 @@ impl Checker<'_, '_> {
         let Row { mut broken, mut acting, mut clock, .. } = self.row;
         let mut at = from;
         while at < to {
+            let op = &ops[at];
             match acts[at] {
                 Act::Place if !broken => {}
                 Act::Place | Act::Nothing | Act::Forward => {
+                    self.acting += u32::from(values::acts(op));
                     at += 1;
                     continue;
                 }
                 _ => break,
             }
-            let op = &ops[at];
             let library = op.code == LOP_CALL && op.builtin.is_some();
             let more = op.closure.known() | op.consumes.known() | library | matches!(op.code, LOP_AND | LOP_OR);
             if more || plan.reversed[at] || op.writes.len() != 1 || op.form == Form::Dead {
@@ -102,6 +103,7 @@ impl Checker<'_, '_> {
             }
             let (time, acts) = (values::when(OpId(at as u32)) + values::DONE, values::acts(op));
             acting += u32::from(acts);
+            self.acting += u32::from(acts);
             match op.effect {
                 Effect::Pure | Effect::Allocate => {}
                 Effect::ReadUpvalue(_) => clock.read = time,
