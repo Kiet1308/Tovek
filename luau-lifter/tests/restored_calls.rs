@@ -365,3 +365,11 @@ fn a_store_between_the_items_of_a_list_is_a_call() {
         equivalent call\n\t\tfn(), -- inferred equivalent call\n\t\tcallback(),\n\t}\n";
     assert!(source.contains(list), "{source}");
 }
+
+/// Where the calls of small functions were left in place, Luau copied none.
+#[test]
+fn code_written_twice_is_no_call_where_calls_were_left() {
+    let bytecode = include_bytes!("fixtures/code_written_twice.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(!source.contains("inferred"), "{source}");
+}
