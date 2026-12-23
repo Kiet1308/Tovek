@@ -69,3 +69,14 @@ fn copied_functions_and_the_variables_closures_have() {
     assert!(source.contains("\t\tc = game:Get(Beta.find(\"1\"))\n"), "{source}");
     assert_eq!(source.matches("inferred").count(), 2, "{source}");
 }
+
+/// Luau lets a function that was copied into place take `value` itself, though
+/// the next turn stores in it: the source needs a copy there.
+#[test]
+fn a_closure_gets_a_copy_of_what_is_stored_again() {
+    let bytecode = include_bytes!("fixtures/copy_for_a_closure.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\t\t\tlocal v2 = v\n") && source.contains("coroutine.yield(v2)"), "{source}");
+    // Only there.
+    assert!(source.contains("coroutine.yield(p)"), "{source}");
+}
