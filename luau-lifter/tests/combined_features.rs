@@ -94,3 +94,28 @@ fn a_continue_that_closes_nothing_ends_the_scope_all_the_same() {
     assert!(source.contains("\tif count ~= skipped then\n\t\tlocal ok, message = pcall(attempt, count)\n"), "{source}");
     assert!(source.contains("\t\tif not ok then\n\t\t\tprint(\"again\")\n\t\tend\n\tend\nuntil count >= 3\n"), "{source}");
 }
+
+/// -O2 -g0. A variable that something is stored in while closures share it is
+/// no function that Luau copies, though the function in it does the same.
+#[test]
+fn no_copy_is_of_a_function_in_a_variable_that_changes() {
+    let source = output(include_bytes!("fixtures/combined_function_in_a_shared_variable.luaubc"));
+    assert!(source.starts_with("local function fn() -- 3 equivalent calls inferred from this helper\n"), "{source}");
+    assert!(source.contains("fn2 = function()\n\tfn() -- inferred equivalent call\nend\n"), "{source}");
+}
+
+/// -O2 -g0. Every way to the second function makes the first one, but its scope
+/// has ended: the register holds something else.
+#[test]
+fn a_function_is_not_called_behind_its_scope() {
+    let source = output(include_bytes!("fixtures/combined_helper_behind_its_scope.luaubc"));
+    assert!(source.contains("function add(x)\n\ttotal = limit + x\nend"), "{source}");
+}
+
+/// -O2 -g0. The words that set up the fast path in a copied function make no
+/// value, whatever stands where theirs would be.
+#[test]
+fn words_that_make_nothing_are_no_arguments() {
+    let source = output(include_bytes!("fixtures/combined_words_of_a_fast_call.luaubc"));
+    assert!(source.contains("\treturn function()\n\t\tfn2(p) -- inferred equivalent call\n\tend\n"), "{source}");
+}

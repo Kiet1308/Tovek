@@ -307,6 +307,8 @@ struct Known {
     likeness: OnceCell<u64>,
     /// See [`Finder::has_name`].
     named: OnceCell<bool>,
+    /// See [`Finder::scope_end`].
+    ended: OnceCell<Pc>,
     /// How it goes on, as it is and with its calls put back.
     shapes: [OnceCell<Box<Shape>>; 2],
 }
@@ -884,9 +886,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let own = |op: OpId| {
                 !helper.alone(op) && !matches!(helper.ir.op(op).form, Form::Restored(_)) && helper.ir.op(op).code != LOP_RETURN
             };
-            if !self.visible(id, side, start.helper, here)
-                || again && !(0..helper.ir.ops.len() as u32).any(|op| own(OpId(op))) && !self.has_name(start.helper)
-            {
+            let Some(place) = self.visible(id, side, start.helper, here) else { continue };
+            if again && !(0..helper.ir.ops.len() as u32).any(|op| own(OpId(op))) && !self.has_name(start.helper) {
                 continue;
             }
             note(&mut alike);
@@ -901,6 +902,9 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 }
                 continue;
             };
+            if self.scope_end(start.helper) <= place {
+                continue;
+            }
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -1037,28 +1041,49 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
 
     /// Whether a function can be called at a place: it is made on every way
     /// there. A function that is never stored in anything but its variable
-    /// stays what it is.
-    fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
-        let Some(&creation) = self.site(helper) else { return false };
-        // A table has a name behind its constructor, and the functions in there
-        // cannot call each other through it.
-        let named = if self.has_name(helper) { Some(creation.pc) } else { self.member(helper).map(|member| member.2) };
-        let Some(named) = named else { return false };
+    /// stays what it is. The word around the place in the function that makes it.
+    fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> Option<Pc> {
+        let (home, named) = (self.site(helper)?.home, self.name_of(helper)?);
         // Code nothing leads to makes none.
         let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
-        if creation.home == caller {
-            return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
+        let there = |side: &Side<'_>, op: OpId| {
+            made(side, named).filter(|&made| side.dominates(made, op) && side.reaches(made, op)).map(|_| side.ir.op(op).pc)
+        };
+        if home == caller {
+            return there(side, op);
         }
         let mut inner = caller;
         loop {
-            let Some(&site) = self.site(inner) else { return false };
-            if site.home == creation.home {
-                let Some(home) = self.raw(site.home) else { return false };
-                return made(home, named).zip(made(home, site.pc))
-                    .is_some_and(|(made, site)| home.dominates(made, site) && home.reaches(made, site));
+            let site = *self.site(inner)?;
+            if site.home == home {
+                let home = self.raw(home)?;
+                return there(home, made(home, site.pc)?);
             }
             inner = site.home;
         }
+    }
+
+    /// The last word of what gives a function its name. A table has one behind
+    /// its constructor, and the functions in there cannot call each other
+    /// through it.
+    fn name_of(&self, id: ProtoId) -> Option<Pc> {
+        if self.has_name(id) { Some(self.site(id)?.pc) } else { Some(self.member(id)?.2) }
+    }
+
+    /// Where the register of a function goes to something else: there it is no
+    /// variable any more. Asked for functions that were found alone.
+    fn scope_end(&self, id: ProtoId) -> Pc {
+        *self.known[id.index()].ended.get_or_init(|| {
+            let end = || {
+                let ir = &self.raw(self.site(id)?.home)?.ir;
+                let made = ir.by_pc[self.name_of(id)?.index()];
+                let value = ir.op(made).writes.range().next().map_or_else(|| ir.operands(made)[0], |value| ValueId(value as u32));
+                let reg = ir.value(value).reg;
+                let mut behind = ir.ops[made.index() + 1..].iter();
+                behind.find(|op| ir.values[op.writes.range()].iter().any(|value| value.reg == reg)).map(|op| op.pc)
+            };
+            end().unwrap_or(Pc(u32::MAX))
+        })
     }
 
     /// One number for all functions with the same code on the same variables.
@@ -1223,7 +1248,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let block = ir.block(ir.op(start).block).ops.start;
         let first = (block..start.0).rev().take_while(|&op| side.alone(OpId(op))).last().unwrap_or(start.0);
         for op in (first..end.0).map(OpId).filter(|&op| ir.op(op).code == LOP_MOVE) {
-            let value = ValueId(ir.op(op).writes.start);
+            // Code nothing leads to writes no value.
+            let Some(value) = ir.op(op).writes.range().next().map(|value| ValueId(value as u32)) else { continue };
             let reader = ir.value(value).reader;
             if !(start..end).contains(&reader) || ir.op(reader).code == LOP_RETURN || framed(ir, reader, value) {
                 continue;
