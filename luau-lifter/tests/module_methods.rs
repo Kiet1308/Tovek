@@ -36,3 +36,13 @@ fn a_returned_record_with_functions_stays_one() {
     assert!(source.starts_with("return {\n\tName = \"kick\",\n"), "{source}");
     assert!(source.contains("\tRun = function("), "{source}");
 }
+
+/// Without names a function is defined where it is stored if its register is free
+/// behind that. Compiled with `luau-compile --binary -O1 -g0`.
+#[test]
+fn a_function_nobody_keeps_is_defined_where_it_is_stored() {
+    let source = decompile(include_bytes!("fixtures/methods_of_a_global_class.luaubc"));
+    assert!(source.contains("\nfunction Parser.new(tokens)\n"), "{source}");
+    assert!(source.contains("\nfunction Parser:peekType()\n\treturn self:current().type\n"), "{source}");
+    assert!(!source.contains("local function"), "{source}");
+}

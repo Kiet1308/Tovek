@@ -323,7 +323,7 @@ impl Walk<'_, '_> {
         let ir = self.ir;
         let &Asked { maker, end, reader, value, from } = asked;
         if ir.op(maker).closure.known() {
-            return self.named_by_reader(maker, reader);
+            return self.named_by_reader(maker, reader, value);
         }
         // `return (f())` makes the reader stop.
         if self.takes_parentheses(maker, reader)
@@ -459,8 +459,9 @@ impl Walk<'_, '_> {
             && ir.maker(ir.operands(reader)[0]).is_some_and(|object| ir.op(object).code == LOP_LOADK)
     }
 
-    /// `function M.name()`: the store says the name of the function.
-    fn named_by_reader(&self, closure: OpId, reader: OpId) -> bool {
+    /// `function M.name()`: the store says the name of the function. Without
+    /// names its register, which is free behind the store.
+    fn named_by_reader(&self, closure: OpId, reader: OpId, value: ValueId) -> bool {
         let ir = self.ir;
         let child = ir.closures[ir.op(closure).closure.index()].child;
         let name = self.program.function(child).function_name;
@@ -470,6 +471,9 @@ impl Walk<'_, '_> {
             && self.plan.literals[literal.index()].table > closure
         {
             return false;
+        }
+        if ir.lines.is_empty() {
+            return ir.op(reader).code == LOP_SETTABLEKS && !self.is_held(value, reader);
         }
         name != 0
             && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETGLOBAL)
