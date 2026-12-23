@@ -663,7 +663,10 @@ impl Shaper<'_> {
     }
 
     fn write_arms(&mut self, arms: List) {
-        self.tree.arms.extend(self.arms[arms.range()].iter().rev());
+        match self.arms[arms.range()] {
+            [arm] => self.tree.arms.push(arm),
+            ref all => self.tree.arms.extend(all.iter().rev()),
+        }
     }
 
     /// Puts the statements of a closed block back to be looked at.

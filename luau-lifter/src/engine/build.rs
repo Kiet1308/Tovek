@@ -371,10 +371,10 @@ impl Builder<'_, '_> {
 
     /// Native code records the types of variables in place of their names.
     fn hint(&mut self) {
-        let types = self.program.function(self.ir.proto()).type_info.as_ref();
-        if types.is_none_or(|types| types.local_types.is_empty()) {
+        if !self.program.proto(self.ir.proto()).typed {
             return;
         }
+        let types = self.program.function(self.ir.proto()).type_info.as_ref();
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
             let name = super::names::type_hint(typed.type_tag, &self.program.chunk.userdata_type_names);
@@ -552,6 +552,9 @@ impl Builder<'_, '_> {
                     }
                 }
             }
+        }
+        if self.plan.tails.is_empty() && self.plan.loops.get(self.next_loop).is_none_or(|next| next.head != block) {
+            return;
         }
         // What begins here, the outer first.
         loop {
@@ -859,8 +862,21 @@ impl Builder<'_, '_> {
             return List::EMPTY;
         }
         let start = self.tree.args.len();
-        self.tree.args.extend(self.work.list.drain(base..));
-        List { start: start as u32, len: (self.tree.args.len() - start) as u32 }
+        let count = self.work.list.len() - base;
+        // Most are few: so many are copied always, and what is too much falls
+        // off again.
+        const FEW: usize = 8;
+        self.work.list.extend_from_slice(&[NONE; FEW]);
+        if count <= FEW
+            && let Some(few) = self.work.list[base..].first_chunk::<FEW>()
+        {
+            self.tree.args.extend_from_slice(few);
+        } else {
+            self.tree.args.extend_from_slice(&self.work.list[base..]);
+        }
+        self.tree.args.truncate(start + count);
+        self.work.list.truncate(base);
+        List { start: start as u32, len: count as u32 }
     }
 
     pub(super) fn names(&mut self, locals: &[Local]) -> List {

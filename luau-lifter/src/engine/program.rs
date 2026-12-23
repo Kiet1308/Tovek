@@ -3,7 +3,10 @@
 //! variables the compiler recorded and which globals are the libraries. One
 //! walk over the code gathers it.
 
-use super::ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span};
+use super::{
+    ssa::{self, Capture, Comparison, Pc, ProtoId, RangeId, Reg, Span},
+    tree::Lines,
+};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -56,6 +59,13 @@ pub(in crate::engine) struct Proto {
     /// Some of its code stands on a line where a function before it has code:
     /// only then it can hold a copy of one Luau inlined.
     pub shares_lines: bool,
+    /// The lines from its header to its last one, if its code has any.
+    pub reach: Lines,
+    /// The last of them is known to be that of its `end`: one that falls off
+    /// its end returns there.
+    pub ends: bool,
+    /// Types are recorded for its variables.
+    pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
     /// Runs of the side arrays of [`Program`].
@@ -234,12 +244,17 @@ impl<'a> Program<'a> {
         for (id, function) in functions.iter().enumerate() {
             let slots = this.slots.len();
             this.slots.resize(slots + usize::from(function.num_upvalues), Slot::default());
-            let (lines, shares_lines) = this.decode_lines(id, function, &mut owners);
+            let (lines, shares_lines, mut reach) = this.decode_lines(id, function, &mut owners);
+            reach.include(Lines::at(if lines.is_empty() { 0 } else { function.line_defined as u32 }));
+            let falls = matches!(function.instructions.last(), Some(Instruction::BC { op_code: LOP_RETURN, b: 1, .. }));
             let mut proto = Proto {
                 ops: Ops::default(),
                 returns_one: true,
                 loads_library: false,
                 shares_lines,
+                reach,
+                ends: falls && this.lines[lines.range()].last() == Some(&reach.last),
+                typed: function.type_info.as_ref().is_some_and(|types| !types.local_types.is_empty()),
                 creation: NONE,
                 lines,
                 ranges: Span::default(),
@@ -401,20 +416,23 @@ impl<'a> Program<'a> {
         self.libraries
     }
 
-    /// Decode the lines of a function, and see which ones others have.
-    fn decode_lines(&mut self, id: usize, function: &Function, owners: &mut Vec<u32>) -> (Span, bool) {
+    /// Decode the lines of a function, and see which ones others have. From
+    /// where to where they go as well.
+    fn decode_lines(&mut self, id: usize, function: &Function, owners: &mut Vec<u32>) -> (Span, bool, Lines) {
         let start = self.lines.len();
         let mut shares = false;
+        let mut all = Lines::default();
         let (Some(gap), Some(deltas), Some(absolute)) =
             (function.line_gap_log2, &function.line_info_delta, &function.abs_line_info_delta)
         else {
-            return (Span::between(start, start), false);
+            return (Span::between(start, start), false, all);
         };
         let (mut base, mut offset, mut line) = (0i32, 0u8, 0);
         let mut enter = |line: u32| {
             if line == 0 {
                 return;
             }
+            all.include(Lines::at(line));
             let at = line as usize;
             if at >= owners.len() {
                 owners.resize(at + 1, 0);
@@ -440,7 +458,7 @@ impl<'a> Program<'a> {
                 self.lines.push(line);
             }
         }
-        (Span::between(start, self.lines.len()), shares)
+        (Span::between(start, self.lines.len()), shares, all)
     }
 
     /// The one walk over the code of a function. `targets`: storage for a bit

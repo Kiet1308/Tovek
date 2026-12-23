@@ -212,13 +212,9 @@ impl Lines {
     }
 
     pub fn include(&mut self, other: Self) {
-        if !other.known() {
-        } else if !self.known() {
-            *self = other;
-        } else {
-            self.first = self.first.min(other.first);
-            self.last = self.last.max(other.last);
-        }
+        // One that is not known is above all.
+        self.first = self.first.wrapping_sub(1).min(other.first.wrapping_sub(1)).wrapping_add(1);
+        self.last = self.last.max(other.last);
     }
 }
 
