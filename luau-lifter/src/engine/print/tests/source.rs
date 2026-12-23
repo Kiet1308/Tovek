@@ -208,15 +208,24 @@ fn arguments_keep_their_lines() {
     });
     assert_eq!(beside, "f({\n\t{ a = 1, b = 1, c = 1, d = 1, e = 1 },\n}, x)");
     // The bracket below takes one of the lines up to the next statement.
-    let table = |after: u32| {
+    let table = |word: bool, after: u32| {
         program(|b| {
             let table = b.on(3, b.array(&[b.string("a"), b.string("b")]));
-            let call = b.parts(b.on(1, b.call(b.global("f"), &[b.global("x"), table])), &[(0, 2), (1, 3)]);
+            let first = if word { b.global("x") } else { b.on(2, b.call(b.global("x"), &[])) };
+            let call = b.parts(b.on(1, b.call(b.global("f"), &[first, table])), &[(0, 2), (1, 3)]);
             vec![(b.run(call).0, 1), (b.step("g").0, after)]
         })
     };
-    assert!(table(7).starts_with("f(\n\tx,\n\t{ \"a\", \"b\" }\n)"));
-    assert!(table(8).starts_with("f(\n\tx,\n\t{\n\t\t\"a\","));
+    assert!(table(false, 7).starts_with("f(\n\tx(),\n\t{ \"a\", \"b\" }\n)"));
+    assert!(table(false, 8).starts_with("f(\n\tx(),\n\t{\n\t\t\"a\","));
+    // Behind words alone it opens beside them.
+    assert!(table(true, 7).starts_with("f(x, { \"a\", \"b\" })"));
+    assert!(table(true, 8).starts_with("f(x, {\n\t\"a\","));
+    let function = value(|b| {
+        let body = b.function_as(&[], &[(b.step("g").0, 4)], |f| f.lines = Lines { first: 3, last: 5 });
+        b.parts(b.on(1, b.call(b.global("f"), &[b.global("x"), b.on(3, body)])), &[(0, 2), (1, 3)])
+    });
+    assert_eq!(function, "f(x, function()\n\tg()\nend)");
     assert_eq!(after_function(3), "f(function()\n\tg()\nend, x)");
     assert!(after_function(4).starts_with("f(\n\tfunction()\n"));
 }

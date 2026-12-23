@@ -656,11 +656,22 @@ fn texts(strings: &[&[u8]]) -> Texts {
 
 /// Whether source can call something so.
 pub(crate) fn is_name(name: &[u8]) -> bool {
-    let [first, rest @ ..] = name else { return false };
-    (first.is_ascii_alphabetic() || *first == b'_')
-        && rest.iter().all(|&byte| byte.is_ascii_alphanumeric() || byte == b'_')
-        && !(name.len() <= 8 && is_keyword(name))
+    let [first, ..] = name else { return false };
+    !first.is_ascii_digit()
+        && name.iter().all(|&byte| IN_NAMES[usize::from(byte)])
+        && !(name.len() <= 8 && first.is_ascii_lowercase() && is_keyword(name))
 }
+
+/// By byte: whether names have it.
+const IN_NAMES: [bool; 256] = {
+    let mut all = [false; 256];
+    let mut byte = 0;
+    while byte < 256 {
+        all[byte] = (byte as u8).is_ascii_alphanumeric() || byte as u8 == b'_';
+        byte += 1;
+    }
+    all
+};
 
 fn is_keyword(name: &[u8]) -> bool {
     matches!(

@@ -98,6 +98,12 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if self.trying() && self.out.len() + text.len() / 4 > self.limit {
             return Err(Stop::Over);
         }
+        if text.iter().all(|&byte| PLAIN[usize::from(byte)]) {
+            self.byte(b'"');
+            self.out.extend_from_slice(text);
+            self.byte(b'"');
+            return Ok(());
+        }
         let start = self.out.len();
         self.byte(b'"');
         let utf8 = std::str::from_utf8(text).ok();
@@ -295,6 +301,17 @@ pub(super) fn hides(c: char) -> bool {
         || matches!(c, '\u{200B}' | '\u{200E}' | '\u{200F}' | '\u{FEFF}')
         || matches!(c, '\u{2028}'..='\u{202E}' | '\u{2066}'..='\u{2069}')
 }
+
+/// By byte: whether it stands for itself between quotes.
+const PLAIN: [bool; 256] = {
+    let mut all = [false; 256];
+    let mut byte = b' ';
+    while byte <= b'~' {
+        all[byte as usize] = byte != b'"' && byte != b'\\';
+        byte += 1;
+    }
+    all
+};
 
 /// How many `=` the long brackets take a text can stand in as it is: prose of
 /// three lines or more. A pattern or a format reads best quoted.

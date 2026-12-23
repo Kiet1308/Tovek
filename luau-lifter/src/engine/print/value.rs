@@ -233,7 +233,19 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         print: fn(&mut Self, Id, Layout) -> Print,
     ) -> Print {
         let args = List { start: args, len: u32::from(count) };
-        if self.source.arguments_on_lines(id, args) {
+        // What a type stood behind in the source was written on a line of its own.
+        // Without it a table or function behind some words opens beside them.
+        let opens = count > 1
+            && count <= WORDS
+            && self.tree.list(args).split_last().is_some_and(|(&last, words)| {
+                let block = match self.tree.expr(last) {
+                    Expr::Table { items } => !items.is_empty(),
+                    Expr::Function(_) => true,
+                    _ => false,
+                };
+                block && words.iter().all(|&arg| self.is_word(arg))
+            });
+        if !opens && self.source.arguments_on_lines(id, args) {
             let numbers = self.tree.list(args).iter().all(|&arg| self.is_number(arg));
             let words = count <= WORDS && self.tree.list(args).iter().all(|&arg| self.is_word(arg));
             if count == 1 || numbers || words {
@@ -319,6 +331,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.byte(b'(');
         let lines = layout == Layout::Lines;
         let outer = self.at.next;
+        // The bracket below took a line, also where it now stands beside the last one.
+        let below = lines || self.source.arguments_on_lines(call, args);
         let mut starts = PartLines(self.source.parts(call));
         if lines {
             self.line_break()?;
@@ -337,7 +351,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 self.indent();
             }
             self.at.next = match starts.at(at + 1) {
-                0 if last => outer.inside(u32::from(lines)),
+                0 if last => outer.inside(u32::from(below)),
                 0 => Next::default(),
                 // It may follow on the line this one ends on.
                 line => Next::told(line + u32::from(!lines)),
