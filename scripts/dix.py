@@ -217,21 +217,23 @@ class Bench:
         return bool(lines) and lines[-1].startswith("chunk ok=true")
 
     def generated(self, chunk):
-        """What a generated program prints, None if it does not end well."""
+        """What a generated program prints, by hash; None if it does not end well."""
         try:
             result = subprocess.run([str(self.vm), str(chunk), str(self.driver(FUZZ_DRIVER, vector=True))],
                                     capture_output=True, timeout=30)
         except subprocess.TimeoutExpired:
             return None
         text = result.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
-        return None if result.returncode or "not enough memory" in text else comparable(text)
+        return None if result.returncode or "not enough memory" in text else digest(comparable(text).encode())
 
     def same(self, case, chunks):
         """Whether `chunks` do what the inputs of the case do."""
         if [c.read_bytes() for c in chunks] == [c.read_bytes() for c in self.inputs(case)]:
             return True
         if case["suite"] == "fuzz":
-            return any(self.generated(chunks[0]) == case["reference"] for _ in range(2))
+            want = case["reference"]  # the text itself in plans of the first version
+            want = want if len(want) == 64 else digest(want.encode())
+            return any(self.generated(chunks[0]) == want for _ in range(2))
         fixed = self.fixed(case)
         return self.compare(case["drivers"], self.inputs(case) + fixed, chunks + fixed)
 
@@ -994,17 +996,17 @@ def points(programs, failed):
 
 def totals(row, draw, luck=None):
     """Index, Correct (and its halves), Struct and Names over `draw`: {kind:
-    {program: times}}. With `luck` (0..1 for each half) a half without failures
-    stands for what so many programs cannot rule out, the exact bound
-    `1 - luck ** (1 / n)` of its rate: no failure seen is no proof of none."""
+    {program: times}}. With `luck` (0..1 for each half) every tool alike fails
+    some more, as so many programs cannot rule out: `1 - luck ** (1 / n)` is
+    the exact bound for a tool nobody saw fail. The same for all, so a tool
+    that is right wherever another is right is never drawn below it."""
     halves = {}
     for kind in ("real", "generated"):
         count = sum(draw[kind].values())
         if count:
             failed = sum(draw[kind].get(program, 0) for program in row["failed"][kind])
-            if luck and not row["failed"][kind]:
-                failed = count * (1 - luck[kind] ** (1 / count))
-            halves[kind] = points(count, failed)
+            unseen = count * (1 - luck[kind] ** (1 / count)) if luck else 0
+            halves[kind] = points(count, min(count, failed + unseen))
     files = {**draw["real"], **draw["module"]}
 
     def mean(values):

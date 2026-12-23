@@ -4,7 +4,8 @@ DIX (Decompiler Intelligence Index) gives every Luau decompiler one number from 
 decompiler reads bytecode and writes source; DIX runs that source, compares it with the original,
 and asks how much of the original a reader gets back.
 
-[See the board](https://kiet1308.github.io/Tovek/dix/). The scorer is `scripts/dix.py`. Everything
+[See the board](https://kiet1308.github.io/Tovek/dix/) (it shows version 1 until the first round of
+version 2 is held). The scorer is `scripts/dix.py`. Everything
 that makes a score is in this repository, and `scores.json` keeps the result of every single case.
 
 **Who runs this.** DIX is kept by the author of Tovek, and Tovek is one of the tools it ranks. The
@@ -14,28 +15,30 @@ section [Fair play](#fair-play) says what that means and what is done about it.
 
 | | Weight | Question | How |
 |---|---|---|---|
-| **Correct** | 1/2 | Does the output do what the bytecode did? | It is compiled again at the level of its input and run in the same world as the original: prints, results, errors and every library call are compared |
+| **Correct** | 1/2 | Does the output do what the bytecode did? | It is compiled again at the level of its input and run in the same world as the original: prints, results, errors and library calls are compared |
 | **Struct** | 1/4 | Is the program built like the source? | The syntax trees of both, names, layout and style left aside, are aligned; the score is the share they have in common |
 | **Names** | 1/4 | Do the variables have their names? | Each variable of the output is paired with the source variable used in the same places, one to one; the score is the F1 of pairs with the same name |
 
 **Correct** has two halves of equal weight.
 
-- *Real programs:* Luau's own benchmark programs. One program is one item: it is right only when
-  all its levels (`-O0`, `-O1`, `-O2`, and `-O2` without debug info) and all its variants are
-  right. A variant is a copy changed by `emi_fuzz.py` in ways that keep what it prints.
+- *Real programs:* about 200 of Luau's own benchmark programs. One program is one item: it is right
+  only when all its levels (`-O0`, `-O1`, `-O2`, and `-O2` without debug info) and all its variants
+  are right. A variant is a copy changed by `emi_fuzz.py` in ways that keep what it prints.
 - *Generated programs:* 3,000 new ones for each round from the typed grammar of
-  `fuzz_roundtrip.py`, each at one of the nine `-O`/`-g` levels, in five sizes from about 40 to 600
-  lines.
+  `fuzz_roundtrip.py`, each at one of the nine `-O`/`-g` levels, in five sizes from about 100 to
+  1,000 lines.
 
 Points are `25 × log10((programs + 1) / (failed + 1))`, at most 100: **every factor of ten of right
 programs for each failure is worth 25 points.** 99% right is about 50 points, 99.9% about 75. A tool
-without a failure gets what the number of programs supports, 58 points for 210 programs, because so
-few programs cannot tell a perfect tool from a very good one.
+without a failure gets what the number of programs supports, 58 points for 200 programs and 87 for
+3,000, because few programs cannot tell a perfect tool from a very good one. An output that is wrong
+and a program the tool refuses cost the same; the board shows them apart.
 
 **Struct and Names** are means over all files: the real programs and 171 open source modules, of any
 length. A file whose program is wrong gets 0. (The modules need Roblox, so they are never run: for
-them *right* means that the output compiles.) Junk declarations cost points in both, and a good name
-on the wrong variable is worth nothing. Upper and lower case are the same.
+them *right* means that the output compiles. A program that stops at an error of its own is read like
+a module.) Junk declarations cost points in both, and a good name on the wrong variable is worth
+nothing. Upper and lower case are the same.
 
 **Shown, but not counted:** what went wrong (another behavior; not Luau; no output; a service that did
 not take the file, by size or time), the calls Luau inlined that the output makes again in the same
@@ -44,7 +47,8 @@ place (per file, without the `prequire` helper all benchmark programs begin with
 ## How sure is it
 
 - Each score has a 95% interval: whole programs are drawn again 2,000 times, the same draw for all
-  tools. For a half without a failure the exact bound counts: 0 of 210 still allows 1.7%.
+  tools. Failures that so few programs cannot rule out are part of it, for all tools alike: 0 of 200
+  still allows a rate of 1.8%.
 - **Ranks are ranges.** Two tools share a rank unless 95% of the draws agree which one is better.
 - *The test is tested.* `check` plants one wrong token in each of some hundred sources and counts how
   many of these errors the runs notice. That share stands beside Correct. A clean sheet means
@@ -79,14 +83,28 @@ place (per file, without the `prequire` helper all benchmark programs begin with
 
 ### Mended faults
 
-All of these cost only other tools, never Tovek. Old index → index 1.1 after the mends of 2026-12-23:
-MENDED_TABLE
+Every one of these cost other tools points; no released Tovek gained by a mend (the build in
+development gained 1.1 by the first). Version 1.1 is version 1 with these mends, scored from the
+same stored outputs:
+
+| | Published 2026-12-22 | 1.1 | | Published 2026-12-22 | 1.1 |
+|---|---|---|---|---|---|
+| Tovek V3 Beta | 89.4 | 89.4 | Oracle v2 | 65.3 | 74.8 |
+| Composite | 83.7 | 86.0 | unlu 0.5.2 | 70.8 | 74.4 |
+| luacid | 71.7 | 82.8 | Fission 1.0.11 | 72.8 | 74.3 |
+| Sunberry 0.5.7 | 79.4 | 82.2 | lua.expert | 65.8 | 72.1 |
+| LuaRust 2.11.2 | 78.1 | 81.3 | Astra 0.7.1 | 54.9 | 63.5 |
+| Tovek V2.7 | 77.4 | 77.3 | AnnonyA 0.2.0 | 59.8 | 62.3 |
+
+After these mends the failures that were left were run again, and the first difference of each was
+read: in all of them the output does something else than the program.
 
 | Date | Fault | Mend |
 |---|---|---|
 | 2026-12-23 | Outputs were compiled at `-g1` even when the input was `-g2`; reported by the author of another decompiler | The level of the input |
 | 2026-12-23 | The test world did not know `Vector3`, so right outputs stopped there | It does now, in all runs |
 | 2026-12-23 | Calls that the compiler may work out itself (`math.max(1, 2)`, `bit32.band`, `string.byte` ...) were recorded, so an output could differ by the compiler's choice alone | They are not recorded; what they give still shows |
+| 2026-12-23 | So were `table.pack`, `table.unpack` and `table.move`, though `{ f() }` and `table.pack(f())` do the same | The same |
 | 2026-12-23 | The order in which `pairs` and `next` visit a table, which Luau does not promise, showed in the record: fields written in another order counted as another behavior | The test world visits every table in one fixed order |
 | 2026-12-23 | Generated programs asked for things that change with the level even in the source (which closures are one object, what `debug.info` sees) | Such inputs are left out, and the generator no longer makes them |
 | 2026-12-22 | Block comments counted as lines of code | They do not |
@@ -133,6 +151,8 @@ calls stays empty.
 - **A web service:** `http-raw URL` posts the bytes, `http-json URL` posts `{"script": "<base64>"}`.
   `--rpm` limits the requests per minute. After a 429 or 5xx answer it waits as long as the service
   asks, then tries again.
+- `freeze` hashes the files the command names. If one of them is only a script, name what it starts or
+  loads too, in `freeze` and in `collect`: `--part "Mine 1.0=path/to/file-or-folder"`.
 - A decompiler that only reads Roblox's encoded opcodes needs a small wrapper that encodes first.
 
 ## Index 1.1

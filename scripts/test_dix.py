@@ -180,6 +180,20 @@ class Outcomes(unittest.TestCase):
             outputs.bench.compile.assert_called_once_with(Path(folder) / "a.luau", 0, 2, True)
 
 
+class Same(unittest.TestCase):
+    def test_a_generated_program_prints_what_its_input_printed(self):
+        bench = dix.Bench(Path(), dict.fromkeys(("compiler", "vm", "ast"), dict(path="")), [])
+        bench.inputs, bench.driver = lambda case: [], lambda text, vector: "driver"
+        chunk, printed = mock.Mock(), mock.Mock(returncode=0, stdout=b"1:2\r\n")
+        with mock.patch.object(dix.subprocess, "run", return_value=printed) as run:
+            for reference in ("1:2\n", bench.generated(chunk)):  # the text in plans of version 1, else its hash
+                self.assertTrue(bench.same(dict(suite="fuzz", reference=reference), [chunk]))
+            self.assertFalse(bench.same(dict(suite="fuzz", reference="1:3\n"), [chunk]))
+            printed.returncode = 1
+            self.assertFalse(bench.same(dict(suite="fuzz", reference="1:2\n"), [chunk]))
+            self.assertEqual(run.call_count, 7)  # a difference must show twice
+
+
 def row(failed, *, kind="cli", struct=1.0, programs=100):
     row = dict(kind=kind, failed=dict(real=[], generated=list(range(failed))), names={"file": 0.5}, struct={"file": struct})
     row["scores"] = dix.totals(row, draw(programs))
@@ -206,9 +220,17 @@ class Points(unittest.TestCase):
     def test_no_failure_seen_is_no_proof_of_none(self):
         # Clopper-Pearson: 0 of 100 leaves rates up to 1 - 0.025 ** 0.01 = 3.6%.
         clean, times = row(0), draw(100)
-        self.assertAlmostEqual(dix.totals(clean, times, dict(real=1, generated=0.025))["generated"],
-                               dix.points(100, 100 * (1 - 0.025 ** 0.01)))
-        self.assertEqual(dix.totals(row(5), times, dict(real=1, generated=0.025))["generated"], dix.points(100, 5))
+        unseen, luck = 100 * (1 - 0.025 ** 0.01), dict(real=1, generated=0.025)
+        self.assertAlmostEqual(dix.totals(clean, times, luck)["generated"], dix.points(100, unseen))
+        self.assertAlmostEqual(dix.totals(row(5), times, luck)["generated"], dix.points(100, 5 + unseen))
+        self.assertEqual(dix.totals(row(100), times, luck)["generated"], 0)
+
+    def test_a_tool_right_wherever_another_is_right_ranks_above_it(self):
+        # One failure is not drawn in a third of all rounds: that must not lift the tool above a clean one.
+        rows = dict(clean=row(0, struct=0.95), one=row(1, struct=0.9))
+        with mock.patch.object(dix, "ROUNDS", 400):
+            dix.uncertainty(rows, dict(real=["file"], generated=list(range(100)), module=[]), 1)
+        self.assertEqual([rows["clean"]["ranks"], rows["one"]["ranks"]], [[1, 1], [2, 2]])
 
     def test_ranks_are_shared_until_the_difference_is_sure(self):
         rows = dict(a=row(0), b=row(2), c=row(60), source=row(0, kind="control"))
