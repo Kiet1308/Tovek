@@ -78,6 +78,11 @@ impl Folded {
         }
     }
 
+    /// No literal of this function was a variable.
+    pub fn is_done(&self) -> bool {
+        self.unread.is_empty()
+    }
+
     /// The one variable a literal can have been.
     pub fn name(&self, value: Expr) -> Option<Local> {
         let mut same = self.unread.iter().filter(|unread| unread.0 == value);
@@ -116,7 +121,7 @@ impl Builder<'_, '_> {
     /// The variable a constant was in the source, where it stands as a value.
     pub(super) fn unfolded(&mut self, op: OpId, value: Expr) -> Expr {
         let anew = self.work.folded.anew;
-        if self.work.folded.unread.is_empty() || !anew && !tells(value) {
+        if !anew && !tells(value) {
             return value;
         }
         let of = self.ir.op(op);

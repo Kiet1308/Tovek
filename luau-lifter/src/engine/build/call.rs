@@ -17,13 +17,28 @@ impl Builder<'_, '_> {
         self.cut_last(base, (op.code == LOP_CALL).then_some((id, first)), op.consumes.known());
         let list = self.take_list(base);
         let count = list.len as u16;
+        // A method of a string gives one result and needs no parentheses. In a
+        // backtick string the printer has to know that it always gives one.
+        let shown = self.tree.list(list).last().copied().filter(|&last| {
+            op.code == LOP_NAMECALL && matches!(self.tree.expr(last), Expr::Method { .. }) && self.is_single(last)
+        });
+        if let Some(last) = shown {
+            let one = self.push(Expr::One(last), Lines::default());
+            self.tree.args[list.range()][list.len as usize - 1] = one;
+        }
         let expr = if op.code == LOP_NAMECALL {
-            Expr::Method { object: first, name: self.text(id, ir.constant(id)), args: list.start, count }
+            Expr::Method { object: first, name: self.name(id, value::key_of(Word::from(ir.word(id)))), args: list.start, count }
         } else {
             let marks = CallMarks { grouped: self.grouped(id, first, list), ..CallMarks::default() };
             Expr::Call { callee: first, args: list.start, count, marks }
         };
         let call = self.push(expr, lines);
+        // Any other call takes it as it was.
+        if let Some(last) = shown
+            && !print::is_backtick(self.tree, &self.program.chunk.string_table, call)
+        {
+            self.tree.args[list.range()][list.len as usize - 1] = last;
+        }
         self.argument_lines(id);
         call
     }
@@ -50,7 +65,7 @@ impl Builder<'_, '_> {
                 Place::Nil | Place::Nothing => Expr::Nil,
                 Place::Rest => Expr::VarArg,
                 Place::Boolean(value) => value::boolean(value),
-                Place::Number(number) => Expr::Number(number),
+                Place::Number(number) => self.number(number),
                 Place::Integer(number) => Expr::Integer(number),
                 Place::String(text) => Expr::String(Text(text)),
                 Place::Constant(proto, constant) => {
@@ -122,6 +137,7 @@ impl Builder<'_, '_> {
     fn copies_early(&self, call: OpId, last: Id) -> bool {
         let op = self.ir.op(call);
         op.builtin.is_some()
+            && self.shares
             && self.tree.expr(last) != Expr::VarArg
             && self.plan.operands(op)[1..].iter().any(|&value| self.plan.var(value).is_some_and(|var| var.shared))
     }
@@ -186,7 +202,7 @@ impl Builder<'_, '_> {
             // number of results.
             return self.program.optimized && self.imported(id).is_some_and(builtins::is_fast);
         }
-        if op.reads.len() < 3 {
+        if !self.shares || op.reads.len() < 3 {
             return false;
         }
         let shared = |value: &ValueId| self.plan.var(*value).is_some_and(|var| var.shared);

@@ -180,8 +180,7 @@ impl Builder<'_, '_> {
             }
             let word = Word::from(code[pc as usize]);
             let words = match word.code {
-                LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
-                | LOP_FASTCALL3 | LOP_FASTPCALL => 1 + u32::from(word.code.has_aux()),
+                code if is_nothing(code) => 1 + u32::from(code.has_aux()),
                 LOP_JUMP if is_trampoline(code, pc as usize + 1) => 2,
                 code => return (pc, code),
             };

@@ -8,77 +8,6 @@ pub(super) trait Frame {
     fn write(&mut self, reg: u8);
 }
 
-/// What most operations are: up to three registers read and one written.
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum Shape {
-    /// None, or more than these.
-    Other,
-    /// Writes `a`.
-    Load,
-    /// Reads `b`, writes `a`.
-    Unary,
-    /// Reads `b` and `c`, writes `a`.
-    Binary,
-    /// Reads `c`, writes `a`.
-    Reversed,
-    /// Reads `b` and `a`.
-    Store,
-    /// Reads `b`, `c` and `a`.
-    StoreAt,
-    /// Reads `a`.
-    Test,
-}
-
-impl Shape {
-    pub const fn of(code: OpCode) -> Self {
-        match code {
-            LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETIMPORT
-            | LOP_NEWTABLE | LOP_DUPTABLE => Self::Load,
-            LOP_MOVE | LOP_GETTABLEKS | LOP_GETUDATAKS | LOP_GETTABLEN | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_ADDK
-            | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK => Self::Unary,
-            LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
-                Self::Binary
-            }
-            LOP_SUBRK | LOP_DIVRK => Self::Reversed,
-            LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN => Self::Store,
-            LOP_SETTABLE => Self::StoreAt,
-            LOP_SETGLOBAL | LOP_SETUPVAL | LOP_JUMPIF | LOP_JUMPIFNOT => Self::Test,
-            _ => Self::Other,
-        }
-    }
-
-    /// The reads of an operation that has one of these; whether it writes `a`.
-    #[inline(always)]
-    pub fn read(self, word: Word, frame: &mut impl Frame) -> bool {
-        match self {
-            Self::Other => return false,
-            Self::Load => {}
-            Self::Unary => frame.read(word.b),
-            Self::Binary => {
-                frame.read(word.b);
-                frame.read(word.c);
-            }
-            Self::Reversed => frame.read(word.c),
-            Self::Store => {
-                frame.read(word.b);
-                frame.read(word.a);
-                return false;
-            }
-            Self::StoreAt => {
-                frame.read(word.b);
-                frame.read(word.c);
-                frame.read(word.a);
-                return false;
-            }
-            Self::Test => {
-                frame.read(word.a);
-                return false;
-            }
-        }
-        true
-    }
-}
-
 /// Registers from `first`; an operand counts one more than it has.
 fn run(first: u8, count: u8) -> std::ops::Range<u8> {
     first..first.saturating_add(count.saturating_sub(1))
@@ -104,14 +33,33 @@ pub(super) fn operands(code: &[Instruction], op: &Op, top: u8, frame: &mut impl 
         }
         Form::Step | Form::Restored(_) | Form::Dead => return,
     }
-    let shape = Shape::of(word.code);
-    if shape != Shape::Other {
-        if shape.read(word, frame) {
+    match word.code {
+        LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_GETIMPORT
+        | LOP_NEWTABLE | LOP_DUPTABLE => frame.write(a),
+        LOP_MOVE | LOP_GETTABLEKS | LOP_GETUDATAKS | LOP_GETTABLEN | LOP_NOT | LOP_MINUS | LOP_LENGTH | LOP_ADDK
+        | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK => {
+            frame.read(b);
             frame.write(a);
         }
-        return;
-    }
-    match word.code {
+        LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
+            frame.read(b);
+            frame.read(c);
+            frame.write(a);
+        }
+        LOP_SUBRK | LOP_DIVRK => {
+            frame.read(c);
+            frame.write(a);
+        }
+        LOP_SETGLOBAL | LOP_SETUPVAL | LOP_JUMPIF | LOP_JUMPIFNOT => frame.read(a),
+        LOP_SETTABLEKS | LOP_SETUDATAKS | LOP_SETTABLEN => {
+            frame.read(b);
+            frame.read(a);
+        }
+        LOP_SETTABLE => {
+            frame.read(b);
+            frame.read(c);
+            frame.read(a);
+        }
         LOP_NEWCLASSMEMBER => {
             frame.read(a);
             frame.read(c);

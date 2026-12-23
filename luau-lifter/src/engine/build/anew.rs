@@ -9,6 +9,9 @@
 //! of the variables is declared first and stored into behind that: `local tag`
 //! and `tag = 7`. For Luau it changes, and so the function is new.
 //!
+//! With full debug information a constant is a variable like others: Luau puts
+//! it into the function and gives it the variable too, if its code names it.
+//!
 //! Where the bytecode has one object at several places of a function, that has
 //! a name above all of them.
 
@@ -42,7 +45,7 @@ pub(super) fn once(tree: &mut Tree, again: &mut Vec<FnId>) {
         let local = Local(tree.locals.len() as u32);
         tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
         places.iter().for_each(|place| tree.exprs[place.index()] = Expr::Local(local));
-        let value = tree.add(Expr::Function(function));
+        let value = tree.push(Expr::Function(function), Lines::default());
         tree.args.push(value);
         tree.bindings.push(local);
         let last = |all: usize| List { start: all as u32 - 1, len: 1 };
@@ -64,6 +67,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         let home = ProtoId(tree.functions[function.parent.index()].proto);
         program.function(home).instructions.get(function.pc as usize).map(|&word| program::opcode(word))
     };
+    let full = program.chunk.functions.iter().any(|function| function.has_debug_info);
     // By function: whether Luau makes one object of it as the output stands.
     let mut one = vec![true; tree.functions.len()];
     let mut apart: Vec<Local> = Vec::new();
@@ -112,6 +116,18 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
                 said.push(local);
             }
         });
+        // Constants of a function or a loop, with a name.
+        let own = |local: &&Local| {
+            tree.locals[local.index()].constant && (local.index() >= top || inside.binary_search(local).is_ok())
+        };
+        let own: Vec<Local> = tree.bindings[takes.clone()].iter().filter(own).filter(|_| full).copied().collect();
+        if let Some(&first) = own.first() {
+            if !own.iter().any(|local| said.contains(local)) {
+                named.push((FnId(at as u32), first));
+            }
+            one[at] = false;
+            continue;
+        }
         let slots = program.slots(ProtoId(function.proto));
         let changes = tree.bindings[takes].iter().zip(slots).filter(|(local, _)| fixed.binary_search(local).is_err());
         // One that its code names, that changed in the source, and rather no
@@ -130,7 +146,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
             one[at] = false;
         }
     }
-    if apart.is_empty() {
+    if apart.is_empty() && named.is_empty() {
         return;
     }
     let mut added = Vec::new();
@@ -139,7 +155,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         if values.is_empty() || !tree.bindings[names.range()].iter().any(|local| apart.contains(local)) {
             continue;
         }
-        let targets: Vec<Id> = names.range().map(|name| tree.add(Expr::Local(tree.bindings[name]))).collect();
+        let targets: Vec<Id> = names.range().map(|name| tree.push(Expr::Local(tree.bindings[name]), Lines::default())).collect();
         let targets = {
             tree.args.extend(&targets);
             List { start: tree.args.len() as u32 - names.len, len: names.len }
@@ -150,7 +166,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     // Luau folded what the function did with the variable, all of it: then
     // nothing but this says that it has one.
     for (function, local) in named {
-        let value = tree.add(Expr::Local(local));
+        let value = tree.push(Expr::Local(local), Lines::default());
         tree.args.push(value);
         tree.bindings.push(Local(tree.locals.len() as u32));
         tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });

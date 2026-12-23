@@ -192,9 +192,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.line_break()?;
         self.at.level += 1;
         self.indent();
+        let mut in_row = false;
         for (at, item) in items.iter().enumerate() {
             let last = at + 1 == items.len();
-            let line = self.at.line;
             self.at.next = if last {
                 outer.inside(1)
             } else if told {
@@ -202,15 +202,35 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             } else {
                 Next::default()
             };
-            self.key(item)?;
-            // On a line of its own, a chain too long for it hangs.
-            match self.tree.expr(item.value) {
-                Expr::Binary { .. } | Expr::And(_) | Expr::Or(_) | Expr::Select { .. }
-                    if !last || item.key != Key::Next =>
-                {
-                    self.hanging(item.value)?;
+            // A table the source has on one line does not open at the end of a
+            // row that is too long: the row goes on below.
+            let whole = in_row && !self.is_open(item) && matches!(self.tree.expr(item.value), Expr::Table { .. });
+            if in_row && !whole {
+                self.byte(b' ');
+            }
+            let room = self.room(WIDTH).saturating_sub(1);
+            let done = whole
+                && self.fits(Mode::Strict, room, 0, |p| {
+                    p.byte(b' ');
+                    p.key(item)?;
+                    p.entry(item, last)
+                })?;
+            if whole && !done {
+                self.line_break()?;
+                self.indent();
+            }
+            let line = self.at.line;
+            if !done {
+                self.key(item)?;
+                // On a line of its own, a chain too long for it hangs.
+                match self.tree.expr(item.value) {
+                    Expr::Binary { .. } | Expr::And(_) | Expr::Or(_) | Expr::Select { .. }
+                        if !last || item.key != Key::Next =>
+                    {
+                        self.hanging(item.value)?;
+                    }
+                    _ => self.entry(item, last)?,
                 }
-                _ => self.entry(item, last)?,
             }
             self.byte(b',');
             if last {
@@ -226,7 +246,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                     if self.column() <= WIDTH + 20
                         && (items[at + 1].key == Key::Next || self.at.line == line && !self.is_open(&items[at + 1])) =>
                 {
-                    self.byte(b' ');
+                    in_row = true;
                     continue;
                 }
                 Start::AfterBlank => {
@@ -235,6 +255,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
                 }
                 _ => self.line_break()?,
             }
+            in_row = false;
             self.indent();
         }
         self.at.next = outer;

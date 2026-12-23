@@ -1,24 +1,14 @@
-//! Native `validate-folder` — the in-process replacement for `validate_all.sh`.
-//!
-//! Pipeline:
-//!   A. discover + decompile every `*.lua` in parallel (shared decompile core),
-//!      writing `.luau` outputs and capturing per-file line-count + `goto` flag;
-//!   B. one batched `luau-analyze --formatter=plain <all OK outputs>` (chunked
-//!      only if the Windows command line would overflow);
-//!   C. attribute each diagnostic line back to its file and classify it
-//!      (parse-error / local-scope) entirely in-process;
-//!   D. print the byte-for-byte summary + dump sections, and return the exit
-//!      code.
-//!
-//! This is a *Luau gate*, not Lua 5.x: `continue` is valid, `goto`/`::label::`
-//! are flagged. Parse errors are detected via `luau-analyze`'s own
-//! `SyntaxError` diagnostics (verified equivalent to `luau-ast`'s parse gate),
-//! so `luau-ast` — which only ever processes its first argument and cannot be
-//! batched — is not used here.
+//! `validate-folder`: decompile a folder, then let Luau's own parser and
+//! linter read every output. All outputs go to as few runs of `luau-analyze`
+//! as the length of a command line permits, and each line it prints is counted
+//! for its file: an error of syntax, or a name the decompiler made up that
+//! means another variable than it should. The exit code says whether every file
+//! was decompiled and read without one.
 
-use crate::decompile_core::{
-    Outcome, acquire_output_generation_lock, build_work, invalidate_analysis_manifest,
-    precreate_dirs, process_one_capture, size_pool,
+use super::{
+    process::{Outcome, process_one_capture, size_pool},
+    publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
+    work::build_work,
 };
 use luau_lifter::EngineOptions;
 use rayon::prelude::*;
@@ -35,9 +25,8 @@ enum Status {
     DecompileFail,
 }
 
-/// Which luau-analyze typechecker to use. `New` is the default and the parity
-/// baseline (what `validate_all.sh` runs); `Old` is an opt-in fast path (~8x
-/// faster) whose diagnostics can differ on dirty corpora — see `--solver`.
+/// Which type checker luau-analyze uses. The old one is about eight times
+/// faster, and may say other things of files that are not clean.
 #[derive(Clone, Copy)]
 enum Solver {
     New,
@@ -45,16 +34,15 @@ enum Solver {
 }
 
 struct FileRecord {
-    /// Relative path including `.lua` (matches the bash `rel`).
+    /// Relative path including `.lua`.
     rel: String,
-    /// Absolute `.luau` output path (also the analyze argument + map key source).
+    /// Absolute `.luau` output path, as luau-analyze gets it.
     output: PathBuf,
     status: Status,
     /// First line of the decode/decompile error (for the DECOMPILE-FAIL line).
     fail_detail: String,
     line_count: usize,
-    has_goto: bool,
-    // Filled in phase C (only meaningful for `Status::Ok`):
+    // What luau-analyze says of an output that is there:
     parse_error: bool,
     parse_lines: Vec<String>,
     scope_lines: Vec<String>,
@@ -75,8 +63,6 @@ pub fn run(
     let start = Instant::now();
     let solver = if old_solver { Solver::Old } else { Solver::New };
 
-    // Resolve + existence-check luau-analyze up front (mirror the shell's `-x`
-    // precondition: exit 2 if the validator binary is missing).
     let analyze = resolve_analyze(analyze_arg, tool_dir);
     if !analyze.is_file() {
         eprintln!(
@@ -86,7 +72,6 @@ pub fn run(
         return 2;
     }
 
-    // ---- Phase A: discover + decompile in parallel --------------------------
     let (_src_root, out_root, mut work, discovery_failures) = match build_work(src, out) {
         Ok(t) => t,
         Err(code) => return code,
@@ -94,10 +79,7 @@ pub fn run(
     for failure in &discovery_failures {
         eprintln!("FAIL {}\n      {}", failure.rel, failure.message);
     }
-    // The bash baseline iterates `find | sort`; with `LC_ALL=C` that is a byte
-    // sort of the full path, which (since every path shares the SRC prefix) is a
-    // byte sort of the forward-slashed `rel`. Sort by `rel` bytes explicitly so
-    // the ordered dump sections match regardless of `build_work`'s internal sort.
+    // The order of what is printed.
     work.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
 
     if work.is_empty() {
@@ -127,14 +109,13 @@ pub fn run(
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .map_init(Vec::<u8>::new, |b64, w| {
-            let (outcome, source) = process_one_capture(w, key, b64, false, options);
+            let (outcome, source) = process_one_capture(w, key, b64, options);
             let mut rec = FileRecord {
                 rel: w.rel.clone(),
                 output: w.output.clone(),
                 status: Status::Ok,
                 fail_detail: String::new(),
                 line_count: 0,
-                has_goto: false,
                 parse_error: false,
                 parse_lines: Vec::new(),
                 scope_lines: Vec::new(),
@@ -142,10 +123,8 @@ pub fn run(
             match outcome {
                 Outcome::Ok => {
                     let s = source.unwrap_or_default();
-                    // `wc -l` counts newline bytes; the on-disk file is
-                    // `source + "\n"`, so this equals (newlines in source) + 1.
+                    // The file ends with one more.
                     rec.line_count = s.bytes().filter(|&b| b == b'\n').count() + 1;
-                    rec.has_goto = has_goto(&s);
                     rec.status = Status::Ok;
                 }
                 Outcome::Skipped => rec.status = Status::Skipped,
@@ -162,14 +141,8 @@ pub fn run(
         })
         .collect();
 
-    // ---- Phase B: batched luau-analyze over every OK output -----------------
-    // Two concurrent processes: the single heaviest output (by line count — a
-    // strong predictor of analyze cost; one pathological file like AuraUI.luau
-    // alone dominates the new solver's ~2.5s floor) in isolation, and all the
-    // rest in one batch. They overlap, so the wall time is the heavy file's
-    // analyze, not the serial sum. Diagnostics are per-file independent, so the
-    // split is output-neutral. A spawn failure here is FATAL (exit 2): otherwise
-    // a validator whose checker failed to run would silently report all-valid.
+    // The largest output alone and all others in one run beside it. A checker
+    // that did not run has checked nothing: that is an error, not a success.
     let ok: Vec<(&Path, usize)> = records
         .iter()
         .filter(|r| r.status == Status::Ok)
@@ -184,10 +157,7 @@ pub fn run(
     };
     drop(ok);
 
-    // ---- Phase C: attribute diagnostics back to files, classify ------------
-    // Map the (forward-slashed) absolute output path -> record index. We key on
-    // the SAME PathBuf we passed to analyze, so analyze's `\`->`/`-normalized
-    // echo matches by construction (no drive-case / separator drift).
+    // It prints the paths it was given, with other slashes.
     let mut path_map: FxHashMap<String, usize> = FxHashMap::default();
     for (i, r) in records.iter().enumerate() {
         if r.status == Status::Ok {
@@ -214,13 +184,11 @@ pub fn run(
         }
     }
 
-    // ---- Phase D: counters, dumps, exit code -------------------------------
     let mut valid = 0usize;
     let mut invalid = 0usize;
     let mut skipped_no_bytecode = 0usize;
     let mut decode_fail = 0usize;
     let mut decompile_fail = 0usize;
-    let mut goto_files = 0usize;
     let mut scope_files = 0usize;
     let mut total_lines = 0usize;
 
@@ -231,9 +199,6 @@ pub fn run(
             Status::DecompileFail => decompile_fail += 1,
             Status::Ok => {
                 total_lines += r.line_count;
-                if r.has_goto {
-                    goto_files += 1;
-                }
                 if r.parse_error {
                     invalid += 1;
                 } else {
@@ -246,9 +211,7 @@ pub fn run(
         }
     }
 
-    // Build the ordered dump sections (records are already in rel-byte order).
     let mut problem_lines: Vec<String> = Vec::new();
-    let mut goto_lines: Vec<String> = Vec::new();
     let mut scope_report: Vec<String> = Vec::new();
     for r in &records {
         match r.status {
@@ -263,9 +226,6 @@ pub fn run(
                         problem_lines.push(format!("  {l}"));
                     }
                 }
-                if r.has_goto {
-                    goto_lines.push(r.rel.clone());
-                }
                 if !r.scope_lines.is_empty() {
                     scope_report.push(r.rel.clone());
                     for l in r.scope_lines.iter().take(5) {
@@ -277,22 +237,15 @@ pub fn run(
         }
     }
 
-    // Summary line — byte-for-byte identical to validate_all.sh (stdout).
     println!(
         "VALID={valid} INVALID={invalid} SKIP_NO_BYTECODE={skipped_no_bytecode} \
-DECODE_FAIL={decode_fail} DECOMPILE_FAIL={decompile_fail} goto-files={goto_files} \
-scope-files={scope_files} regression-fail=0 total-output-lines={total_lines}"
+DECODE_FAIL={decode_fail} DECOMPILE_FAIL={decompile_fail} scope-files={scope_files} \
+total-output-lines={total_lines}"
     );
 
     if !problem_lines.is_empty() {
         println!("--- parse/decompile problems ---");
         for l in problem_lines.iter().take(80) {
-            println!("{l}");
-        }
-    }
-    if !goto_lines.is_empty() {
-        println!("--- goto files ---");
-        for l in goto_lines.iter().take(80) {
             println!("{l}");
         }
     }
@@ -316,7 +269,6 @@ scope-files={scope_files} regression-fail=0 total-output-lines={total_lines}"
         || invalid != 0
         || decode_fail != 0
         || decompile_fail != 0
-        || goto_files != 0
         || scope_files != 0
     {
         1
@@ -325,38 +277,19 @@ scope-files={scope_files} regression-fail=0 total-output-lines={total_lines}"
     }
 }
 
-/// Resolve the luau-analyze path: explicit flag > `LUAU_ANALYZE` env >
-/// `--tool-dir` > `<ROOT>/luau-tools/luau-analyze.exe`.
+/// Where luau-analyze is: the flag, `LUAU_ANALYZE`, `--tool-dir`, or
+/// `luau-tools` in `MEDAL_ROOT` or here.
 fn resolve_analyze(analyze_arg: Option<&Path>, tool_dir: Option<&Path>) -> PathBuf {
-    if let Some(p) = analyze_arg {
-        return p.to_path_buf();
+    if let Some(path) = analyze_arg {
+        return path.to_path_buf();
     }
-    if let Ok(p) = std::env::var("LUAU_ANALYZE") {
-        if !p.is_empty() {
-            return PathBuf::from(p);
-        }
+    let variable = |name| std::env::var_os(name).filter(|value| !value.is_empty()).map(PathBuf::from);
+    if let Some(path) = variable("LUAU_ANALYZE") {
+        return path;
     }
-    if let Some(d) = tool_dir {
-        return d.join("luau-analyze.exe");
-    }
-    resolve_root().join("luau-tools").join("luau-analyze.exe")
-}
-
-/// Minimal native port of the shell `resolve_root` (no WSL `/mnt/d` branch):
-/// `MEDAL_ROOT` env > cwd-if-it-looks-like-the-repo > `D:/Medal`.
-fn resolve_root() -> PathBuf {
-    if let Ok(r) = std::env::var("MEDAL_ROOT") {
-        let p = PathBuf::from(r);
-        if p.is_dir() {
-            return p;
-        }
-    }
-    if let Ok(cwd) = std::env::current_dir() {
-        if cwd.join("BytecodeTest").is_dir() && cwd.join("medal-decompiler").is_dir() {
-            return cwd;
-        }
-    }
-    PathBuf::from("D:/Medal")
+    let folder = tool_dir.map(Path::to_path_buf);
+    let folder = folder.unwrap_or_else(|| variable("MEDAL_ROOT").unwrap_or_default().join("luau-tools"));
+    folder.join("luau-analyze").with_extension(std::env::consts::EXE_EXTENSION)
 }
 
 /// Analyze every OK output. Splits the single heaviest file into its own process
@@ -447,7 +380,7 @@ fn invoke_analyze(
     }
     let result = cmd
         .args(files.iter().map(|p| p.as_os_str()))
-        .stdin(Stdio::null()) // mirror the shell's `< /dev/null`
+        .stdin(Stdio::null())
         .output();
     match result {
         Ok(o) => collect_analyze_output(analyze, &o, out),
@@ -473,8 +406,6 @@ fn collect_analyze_output(analyze: &Path, o: &std::process::Output, out: &mut Ve
             excerpt.join(" | ")
         ));
     }
-    // analyze writes diagnostics to stdout under --formatter=plain; the
-    // shell merges stderr too (`2>&1`), so scan both.
     for buf in [&o.stdout, &o.stderr] {
         for l in String::from_utf8_lossy(buf).lines() {
             out.push(l.to_string());
@@ -489,130 +420,6 @@ fn collect_analyze_output(analyze: &Path, o: &std::process::Output, out: &mut Ve
 fn attribute_path(line: &str) -> Option<&str> {
     let idx = line.find(".luau:")?;
     Some(&line[..idx + ".luau".len()])
-}
-
-// ---------------------------------------------------------------------------
-// Manual pattern matchers (no `regex` crate — these reproduce the bash greps).
-// ---------------------------------------------------------------------------
-
-#[inline]
-fn is_word_byte(c: u8) -> bool {
-    c == b'_' || c.is_ascii_alphanumeric()
-}
-
-/// A word-bounded `goto` or a `::label::` in code: string and comment
-/// contents (`print("goto")`) are not code ([`code_only`]).
-fn has_goto(src: &str) -> bool {
-    let code = code_only(src.as_bytes());
-    let b = code.as_slice();
-    let word = |at: usize| at < b.len() && is_word_byte(b[at]);
-    let goto = b.windows(4).enumerate()
-        .any(|(at, window)| window == b"goto" && (at == 0 || !word(at - 1)) && !word(at + 4));
-    goto || has_label(b)
-}
-
-/// `src` with every string and comment blanked to spaces (newlines kept), so
-/// a token scan sees only code. Covers quoted, long-bracket and interpolated
-/// strings (blanked whole, `{...}` holes included) and line and long comments.
-fn code_only(src: &[u8]) -> Vec<u8> {
-    /// The level of a long bracket `[==[` opening at `at`.
-    fn long_open(b: &[u8], at: usize) -> Option<usize> {
-        let level = b.get(at + 1..)?.iter().take_while(|&&c| c == b'=').count();
-        (b.get(at) == Some(&b'[') && b.get(at + 1 + level) == Some(&b'[')).then_some(level)
-    }
-    /// Just past the `]==]` closing a long bracket of `level` from `at`.
-    fn long_close(b: &[u8], mut at: usize, level: usize) -> usize {
-        while at < b.len() {
-            if b[at] == b']' && b.get(at + 1 + level) == Some(&b']') && b[at + 1..at + 1 + level].iter().all(|&c| c == b'=') {
-                return at + 2 + level;
-            }
-            at += 1;
-        }
-        b.len()
-    }
-    /// Just past the string starting at `at` (its opening quote).
-    fn string_end(b: &[u8], mut at: usize) -> usize {
-        let quote = b[at];
-        at += 1;
-        while at < b.len() {
-            match b[at] {
-                b'\\' => at += 2,
-                c if c == quote => return at + 1,
-                b'{' if quote == b'`' => at = code_end(b, at + 1, true, &mut |_, _| {}) + 1,
-                b'\n' if quote != b'`' => return at,
-                _ => at += 1,
-            }
-        }
-        b.len()
-    }
-    /// Where code from `at` ends: the end of `b`, or with `in_hole` the `}`
-    /// closing an interpolation hole. Each string or comment passed over is
-    /// handed to `skipped` as a span.
-    fn code_end(b: &[u8], mut at: usize, in_hole: bool, skipped: &mut dyn FnMut(usize, usize)) -> usize {
-        let mut depth = 0usize;
-        while at < b.len() {
-            let start = at;
-            match b[at] {
-                b'-' if b.get(at + 1) == Some(&b'-') => {
-                    at = match long_open(b, at + 2) {
-                        Some(level) => long_close(b, at + 2, level),
-                        None => b[at..].iter().position(|&c| c == b'\n').map_or(b.len(), |n| at + n),
-                    };
-                }
-                b'[' if long_open(b, at).is_some() => at = long_close(b, at, long_open(b, at).unwrap()),
-                b'"' | b'\'' | b'`' => at = string_end(b, at),
-                b'{' => {
-                    depth += 1;
-                    at += 1;
-                    continue;
-                }
-                b'}' if in_hole && depth == 0 => return at,
-                b'}' => {
-                    depth = depth.saturating_sub(1);
-                    at += 1;
-                    continue;
-                }
-                _ => {
-                    at += 1;
-                    continue;
-                }
-            }
-            skipped(start, at);
-        }
-        b.len()
-    }
-    let mut out = src.to_vec();
-    code_end(src, 0, false, &mut |from, to| {
-        for byte in &mut out[from..to.min(src.len())] {
-            if *byte != b'\n' {
-                *byte = b' ';
-            }
-        }
-    });
-    out
-}
-
-/// `::[A-Za-z_][A-Za-z0-9_]*::` — two colons, an identifier, two colons.
-fn has_label(b: &[u8]) -> bool {
-    let n = b.len();
-    let mut i = 0;
-    while i + 1 < n {
-        if b[i] == b':' && b[i + 1] == b':' {
-            let mut j = i + 2;
-            if j < n && (b[j] == b'_' || b[j].is_ascii_alphabetic()) {
-                j += 1;
-                while j < n && is_word_byte(b[j]) {
-                    j += 1;
-                }
-                if j + 1 < n && b[j] == b':' && b[j + 1] == b':' {
-                    return true;
-                }
-            }
-        }
-        // Advance by one so overlapping forms like `:::a:::` are still found.
-        i += 1;
-    }
-    false
 }
 
 /// `Unknown global '(v[0-9]*|p[0-9]*|_)'|LocalShadow: Variable '(v[0-9]*|p[0-9]*)'`
@@ -663,26 +470,6 @@ mod tests {
         #[cfg(unix)]
         let status = std::os::unix::process::ExitStatusExt::from_raw(code << 8);
         std::process::Output { status, stdout: b"a.luau:1:1: SyntaxError: x".to_vec(), stderr: stderr.as_bytes().to_vec() }
-    }
-
-    /// `goto` and `::label::` count only as code, not inside strings or comments.
-    #[test]
-    fn goto_in_strings_and_comments_is_not_code() {
-        for source in [
-            "print(\"goto\")",
-            "return \"::x::\"",
-            "return 'goto'",
-            "-- goto label\nprint(1)",
-            "--[[ goto ::x:: ]] print(1)",
-            "local s = [==[goto x ::y::]==]",
-            "print(`a{\"goto\"}b{({1})[1]}`)",
-            "print(\"a\\\"goto\")",
-        ] {
-            assert!(!has_goto(source), "{source}");
-        }
-        for source in ["goto continue_1", "do end ::label_1::", "print('x') goto y", "local s = \"a\" goto z"] {
-            assert!(has_goto(source), "{source}");
-        }
     }
 
     /// A checker that crashed or refused its arguments validated nothing.
