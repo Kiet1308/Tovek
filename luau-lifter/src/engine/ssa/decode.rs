@@ -1,7 +1,6 @@
 //! Words to operations. What Luau writes as one step becomes one operation.
 
 use super::{kinds::USUAL, *};
-pub(in crate::engine) use crate::instruction::Word;
 
 /// The call a FASTCALL stands for, while the words between them are read.
 #[derive(Clone, Copy)]
@@ -45,7 +44,7 @@ impl Builder<'_, '_> {
     /// whether it moves control. `fast`: the call a fast path was read for.
     pub(super) fn decode(&self, pc: u32, jump: Option<&Jump>, fast: &mut Option<Fast>) -> Op {
         let code = self.ir.code;
-        let word = Word::from(code[pc as usize]);
+        let word = code[pc as usize];
         let usual = USUAL[word.code as usize];
         let mut op = Op {
             pc: Pc(pc),
@@ -84,10 +83,10 @@ impl Builder<'_, '_> {
                 }
             }
             LOP_NAMECALL | LOP_NAMECALLUDATA => {
-                op.end.0 += 1 + u32::from(opcode(code[op.end.index()]).has_aux());
+                op.end.0 += 1 + u32::from(code[op.end.index()].code.has_aux());
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
-                let captures = code[op.end.index()..].iter().take_while(|&&word| opcode(word) == LOP_CAPTURE);
+                let captures = code[op.end.index()..].iter().take_while(|&&word| word.code == LOP_CAPTURE);
                 op.end.0 += captures.count() as u32;
             }
             // Every other one is a jump of its own.
@@ -116,7 +115,7 @@ impl Builder<'_, '_> {
     pub(super) fn fast(&self, pc: u32, first: u32, word: Word) -> Option<Fast> {
         let code = self.ir.code;
         let call = pc + 1 + u32::from(word.c);
-        let plain = Word::from(*code.get(call as usize)?);
+        let plain = *code.get(call as usize)?;
         if !matches!(plain.code, LOP_CALL | LOP_CALLFB) {
             return None;
         }
@@ -130,7 +129,7 @@ impl Builder<'_, '_> {
         let fast = Fast { call, builtin, base: plain.a, operands, count };
         let (mut at, mut loaded) = (first, false);
         while at < call {
-            let next = Word::from(code[at as usize]);
+            let next = code[at as usize];
             let callee = next.a == plain.a;
             let fits = match next.code {
                 LOP_GETIMPORT | LOP_GETGLOBAL | LOP_GETUPVAL => callee && !loaded,

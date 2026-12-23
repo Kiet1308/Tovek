@@ -525,6 +525,11 @@ impl Tree {
         }
     }
 
+    /// An expression no line tells anything of.
+    pub fn add(&mut self, expr: Expr) -> Id {
+        self.push(expr, Lines::default())
+    }
+
     /// Calls `visit` with every operand of an expression, in the order they
     /// are evaluated.
     pub fn operands(&self, id: Id, visit: &mut impl FnMut(Id)) {

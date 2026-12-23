@@ -244,11 +244,43 @@ fn textual(name: &str) -> bool {
     )
 }
 
+/// Names of what is compared with no text.
+fn is_thing(name: &str) -> bool {
+    matches!(
+        name,
+        "button"
+            | "callback"
+            | "character"
+            | "child"
+            | "config"
+            | "data"
+            | "fn"
+            | "frame"
+            | "humanoid"
+            | "instance"
+            | "items"
+            | "list"
+            | "model"
+            | "object"
+            | "options"
+            | "parent"
+            | "part"
+            | "player"
+            | "props"
+            | "self"
+            | "sound"
+            | "tool"
+            | "track"
+    )
+}
+
 /// What the uses of a variable prove it to be, whatever its name.
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
     Nothing,
     Number,
+    /// Compared with one.
+    Text,
     /// It has fields, or is an Instance. `named`: with a word for what kind of
     /// thing already.
     Thing {
@@ -280,6 +312,7 @@ impl Poll {
         let fits = match self.kind {
             Known::Nothing => true,
             Known::Number => numeric,
+            Known::Text => (!numeric || neutral(name)) && !is_thing(name),
             Known::Thing { named } => (!numeric || name == "value" && !named) && !textual(name),
         };
         if !fits {
@@ -334,6 +367,8 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
                 Known::Thing { named: !free }
             } else if namer.census.uses(local).iter().any(|&used| namer.reckons(used)) {
                 Known::Number
+            } else if namer.census.uses(local).iter().any(|&used| used.kind == Kind::Operand && namer.meets_a_text(used)) {
+                Known::Text
             } else {
                 Known::Nothing
             },

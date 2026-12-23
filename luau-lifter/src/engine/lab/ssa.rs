@@ -98,7 +98,7 @@ fn graph(ir: &ssa::Ir) -> String {
 fn native(bytecode: &[u8], key: u8) -> Result<String, String> {
     let read = |named: bool| match Input::read(bytecode, key, Default::default()) {
         Ok(Input::Program(program)) => {
-            let mut chunk = program.into_chunk();
+            let mut chunk = program.chunk;
             if !named {
                 chunk.functions.iter_mut().for_each(|function| function.debug_locals.clear());
             }

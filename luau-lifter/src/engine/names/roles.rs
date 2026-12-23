@@ -18,6 +18,16 @@ fn callback_key(key: &str) -> bool {
         && ["on", "set"].iter().any(|verb| key.strip_prefix(verb).is_some_and(|rest| rest.starts_with(words::upper)))
 }
 
+/// What calls a function with each thing in a collection.
+fn goes_over(function: &str) -> bool {
+    matches!(
+        function,
+        "filter" | "map" | "forEach" | "each" | "some" | "every" | "any" | "all" | "find" | "findWhere" | "findIndex"
+            | "findLast" | "flatMap" | "filterMap" | "partition" | "Filter" | "Map" | "ForEach" | "Each" | "Some" | "Every"
+            | "Any" | "All" | "Find" | "FindIndex" | "Partition"
+    )
+}
+
 /// The things a type test can tell apart.
 fn tested_type(name: &str) -> u8 {
     match name {
@@ -237,6 +247,7 @@ impl<'t> Namer<'t> {
         let mut classes = Vec::new();
         let (mut optional, mut read, mut texts) = (0, 0, 0);
         let mut owners = Agreed::Unseen;
+        let (mut parent, mut like, mut one_of) = (false, Agreed::Unseen, Agreed::Unseen);
         for &used in self.census.uses(local) {
             shape.more = shape.more || parameter && !self.reckons(used);
             match used.kind {
@@ -281,6 +292,9 @@ impl<'t> Namer<'t> {
                 }
                 Kind::Key => shape.key = true,
                 Kind::Operand if self.meets_a_text(used) => texts += 1,
+                Kind::Operand if let Some(name) = self.met(used) => like.note(name),
+                // `items[key] = x`.
+                Kind::Item if let Expr::Index { base, .. } = self.tree.expr(used.node) => one_of.note(self.one_of(base)),
                 Kind::Operand if self.meets_a_vector(used) => {
                     shape.more = true;
                     best.offer("vector", 22);
@@ -328,6 +342,9 @@ impl<'t> Namer<'t> {
                     }
                 }
                 Kind::Argument => {
+                    if used.slot != 0 && self.callee(used.node) == Some(("table", "insert")) {
+                        one_of.note(self.one_of(self.arguments(used.node)[0]));
+                    }
                     let word = self.passed(local, used, &mut shape, &mut said, best);
                     if !word.is_empty() {
                         argument.note(word);
@@ -338,10 +355,8 @@ impl<'t> Namer<'t> {
                     if callback_key(key) && !used.has(THROUGH) {
                         said.callback.note(key.to_owned());
                     }
-                    // What a thing is the parent of says little of a variable
-                    // that holds it.
-                    if key == "Parent" && !parameter {
-                        best.offer("parent", 21);
+                    if key == "Parent" {
+                        parent = true;
                     } else if key != "__index" {
                         said.stored_under(key);
                     }
@@ -392,6 +407,11 @@ impl<'t> Namer<'t> {
             best.offer(name, 62);
         }
         self.classes(local, &classes, best);
+        if parent && said.stored == Agreed::Unseen && said.vague == Agreed::Unseen {
+            // What a thing is the parent of says little of a variable that
+            // holds it.
+            best.offer("parent", if parameter { 48 } else { 21 });
+        }
         if said.stored == Agreed::Unseen
             && let Some(name) = said.vague.on()
         {
@@ -399,6 +419,12 @@ impl<'t> Namer<'t> {
         }
         if let Some(name) = said.stored.on() {
             best.offer(name, 48);
+        }
+        if let Some(name) = one_of.on().flatten() {
+            best.offer(name, 35);
+        }
+        if let Some(name) = like.on() {
+            best.offer(name, 33);
         }
         // A name of something is no Instance, whatever else is said of it.
         if let Some(word) = argument.on()
@@ -439,7 +465,9 @@ impl<'t> Namer<'t> {
             }
         }
         if texts > 1 {
-            best.offer("kind", 19);
+            // What a call answers is no kind of thing.
+            let answer = matches!(self.is(binding.only), Is::Call { .. } | Is::Method { .. });
+            best.offer(if answer { "result" } else { "kind" }, 19);
         }
         if best.rank() < TYPE
             && let Some(word) = self.type_word(local)
@@ -468,7 +496,7 @@ impl<'t> Namer<'t> {
                     }
                     &[]
                 }
-                "Create" if count == 3 && own::tweens(self, object) => &["instance", "tweenInfo", "goal"],
+                "Create" if count == 3 && own::tweens(self, used.node, object) => &["instance", "tweenInfo", "goal"],
                 name => {
                     // `label:SetColor(x)`.
                     if count == 1
@@ -565,11 +593,37 @@ impl<'t> Namer<'t> {
     }
 
     /// `x == "Sword"`.
-    fn meets_a_text(&self, used: Use) -> bool {
+    pub(super) fn meets_a_text(&self, used: Use) -> bool {
         let Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right } = self.tree.expr(used.node) else {
             return false;
         };
         matches!(self.bare(if used.slot == 0 { right } else { left }), Expr::String(_))
+    }
+
+    /// `x == input.KeyCode`, `x == Enum.KeyCode.E`: a key code.
+    fn met(&self, used: Use) -> Option<String> {
+        let Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right } = self.tree.expr(used.node) else {
+            return None;
+        };
+        let other = if used.slot == 0 { right } else { left };
+        let key = match self.is(other) {
+            Is::Field { base, key } => match self.is(base) {
+                Is::Field { base, key } if self.is(base) == Is::Global("Enum") => key,
+                _ if self.is_handle(base) => return None,
+                _ => key,
+            },
+            Is::Method { name: "GetAttribute", .. } => self.string(self.argument(other, 0)?)?,
+            _ => return None,
+        };
+        words::of_key(key).ok()
+    }
+
+    /// What one of the things in a collection is called.
+    fn one_of(&self, collection: Id) -> Option<String> {
+        let many = own::collection(self, collection).filter(|many| !words::bare_collection(many))?;
+        // `cleanupTable` holds no cleanup.
+        let of_many = |one: &str| words::plural(one).is_some_and(|all| many.to_ascii_lowercase().contains(&all.to_ascii_lowercase()));
+        words::element(&many).filter(|one| !super::weak(one) && of_many(one))
     }
 
     /// `x + Vector3.new(...)`.
@@ -702,7 +756,8 @@ impl<'t> Namer<'t> {
         } else if words::steps(name) && parameters.last() == Some(&local) && (shape.added || self.scales(local)) {
             best.offer("dt", 36);
         } else if words::eases(name) && (alone || self.is_share(local)) {
-            best.offer("t", 36);
+            // Everybody calls it that, whatever is passed.
+            best.offer("t", if alone { 36 } else { 45 });
         } else if shape.added {
             best.offer("amount", 30);
         } else if alone {
@@ -766,7 +821,7 @@ impl<'t> Namer<'t> {
             let maker = match self.tree.expr(call) {
                 Expr::Method { name, .. } => self.text(name),
                 Expr::Call { callee, .. } => match self.is(callee) {
-                    Is::Field { base, key: "sort" } if self.is(base) == Is::Global("table") => {
+                    Is::Field { key: "sort", .. } => {
                         if let Some(word) = ["a", "b"].get(index) {
                             best.offer(*word, 45);
                         }
@@ -777,6 +832,18 @@ impl<'t> Namer<'t> {
                 },
                 _ => "",
             };
+            // `List.filter(players, function(player)`.
+            if index == 0
+                && slot != 0
+                && matches!(self.tree.expr(call), Expr::Call { .. })
+                && goes_over(maker)
+                && let Some(one) = own::collection(self, self.arguments(call)[0])
+            {
+                match words::bare_collection(&one) {
+                    true => best.offer("item", 26),
+                    false => best.own(words::element(&one).map(|name| Own { name: name.into(), rank: 46, noun: true })),
+                }
+            }
             let words: &[&str] = match maker {
                 "Computed" => &["use", "scope"],
                 "ForPairs" => &["use", "scope", "key", "value"],

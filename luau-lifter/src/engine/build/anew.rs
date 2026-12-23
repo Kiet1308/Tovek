@@ -45,7 +45,7 @@ pub(super) fn once(tree: &mut Tree, again: &mut Vec<FnId>) {
         let local = Local(tree.locals.len() as u32);
         tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });
         places.iter().for_each(|place| tree.exprs[place.index()] = Expr::Local(local));
-        let value = tree.push(Expr::Function(function), Lines::default());
+        let value = tree.add(Expr::Function(function));
         tree.args.push(value);
         tree.bindings.push(local);
         let last = |all: usize| List { start: all as u32 - 1, len: 1 };
@@ -65,7 +65,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     }
     let made = |tree: &Tree, function: &Function| {
         let home = ProtoId(tree.functions[function.parent.index()].proto);
-        program.function(home).instructions.get(function.pc as usize).map(|&word| program::opcode(word))
+        program.function(home).instructions.get(function.pc as usize).map(|word| word.code)
     };
     let full = program.chunk.functions.iter().any(|function| function.has_debug_info);
     // By function: whether Luau makes one object of it as the output stands.
@@ -155,7 +155,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
         if values.is_empty() || !tree.bindings[names.range()].iter().any(|local| apart.contains(local)) {
             continue;
         }
-        let targets: Vec<Id> = names.range().map(|name| tree.push(Expr::Local(tree.bindings[name]), Lines::default())).collect();
+        let targets: Vec<Id> = names.range().map(|name| tree.add(Expr::Local(tree.bindings[name]))).collect();
         let targets = {
             tree.args.extend(&targets);
             List { start: tree.args.len() as u32 - names.len, len: names.len }
@@ -166,7 +166,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     // Luau folded what the function did with the variable, all of it: then
     // nothing but this says that it has one.
     for (function, local) in named {
-        let value = tree.push(Expr::Local(local), Lines::default());
+        let value = tree.add(Expr::Local(local));
         tree.args.push(value);
         tree.bindings.push(Local(tree.locals.len() as u32));
         tree.locals.push(Variable { register: u8::MAX, ..Variable::default() });

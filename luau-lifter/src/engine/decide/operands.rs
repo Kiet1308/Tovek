@@ -7,7 +7,7 @@ use super::{Act, LiteralId, Operands, Plan};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Ops, ssa::*},
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::*,
 };
 
@@ -232,10 +232,10 @@ fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
 pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
     match (ir.op(reader).code, ir.word(reader)) {
         _ if ir.op(reader).form != Form::Plain => None,
-        (LOP_CALL, Instruction::BC { a, .. }) => Some((a, 0)),
-        (LOP_NAMECALL, Instruction::BC { a, .. }) => Some((a.saturating_add(2), 1)),
-        (LOP_CONCAT, Instruction::BC { b, .. }) => Some((b, 0)),
-        (LOP_SETLIST, Instruction::BC { b, .. }) => Some((b, 1)),
+        (LOP_CALL, Word { a, .. }) => Some((a, 0)),
+        (LOP_NAMECALL, Word { a, .. }) => Some((a.saturating_add(2), 1)),
+        (LOP_CONCAT, Word { b, .. }) => Some((b, 0)),
+        (LOP_SETLIST, Word { b, .. }) => Some((b, 1)),
         _ => None,
     }
 }

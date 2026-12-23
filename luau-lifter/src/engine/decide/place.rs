@@ -9,7 +9,7 @@ use super::{
     order::*,
     *,
 };
-use crate::{builtins, deserializer::constant::Constant, instruction::Instruction, op_code::OpCode::*};
+use crate::{builtins, deserializer::constant::Constant, instruction::Word, op_code::OpCode::*};
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -470,7 +470,7 @@ impl Walk<'_, '_> {
 
     /// The last name of an import.
     fn import(&self, load: OpId) -> Option<&[u8]> {
-        let Instruction::AD { aux: path, .. } = self.ir.word(load) else { return None };
+        let path = self.ir.word(load).aux;
         let index = path >> [0, 20, 10, 0][(path >> 30) as usize] & 1023;
         match self.ir.constants.get(index as usize) {
             Some(&Constant::String(name)) => self.program.string(name),
@@ -530,7 +530,7 @@ pub(super) fn gives_one(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool 
 
 /// The library function an import is, if nobody can change it.
 pub(super) fn library<'a>(program: &Program<'a>, ir: &Ir<'_>, load: OpId) -> Option<builtins::Path<'a>> {
-    let Instruction::AD { op_code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
+    let Word { code: LOP_GETIMPORT, aux: path, .. } = ir.word(load) else { return None };
     if !program.fixed_import(program.function(ir.proto()), path) {
         return None;
     }

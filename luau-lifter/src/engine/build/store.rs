@@ -1,7 +1,7 @@
 //! Operations that are statements, and values that go to variables.
 
 use super::*;
-use crate::instruction::Instruction;
+use crate::instruction::Word;
 
 impl Builder<'_, '_> {
     /// Says what an operation says in the program.
@@ -205,7 +205,7 @@ impl Builder<'_, '_> {
             }
             // A statement stands between the items and their table.
             LOP_SETLIST => {
-                let Instruction::BC { aux: first, .. } = self.ir.word(id) else { unreachable!("a SETLIST") };
+                let first = self.ir.word(id).aux;
                 for at in 1..op.reads.len() {
                     let value = self.read(id, at);
                     let base = self.read(id, 0);

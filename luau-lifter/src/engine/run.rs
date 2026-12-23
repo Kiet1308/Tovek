@@ -8,7 +8,7 @@ use super::{
     CallFrames, build, calls, check, decide,
     lab::stages::{Stage, timed},
     names, print,
-    program::Program,
+    program::{Facts, Program},
     report::{Origins, Seen},
     schedule,
     ssa::{self, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
@@ -189,8 +189,8 @@ fn copied(
 }
 
 /// The source of a chunk.
-pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
-    let program = timed(Stage::Facts, || Program::new(chunk, settings.key, settings.replaceable));
+pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
+    let program = timed(Stage::Facts, || Program::with(chunk, facts, settings.key, settings.replaceable));
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
@@ -202,8 +202,14 @@ pub(in crate::engine) fn source(chunk: &Chunk, settings: &Settings, work: &mut W
 
 /// The same source, and all that [`super::report`] tells of it. `brief`:
 /// with short comments.
-pub(in crate::engine) fn seen(chunk: &Chunk, settings: &Settings, brief: bool, work: &mut Workspace) -> Result<Seen, Stop> {
-    let program = Program::new(chunk, settings.key, settings.replaceable);
+pub(in crate::engine) fn seen(
+    chunk: &Chunk,
+    facts: Facts,
+    settings: &Settings,
+    brief: bool,
+    work: &mut Workspace,
+) -> Result<Seen, Stop> {
+    let program = Program::with(chunk, facts, settings.key, settings.replaceable);
     let mut origins = Origins::default();
     let (tree, names) = named(&program, settings, work, Some(&mut origins))?;
     let spelling = spelling(&program, settings, &tree, &names);

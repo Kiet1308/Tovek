@@ -249,7 +249,7 @@ impl Namer<'_> {
             // Only the head of a script spells `Humanoid` like that.
             let name = self.pool.str(named.name);
             let name = if words::constant(name) {
-                no_constant(name)
+                words::no_constant(name)
             } else if self.kept_spelling(local).is_some() {
                 words::camel(name)
             } else {
@@ -259,7 +259,7 @@ impl Namer<'_> {
         }
         let own = own::name(self, value).filter(|own| own.noun && !says_nothing(&own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
-        let name = if words::constant(&own.name) { no_constant(&own.name).map(Into::into) } else { None };
+        let name = if words::constant(&own.name) { words::no_constant(&own.name).map(Into::into) } else { None };
         Some(Named { name: self.pool.word(name.unwrap_or(own.name)), rank, noun: own.noun, why: Reason::Call })
     }
 
@@ -397,11 +397,10 @@ impl<'t> Values<'t> for Filled<'_, 't> {
     fn behind(&self, variable: Id) -> Option<Id> {
         self.namer.behind(variable)
     }
-}
 
-/// `MAX_SPEED` as the name of something that is not always the same.
-fn no_constant(name: &str) -> Option<String> {
-    words::camel(&name.to_ascii_lowercase().split('_').map(words::capitalized).collect::<String>())
+    fn same(&self, one: Id, other: Id) -> bool {
+        self.namer.same(one, other)
+    }
 }
 
 /// Names that say something only where they stand. `v` of `item.v` would look
