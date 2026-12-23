@@ -7,7 +7,7 @@ use super::{
     Agreed, Best, Namer,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
-    uses::{self, BREAKS, DECLARED, Home, Kind, LATER, LOOP, RESULT, THROUGH, Use, any},
+    uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Unary};
