@@ -527,11 +527,7 @@ impl Tree {
 
     /// An expression no line tells anything of.
     pub fn add(&mut self, expr: Expr) -> Id {
-        self.exprs.push(expr);
-        if !self.expr_lines.is_empty() {
-            self.expr_lines.push(Lines::default());
-        }
-        Id(self.exprs.len() as u32 - 1)
+        self.push(expr, Lines::default())
     }
 
     /// Calls `visit` with every operand of an expression, in the order they
