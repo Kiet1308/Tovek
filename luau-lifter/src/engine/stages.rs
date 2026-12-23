@@ -6,7 +6,6 @@
 #[derive(Clone, Copy, Debug)]
 pub(in crate::engine) enum Stage {
     Read,
-    Validate,
     Facts,
     Calls,
     Values,
@@ -41,7 +40,7 @@ mod on {
         sync::atomic::{AtomicU64, Ordering::Relaxed},
     };
 
-    const ALL: [Stage; 10] = [Read, Validate, Facts, Calls, Values, Decide, Check, Build, Names, Print];
+    const ALL: [Stage; 9] = [Read, Facts, Calls, Values, Decide, Check, Build, Names, Print];
     static CYCLES: [AtomicU64; ALL.len()] = [const { AtomicU64::new(0) }; ALL.len()];
     thread_local! { static NOW: Cell<(Option<Stage>, u64)> = const { Cell::new((None, 0)) }; }
 
@@ -63,7 +62,7 @@ mod on {
         done
     }
 
-    pub(in crate::engine::lab) fn report() -> String {
+    pub(in crate::engine) fn report() -> String {
         let of = |stage: Stage| (stage, CYCLES[stage as usize].swap(0, Relaxed) / 1_000_000);
         let all = ALL.map(of);
         let each: String = all.iter().map(|(stage, cycles)| format!(", {stage:?} {cycles}")).collect();

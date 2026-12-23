@@ -131,6 +131,15 @@ struct Cell {
     written: Last,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Taken {
+    Never,
+    Copied,
+    /// With its variable, which something stores in: Luau copies no function
+    /// that is in one, and the name may mean another function by then.
+    Shared,
+}
+
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
@@ -145,9 +154,11 @@ pub(super) struct Side<'a> {
     /// passes it for stand right behind it, and the end of those.
     below: OnceCell<Vec<(u32, u32)>>,
     /// By value: see [`Self::captured`].
-    captured: OnceCell<Vec<bool>>,
+    captured: OnceCell<Vec<Taken>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
+    /// By operation: whether it runs while the items of a list are made.
+    listed: OnceCell<Vec<bool>>,
 }
 
 impl<'a> Side<'a> {
@@ -165,7 +176,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new() }
+        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -271,7 +282,12 @@ impl<'a> Side<'a> {
             _ if op.form == Form::Dead || !self.ir.block(op.block).live => false,
             LOP_CALL => !self.quiet(id),
             LOP_NAMECALL | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORGLOOP => true,
-            _ => false,
+            // Only what is in a metatable, which globals and lists have none of.
+            LOP_GETIMPORT | LOP_GETGLOBAL | LOP_SETGLOBAL | LOP_SETLIST | LOP_NEWCLASSMEMBER => false,
+            // Lines prove that it is a copy. There Luau itself reads a variable
+            // of the caller behind such an operation that the function reads
+            // before it.
+            _ => !self.program.lines_tell() && matches!(op.effect, Effect::Lookup | Effect::Store | Effect::Dynamic),
         }
     }
 
@@ -286,7 +302,7 @@ impl<'a> Side<'a> {
             return !matches!(builtin, 1 | 63 | PCALL | XPCALL);
         }
         let Some(maker) = self.ir.maker(self.ir.operands(id)[0]) else { return false };
-        let word = Word::from(self.ir.word(maker));
+        let word = self.ir.word(maker);
         if word.code != LOP_GETIMPORT {
             return false;
         }
@@ -374,6 +390,35 @@ impl<'a> Side<'a> {
         (now != self.noise(made)).then_some(now)
     }
 
+    /// Whether an operation runs between the items of a list, where no
+    /// statement can stand.
+    pub fn in_list(&self, id: OpId) -> bool {
+        self.listed.get_or_init(|| {
+            let ir = &self.ir;
+            let mut ends = vec![0; ir.ops.len()];
+            for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| ir.op(op).code == LOP_SETLIST) {
+                if let Some(table) = ir.maker(ir.operands(op)[0]) {
+                    ends[table.index()] = op.0;
+                }
+            }
+            let mut end = 0;
+            ends.iter().zip(0..).map(|(&last, op)| {
+                end = end.max(last);
+                op < end
+            }).collect()
+        })[id.index()]
+    }
+
+    /// Whether an operation stores in a shared variable there: the compiler
+    /// put a function in place of its call.
+    pub fn stores_in_list(&self, id: OpId) -> bool {
+        let written = self.ir.op(id).writes;
+        written.len() == 1
+            && self.shares()
+            && self.shared(self.ir.values[written.start as usize].reg, self.before(id))
+            && self.in_list(id)
+    }
+
     /// What a register that closures share holds at some point: a value, or
     /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
@@ -408,13 +453,26 @@ impl<'a> Side<'a> {
         (start..end).contains(&below[then_block.index()].0)
     }
 
-    /// Whether some closure of the function has a value.
-    pub fn captured(&self, value: ValueId) -> bool {
+    /// Whether the scope of what an operation makes may reach to another one: a
+    /// variable of a loop is not there behind it.
+    pub fn reaches(&self, made: OpId, to: OpId) -> bool {
+        let around = self.around();
+        let block = self.ir.op(made).block;
+        let head = |block: BlockId| self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
+        let lasting = if head(block) { block.0 } else { around[block.index()] };
+        let within = |&at: &u32| (around[at as usize] != NONE).then_some(around[at as usize]);
+        lasting == NONE || std::iter::successors(Some(self.ir.op(to).block.0), within).any(|at| at == lasting)
+    }
+
+    /// How the closures of the function have a value.
+    pub fn captured(&self, value: ValueId) -> Taken {
         self.captured.get_or_init(|| {
-            let mut captured = vec![false; self.ir.values.len()];
+            let mut captured = vec![Taken::Never; self.ir.values.len()];
             for capture in &self.ir.captures {
-                if let Capture::Value(value) | Capture::Shared(value) = *capture {
-                    captured[value.index()] = true;
+                match *capture {
+                    Capture::Value(value) => captured[value.index()] = Taken::Copied,
+                    Capture::Shared(value) => captured[value.index()] = Taken::Shared,
+                    Capture::Parent(_) => {}
                 }
             }
             captured
@@ -496,7 +554,7 @@ impl<'a> Side<'a> {
 
     pub fn question(&self, id: OpId) -> Option<Question> {
         let op = self.ir.op(id);
-        let word = Word::from(self.ir.word(id));
+        let word = self.ir.word(id);
         let (asks, holds) = match op.code {
             LOP_JUMPIF => (Ask::Truth, true),
             LOP_JUMPIFNOT => (Ask::Truth, false),

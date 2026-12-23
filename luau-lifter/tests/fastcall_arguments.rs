@@ -1,10 +1,8 @@
-//! Open builtin arguments print as the source wrote them.
+//! Arguments of a library call that spread print as the source wrote them:
+//! `table.insert(out, s:rep(n))`.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g0 --fflags=false fastcall_arguments.luau`.
-//! Its spreading `:rep` call runs before the FASTCALL fallback loads
-//! `table.insert`, which is how Luau compiles `table.insert(out, s:rep(n))`
-//! itself, so that spelling recompiles to the same order at this level.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/fastcall_arguments.luaubc");
 

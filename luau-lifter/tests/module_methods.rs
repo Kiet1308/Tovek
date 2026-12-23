@@ -1,11 +1,8 @@
-//! A module's methods read as `function M:m()` even while it is a constructor.
+//! The methods of a module read `function M:m()`, also where Luau made the module one
+//! constructor: `return { RemoteEvent = function(_, name) ... end, ... }`.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false module_methods.luau`.
-//! At -O2 the module is still `return { RemoteEvent = function(_, name) ...,
-//! Connect = function(p, ...) p:RemoteEvent(name) ... }` when methods are
-//! recovered; only `Prefix.m = function` definitions were considered, so
-//! RbxUtil `Net:Connect` printed as `Module.Connect(object, ...)`.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/module_methods.luaubc");
 

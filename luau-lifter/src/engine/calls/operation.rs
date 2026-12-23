@@ -66,29 +66,30 @@ impl<'a> Compare<'_, 'a, '_> {
 
     /// Whether the next operation of the caller has the operands of this one.
     /// Takes nothing back if not.
-    fn matches(&mut self, op: OpId, spot: Spot) -> Option<()> {
-        let swapped = self.swapped(op, spot.next);
-        for index in 0..operands(self.helper, op) {
-            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, index ^ usize::from(swapped)));
+    /// `entries`: its operands.
+    fn matches(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<()> {
+        let swapped = self.swapped(op, entries, spot.next);
+        for (index, &entry) in entries.iter().enumerate() {
+            let seen = self.seen(spot.next, index ^ usize::from(swapped));
             self.unify(entry, seen)?;
         }
         Some(())
     }
 
     /// Of two numbers the compiler puts the constant behind: `0 + x` is `x + 0`.
-    fn swapped(&self, op: OpId, theirs: OpId) -> bool {
+    fn swapped(&self, op: OpId, entries: &[Entry<'a>], theirs: OpId) -> bool {
         let codes = (self.helper.ir.op(op).code, self.caller.ir.op(theirs).code);
         matches!(codes, (LOP_ADD, LOP_ADDK) | (LOP_MUL, LOP_MULK))
-            && self.constant(self.resolve(self.operand(op, 0)))
-            && !self.constant(self.resolve(self.operand(op, 1)))
+            && self.constant(entries[0])
+            && !self.constant(entries[1])
             // Without lines somebody may have written it like that.
             && (!self.caller.ir.lines.is_empty()
                 || self.caller.ir.value(self.caller.ir.operands(theirs)[0]).kind == Kind::Number)
     }
 
-    fn could_match(&mut self, op: OpId, spot: Spot) -> bool {
+    fn could_match(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> bool {
         let mark = self.mark();
-        let matches = self.matches(op, spot).is_some();
+        let matches = self.matches(op, entries, spot).is_some();
         self.undo(mark);
         matches
     }
@@ -176,16 +177,18 @@ impl<'a> Compare<'_, 'a, '_> {
             && key(self.caller, spot.next) == key(self.helper, op);
         if same {
             let mark = self.mark();
-            let matches = self.same_test(op, asks, spot).is_some();
+            let matches = self.same_test(op, asks, entries, spot).is_some();
             if matches && folds && assume.is_none() {
                 // It may as well be another one, behind the copy.
                 self.undo(mark);
                 return Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)]));
             }
-            if matches && question.value.is_none() {
-                return self.part(op, spot);
-            }
             if matches {
+                self.synchronize(op, spot)?;
+                let spot = Spot { cells: self.after_noise(spot), ..spot };
+                if question.value.is_none() {
+                    return self.part(op, spot);
+                }
                 let entry = self.made(spot.next, 0);
                 self.write(op, 0, entry);
                 return self.pass(op, spot).map(Turn::On);
@@ -208,9 +211,9 @@ impl<'a> Compare<'_, 'a, '_> {
     }
 
     /// The compiler puts the constant of `==` last, wherever the source has it.
-    fn same_test(&mut self, op: OpId, asks: Ask, spot: Spot) -> Option<()> {
+    fn same_test(&mut self, op: OpId, asks: Ask, entries: &[Entry<'a>], spot: Spot) -> Option<()> {
         let mark = self.mark();
-        if self.matches(op, spot).is_some() {
+        if self.matches(op, entries, spot).is_some() {
             return Some(());
         }
         self.undo(mark);
@@ -218,8 +221,8 @@ impl<'a> Compare<'_, 'a, '_> {
             return None;
         }
         for index in 0..2 {
-            let (entry, seen) = (self.operand(op, index), self.seen(spot.next, 1 - index));
-            if self.unify(entry, seen).is_none() {
+            let seen = self.seen(spot.next, 1 - index);
+            if self.unify(entries[index], seen).is_none() {
                 self.undo(mark);
                 return None;
             }
@@ -257,7 +260,7 @@ impl<'a> Compare<'_, 'a, '_> {
                 return self.next_round(op, spot);
             }
             LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT | LOP_FORNLOOP | LOP_FORGLOOP => {
-                return if same { self.around(op, spot) } else { None };
+                return if same { self.around(op, entries, spot) } else { None };
             }
             LOP_NEWCLOSURE | LOP_DUPCLOSURE => {
                 if !same {
@@ -290,7 +293,7 @@ impl<'a> Compare<'_, 'a, '_> {
         if !same {
             return None;
         }
-        self.matches(op, spot)?;
+        self.matches(op, entries, spot)?;
         self.finish_operation(op, spot)
     }
 
@@ -345,8 +348,8 @@ impl<'a> Compare<'_, 'a, '_> {
     }
 
     /// The header of a `for` or its step.
-    fn around(&mut self, op: OpId, spot: Spot) -> Option<Turn> {
-        self.matches(op, spot)?;
+    fn around(&mut self, op: OpId, entries: &[Entry<'a>], spot: Spot) -> Option<Turn> {
+        self.matches(op, entries, spot)?;
         self.synchronize(op, spot)?;
         let writes = self.helper.ir.op(op).writes.len();
         if writes != self.caller.ir.op(spot.next).writes.len() {
@@ -402,14 +405,14 @@ impl<'a> Compare<'_, 'a, '_> {
                     _ => known(first),
                 };
                 if let Some(truth) = self.truth(first) {
-                    return if same && self.could_match(op, spot) { None } else { done(self, result(truth)) };
+                    return if same && self.could_match(op, entries, spot) { None } else { done(self, result(truth)) };
                 }
                 let assume = self.now.assume.take();
                 if let Entry::Parameter(at) = first
                     && self.open(first)
                     && assume != Some(Assume::Same)
                 {
-                    if assume.is_none() && same && self.could_match(op, spot) {
+                    if assume.is_none() && same && self.could_match(op, entries, spot) {
                         return Some(Some(self.fork(op, spot, &[(0, Assume::Same), (1, Assume::Folded)])));
                     }
                     return Some(Some(self.fork(op, spot, &Self::either(at))));
@@ -433,7 +436,7 @@ impl<'a> Compare<'_, 'a, '_> {
         {
             return None;
         }
-        if assume.is_none() && same && self.could_match(op, spot) {
+        if assume.is_none() && same && self.could_match(op, entries, spot) {
             if entries.iter().all(|&entry| self.known(entry).is_some()) {
                 return None;
             }
@@ -750,7 +753,6 @@ impl<'a> Compare<'_, 'a, '_> {
                     let made = self.entry(self.helper.ir.operands(op)[0], self.helper.before(op));
                     matches!(made, Entry::Same(held) if self.made_at(held.value) == Some(place))
                 }
-                Callee::Own => false,
             },
             _ => match self.operand(op, 0) {
                 Entry::Function(slot) => self.functions.ours[usize::from(slot)] == Some(place),

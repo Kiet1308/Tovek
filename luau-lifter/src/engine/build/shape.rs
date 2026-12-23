@@ -62,6 +62,8 @@ const DEFAULT: u32 = 10;
 /// Guards join up to so many tests, and up to that many nodes.
 const JOINED: usize = 4;
 const JOINED_NODES: u32 = 48;
+/// The arms of one `if`.
+const ARMS: u32 = 960;
 
 impl Builder<'_, '_> {
     fn shaper(&mut self) -> Shaper<'_> {
@@ -562,8 +564,7 @@ impl Shaper<'_> {
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
-            self.tree.stmts.push(stmt);
-            self.tree.stmt_lines.push(lines);
+            self.tree.say(stmt, lines);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
@@ -663,7 +664,10 @@ impl Shaper<'_> {
     }
 
     fn write_arms(&mut self, arms: List) {
-        self.tree.arms.extend(self.arms[arms.range()].iter().rev());
+        match self.arms[arms.range()] {
+            [arm] => self.tree.arms.push(arm),
+            ref all => self.tree.arms.extend(all.iter().rev()),
+        }
     }
 
     /// Puts the statements of a closed block back to be looked at.
@@ -789,7 +793,7 @@ impl Shaper<'_> {
             return false;
         }
         for (at, values) in stores {
-            self.tree.stmts[at] = Stmt::Return(values);
+            self.tree.say_instead(at, Stmt::Return(values));
             self.closed[at].leaves = true;
         }
         self.done.remove(declared);
@@ -963,6 +967,10 @@ impl Shaper<'_> {
     /// Whether an `if` behind one all arms of which leave is its `elseif`.
     fn is_elseif(&self, draft: Draft, arms: List) -> bool {
         let Some(&Draft { stmt: Stmt::If { arms: above, .. }, span, .. }) = self.done.last() else { return false };
+        // Luau reads no more than a thousand arms of one `if`.
+        if above.len + arms.len > ARMS {
+            return false;
+        }
         let known = span.known() && draft.span.known();
         // No room for an `end` between them.
         if known && draft.span.first <= span.last && span.first != span.last {
@@ -1032,7 +1040,18 @@ impl Shaper<'_> {
         let Closed { span, .. } = self.closed[body.start as usize];
         let denied = matches!(self.tree.expr(test), Expr::Unary { op: Unary::Not, value }
             if matches!(self.tree.expr(value), Expr::And(_) | Expr::Or(_)));
-        if draft.size <= 2 && !denied && span.last - span.first <= SHORT {
+        // `not (a <= b)` is no way to say `a > b`; what goes on then is.
+        let compared = |id| matches!(self.tree.expr(id), Expr::Unary { op: Unary::Not, value }
+            if matches!(self.tree.expr(value), Expr::Binary { .. }));
+        let unordered = |tests: &[Id]| {
+            tests.iter().any(|&id| compared(id))
+                && tests.iter().all(|&id| compared(id) || negates_well(self.tree, id, self.no_nan))
+        };
+        let all = match self.tree.expr(test) {
+            Expr::And(list) => self.tree.list(list),
+            _ => &[test],
+        };
+        if draft.size <= 2 && !denied && !unordered(all) && span.last - span.first <= SHORT {
             return false;
         }
         let known = draft.span.known();
@@ -1083,6 +1102,10 @@ impl Shaper<'_> {
                 guards.push(0..1);
                 from = 1;
             }
+            if from < count && unordered(if known { &operands[from..] } else { all }) {
+                guards.push(from..count);
+                from = count;
+            }
         }
         if guards.is_empty() {
             return false;
@@ -1105,8 +1128,7 @@ impl Shaper<'_> {
             self.todo.push(rest);
         }
         let way = List { start: self.tree.stmts.len() as u32, len: 1 };
-        self.tree.stmts.push(Stmt::Continue);
-        self.tree.stmt_lines.push(Lines::default());
+        self.tree.say(Stmt::Continue, Lines::default());
         self.closed.push(Closed { span: Lines::default(), size: 1, leaves: true });
         for range in guards.into_iter().rev() {
             let test = part(self.tree, range);

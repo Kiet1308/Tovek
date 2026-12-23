@@ -1,16 +1,9 @@
-//! Return guards stay statements; one that returns whether its test holds is
-//! the test itself.
+//! A guard with a `return` stays a statement: `return c and a or b` would compile to
+//! one RETURN, and here are two. One that returns whether its test holds is the test
+//! itself: `return p < 1`.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g0 --fflags=false return_guard.luau`.
-//! Once the FASTCALL argument fold left nothing between the guard and the
-//! final `return`, SSA structuring fused the two RETURNs into
-//! `return v <= p2 and 1 or 1 + math.clamp(...)` (SkyGarden
-//! `PlantReplicator` `calculateScaleFactor`), and guards returning `true`
-//! then `false` into `return c and true or false` (SkyGarden
-//! `ItemDropFXClient`). `return c and a or b` compiles to a single RETURN,
-//! so a guard stays a statement, unless the test is a boolean: then
-//! `return p < 1` says all of it.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/return_guard.luaubc");
 

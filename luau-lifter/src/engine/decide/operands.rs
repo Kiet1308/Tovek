@@ -7,19 +7,19 @@ use super::{Act, LiteralId, Operands, Plan};
 use crate::{
     deserializer::constant::Constant,
     engine::{program::Ops, ssa::*},
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::*,
 };
 
 /// Bits of [`Operands::told`]: the value has its place in the frame of its
 /// reader.
 pub(super) const FRAMED: u8 = 1;
-/// Its one reader stands in the same block and is no copy and no `return`, and
-/// nothing about what makes it asks for a name.
+/// It is no copy, and its one reader stands in the same block and is neither a
+/// copy nor a `return`.
 pub(super) const CLOSE: u8 = 2;
+/// It is a variable of a `for`.
+pub(super) const COUNTS: u8 = 4;
 
-/// Operations whose results may ask for a name.
-const NAMED: Ops = Ops::of(&[LOP_MOVE, LOP_CALL, LOP_NAMECALL, LOP_NEWTABLE, LOP_DUPTABLE]);
 /// Copies are looked through, and what is returned has a place of its own.
 const APART: Ops = Ops::of(&[LOP_MOVE, LOP_RETURN]);
 /// Operations that take their operands from a row of registers.
@@ -87,7 +87,11 @@ impl Operands {
                 }
             }
             plan.acts[at] = match op.writes.len() {
-                _ if op.effect == Effect::Control || matches!(op.form, Form::For { .. }) => Act::Nothing,
+                _ if matches!(op.form, Form::For { .. }) => {
+                    self.told[op.writes.range()].fill(COUNTS);
+                    Act::Nothing
+                }
+                _ if op.effect == Effect::Control => Act::Nothing,
                 0 if open => Act::Place,
                 0 => nothing_made(op),
                 _ if !needed && op.effect == Effect::Call => Act::Statement,
@@ -157,10 +161,9 @@ impl Operands {
         match op.code {
             _ if self.forced[id] => Act::Store,
             LOP_MOVE if self.uses[id] == 1 && ir.values[id].joined == 0 => Act::Forward,
-            _ => {
-                if self.uses[id] == 1 && !NAMED.has(op.code) {
-                    let reader = ir.op(self.reader[id]);
-                    self.told[id] |= if reader.block == op.block && !APART.has(reader.code) { CLOSE } else { 0 };
+            code => {
+                if code != LOP_MOVE {
+                    self.tell(ir, op, id);
                 }
                 Act::Place
             }
@@ -172,6 +175,15 @@ impl Operands {
         let id = ir.op(table).writes.start as usize;
         self.uses[id] -= entries;
         self.force(ir, id);
+        self.tell(ir, ir.op(table), id);
+    }
+
+    /// See [`CLOSE`].
+    fn tell(&mut self, ir: &Ir<'_>, maker: &Op, value: usize) {
+        if self.uses[value] == 1 {
+            let reader = ir.op(self.reader[value]);
+            self.told[value] |= if reader.block == maker.block && !APART.has(reader.code) { CLOSE } else { 0 };
+        }
     }
 
     fn force(&mut self, ir: &Ir<'_>, id: usize) {
@@ -232,10 +244,10 @@ fn of_initializer(ir: &Ir<'_>, value: &Value, uses: u32, reader: OpId) -> bool {
 pub(super) fn frame(ir: &Ir<'_>, reader: OpId) -> Option<(u8, usize)> {
     match (ir.op(reader).code, ir.word(reader)) {
         _ if ir.op(reader).form != Form::Plain => None,
-        (LOP_CALL, Instruction::BC { a, .. }) => Some((a, 0)),
-        (LOP_NAMECALL, Instruction::BC { a, .. }) => Some((a.saturating_add(2), 1)),
-        (LOP_CONCAT, Instruction::BC { b, .. }) => Some((b, 0)),
-        (LOP_SETLIST, Instruction::BC { b, .. }) => Some((b, 1)),
+        (LOP_CALL, Word { a, .. }) => Some((a, 0)),
+        (LOP_NAMECALL, Word { a, .. }) => Some((a.saturating_add(2), 1)),
+        (LOP_CONCAT, Word { b, .. }) => Some((b, 0)),
+        (LOP_SETLIST, Word { b, .. }) => Some((b, 1)),
         _ => None,
     }
 }

@@ -5,9 +5,8 @@
 //! Its DUPTABLE (byte offset 26) copies constant 4, the template
 //! `{[k0] = k1, [k2] = k3}` whose first key index sits at byte 72. A template
 //! naming a later constant as a key, or a DUPTABLE copying a constant that is
-//! no template, loads in the VM but has no constructor that spells it: such a
-//! chunk is refused with a message, never by a panic in the lifter (which the
-//! web-server and the fuzzer reported as `panicked: ...`).
+//! no template, loads in the VM but no constructor spells it: such a chunk is
+//! refused with a message, never by a panic.
 
 use luau_lifter::{DecompileOptions, try_decompile_bytecode_artifact_with_diagnostics};
 

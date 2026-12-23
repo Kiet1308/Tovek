@@ -1,13 +1,9 @@
-//! A template placeholder filled through a temp key is not listed twice.
+//! DUPTABLE lists every key with a placeholder, and at -O0 the stores behind it go
+//! through a register for the key (`local v2 = "Velocity"; v[v2] = velocity`). They
+//! fill the placeholders: no key stands twice.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4 at -O0:
 //! `luau-compile --binary -O0 -g1 --fflags=false template_repeated_key.luau`.
-//! DUPTABLE lists every key with a `0` placeholder, and -O0 stores through a
-//! key register (`local v2 = "Velocity"; v[v2] = velocity`). The constructor
-//! took that store while its key was still the temp, so once the temp folded
-//! it read `{ Velocity = 0, ..., Velocity = velocity }`, and the leftover
-//! entry kept the next store (`MaxSpeed`) out of the constructor (RbxUtil
-//! `Spring.new`).
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/template_repeated_key.luaubc");
 

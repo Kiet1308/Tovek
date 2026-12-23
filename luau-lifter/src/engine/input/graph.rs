@@ -3,61 +3,35 @@
 //! in a single scan there. Forward edges go through an iterative graph walk.
 
 use crate::{
-    bytecode_validate::{Seen, set},
     deserializer::{self, constant::Constant, function::Function},
     engine::budget::Expansion,
-    instruction::Instruction,
+    instruction::Word,
     op_code::OpCode::{LOP_DUPCLOSURE, LOP_NEWCLOSURE},
 };
 
-const CLOSURES: u128 = set(&[LOP_NEWCLOSURE, LOP_DUPCLOSURE]);
-
-/// `seen`: what each of them has, if somebody looked.
-pub(crate) fn validate_graph(functions: &[Function], main: usize, seen: &[Seen]) -> Result<Expansion, String> {
-    let mut sizes = Vec::with_capacity(functions.len());
-    for (index, f) in functions.iter().enumerate() {
-        if f.functions.iter().all(|&id| id < index)
-            && let Some(size) = measure(f, &sizes, seen.get(index).is_none_or(|seen| seen.any(CLOSURES)))
-        {
-            sizes.push(size);
-        } else {
-            let order = postorder(functions, main)?;
-            sizes.resize(functions.len(), Expansion::default());
-            for id in order {
-                sizes[id] = measure(&functions[id], &sizes, true).ok_or_else(|| {
-                    format!("malformed prototype graph: unresolved child of {id}")
-                })?;
-            }
-            break;
-        }
+/// What each main function takes with all it makes, by the closures that are
+/// made in fact.
+pub(crate) fn validate_graph(functions: &[Function], main: usize) -> Result<Expansion, String> {
+    let mut sizes = vec![Expansion::default(); functions.len()];
+    for id in postorder(functions, main)? {
+        sizes[id] = measure(&functions[id], &sizes).ok_or_else(|| {
+            format!("malformed prototype graph: unresolved child of {id}")
+        })?;
     }
-    sizes.get(main).copied().ok_or_else(|| {
-        format!(
-            "malformed prototype graph: main prototype {main} is outside {} prototypes",
-            functions.len()
-        )
-    })
+    Ok(sizes[main])
 }
 
-fn measure(f: &Function, costs: &[Expansion], closures: bool) -> Option<Expansion> {
+fn measure(f: &Function, costs: &[Expansion]) -> Option<Expansion> {
     let mut accumulated = Expansion {
         words: f.instructions.len(),
         instances: 1,
         depth: 1,
     };
-    for instruction in f.instructions.iter().take(if closures { usize::MAX } else { 0 }) {
+    for instruction in &f.instructions {
         let child = match *instruction {
-            Instruction::AD {
-                op_code: LOP_NEWCLOSURE,
-                d,
-                ..
-            } => *f.functions.get(d as usize)?,
-            Instruction::AD {
-                op_code: LOP_DUPCLOSURE,
-                d,
-                ..
-            } => {
-                let Constant::Closure(child) = f.constants.get(d as usize)? else {
+            Word { code: LOP_NEWCLOSURE, .. } => *f.functions.get(instruction.d() as usize)?,
+            Word { code: LOP_DUPCLOSURE, .. } => {
+                let Constant::Closure(child) = f.constants.get(instruction.d() as usize)? else {
                     return None;
                 };
                 *child
@@ -94,16 +68,14 @@ fn postorder(
             adjacency[parent].push(child);
         }
         for instruction in &function.instructions {
-            let crate::instruction::Instruction::AD { op_code, d, .. } = instruction else {
-                continue;
-            };
+            let (op_code, d) = (instruction.code, instruction.d());
             if !matches!(
                 op_code,
                 crate::op_code::OpCode::LOP_NEWCLOSURE | crate::op_code::OpCode::LOP_DUPCLOSURE
             ) {
                 continue;
             }
-            let index = usize::try_from(*d).map_err(|_| {
+            let index = usize::try_from(d).map_err(|_| {
                 format!(
                     "malformed prototype graph: prototype {parent} has negative {op_code:?} index {d}"
                 )

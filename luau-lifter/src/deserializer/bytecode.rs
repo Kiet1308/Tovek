@@ -17,7 +17,7 @@ impl<'a> Bytecode<'a> {
             // prototypes, v13 adds double-precision vector constants and v14
             // adds FASTPCALL (no serialization change beyond v12/v13).
             version @ 4..=14 => Chunk::parse(&mut reader, encode_key, version).map(Self::Chunk),
-            _ => Err("no version of Luau bytecode that is known"),
+            _ => Err(&"no version of Luau bytecode that is known"),
         }
     }
 }

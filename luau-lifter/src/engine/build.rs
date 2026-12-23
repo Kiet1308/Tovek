@@ -8,6 +8,7 @@
 //! blocks that are still open wait on one stack; a block that ends takes its
 //! own off the top of it.
 
+mod anew;
 mod call;
 mod closure;
 mod folded;
@@ -88,8 +89,7 @@ pub(in crate::engine) struct Workspace {
     /// By value: the expression that waits for its reader.
     built: Vec<Id>,
     packs: Vec<Id>,
-    /// By variable: what it is in the tree, and how many values it takes.
-    locals: Vec<Local>,
+    /// By variable: how many values it takes.
     stores: Vec<u32>,
     /// By variable: how many operations read it.
     reads: Vec<u32>,
@@ -121,6 +121,8 @@ pub(in crate::engine) struct Workspace {
     /// the word there, and the variable.
     tables: Vec<(FnId, Pc, Local)>,
     lost: lost::Lost,
+    /// Functions that stand at one more place each.
+    again: Vec<FnId>,
 }
 
 /// How long the arrays of a tree are.
@@ -143,7 +145,6 @@ impl Mark {
         let [exprs, args, items, parts, arms, stmts, bindings, locals, functions, vectors, texts] = self.0;
         tree.exprs.truncate(exprs);
         tree.expr_lines.truncate(exprs);
-        tree.reach.truncate(exprs);
         tree.args.truncate(args);
         tree.items.truncate(items);
         tree.parts.truncate(parts);
@@ -159,6 +160,7 @@ impl Mark {
         work.closed.truncate(stmts);
         work.holds.truncate(locals);
         work.holder.truncate(functions);
+        work.again.retain(|function| function.index() < functions);
         work.tables.retain(|table| (table.2.0 as usize) < locals);
         work.hints.forget(Local(locals as u32));
     }
@@ -178,6 +180,7 @@ impl Workspace {
         self.hints.clear();
         self.folded.begin(program);
         self.lost.clear(program.protos.len());
+        self.again.clear();
         closure::declare(program, tree, self, program.main(), FnId(0), Pc(0), List::EMPTY);
         tree.native = closure::is_native(program);
         tree.begin(program.distinct_lines != 0);
@@ -186,6 +189,8 @@ impl Workspace {
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
         self.hints.finish(tree);
+        anew::once(tree, &mut self.again);
+        anew::keep(program, tree, self.folded.top, &self.holds);
         self.finish_lost(tree, program.chunk.string_table.len());
     }
 }
@@ -197,6 +202,11 @@ pub(super) struct Builder<'x, 'a> {
     pub tree: &'x mut Tree,
     pub work: &'x mut Workspace,
     pub function: FnId,
+    /// The first variable of the function in the tree. The others follow in the
+    /// order of the plan.
+    first: Local,
+    /// Whether closures share any.
+    shares: bool,
     /// The word the statement being read begins at, and lines it has beside
     /// those of its words.
     since: u32,
@@ -236,6 +246,8 @@ pub(in crate::engine) fn function<'a>(
         tree,
         work,
         function,
+        first: Local(0),
+        shares: plan.vars.iter().any(|var| var.shared),
         since: 0,
         more: Lines::default(),
         op: OpId(0),
@@ -297,11 +309,11 @@ impl Builder<'_, '_> {
         if program.proto(ir.proto()).ops.has(LOP_POWK) {
             work.numbers.resize(plan.vars.len(), f64::NAN);
         }
-        work.locals.clear();
         work.folded.start(program, ir, self.tree, self.function);
         work.before.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
+        self.first = Local(self.tree.locals.len() as u32);
         for (at, var) in plan.vars.iter().enumerate() {
             let recorded = ir.ranges.get(var.range.index()).map_or(0, |range| range.name);
             let local = Local(self.tree.locals.len() as u32);
@@ -314,7 +326,6 @@ impl Builder<'_, '_> {
                 ..Variable::default()
             });
             work.holds.push(NO_FUNCTION);
-            work.locals.push(local);
             if work.reads[at] == 1 && work.stores[at] > 1 && recorded == 0 && !var.shared && !var.invented {
                 work.shape.once.push(local);
             }
@@ -328,7 +339,7 @@ impl Builder<'_, '_> {
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
             {
-                work.tables.push((self.function, pc, work.locals[var.index()]));
+                work.tables.push((self.function, pc, Local(self.first.0 + var.0)));
             }
         }
         work.kept.clear();
@@ -344,7 +355,7 @@ impl Builder<'_, '_> {
         // Every parameter has a place in the list, read or not.
         for reg in 0..ir.parameters {
             let local = match plan.variable.get(usize::from(reg)) {
-                Some(&var) if var.known() => work.locals[var.index()],
+                Some(&var) if var.known() => Local(self.first.0 + var.0),
                 _ => {
                     work.holds.push(NO_FUNCTION);
                     self.tree.locals.push(Variable { parameter: true, register: reg, ..Variable::default() });
@@ -358,7 +369,7 @@ impl Builder<'_, '_> {
             self.tree.functions[self.function.index()].parameters = parameters;
         } else if ir.parameters != 0 {
             // A script has no list to name them in.
-            let all = self.push(Expr::VarArg, Lines::default());
+            let all = self.tree.leaf(Expr::VarArg);
             let values = self.list(&[all]);
             self.draft(Stmt::Declare { names: parameters, values }, Lines::default(), 1, false);
         }
@@ -367,10 +378,10 @@ impl Builder<'_, '_> {
 
     /// Native code records the types of variables in place of their names.
     fn hint(&mut self) {
-        let types = self.program.function(self.ir.proto()).type_info.as_ref();
-        if types.is_none_or(|types| types.local_types.is_empty()) {
+        if !self.program.proto(self.ir.proto()).typed {
             return;
         }
+        let types = self.program.function(self.ir.proto()).type_info.as_ref();
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
             let name = super::names::type_hint(typed.type_tag, &self.program.chunk.userdata_type_names);
@@ -384,10 +395,11 @@ impl Builder<'_, '_> {
             let var = self.plan.variable[at];
             if var.known() {
                 let text = (first + self.tree.texts.len()) as u32 + 1;
-                let local = &mut self.tree.locals[self.work.locals[var.index()].index()];
+                let local = self.local_of(var);
+                let local = &mut self.tree.locals[local.index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(name.into());
+                    self.tree.texts.push(&name);
                 }
             }
         }
@@ -425,7 +437,7 @@ impl Builder<'_, '_> {
         }
         while let Some(&(_, var)) = self.work.before.get(self.next_before).filter(|before| before.0 <= op) {
             self.next_before += 1;
-            self.declare_alone(self.work.locals[var.index()]);
+            self.declare_alone(self.local_of(var));
         }
         let scope = self.plan.scopes.get(self.next_scope).map_or(u32::MAX, |scope| scope.first.0);
         self.next_start = self.work.before.get(self.next_before).map_or(scope, |before| scope.min(before.0.0));
@@ -548,6 +560,9 @@ impl Builder<'_, '_> {
                 }
             }
         }
+        if self.plan.tails.is_empty() && self.plan.loops.get(self.next_loop).is_none_or(|next| next.head != block) {
+            return;
+        }
         // What begins here, the outer first.
         loop {
             let lasting = self.plan.loops.get(self.next_loop).filter(|lasting| lasting.head == block && lasting.kind != LoopKind::For);
@@ -572,7 +587,7 @@ impl Builder<'_, '_> {
                 if op != step {
                     break;
                 }
-                self.declare_alone(self.work.locals[var.index()]);
+                self.declare_alone(self.local_of(var));
             }
             self.work.open.push(Open::Loop { kind, latch, start: self.work.drafts.len() });
         }
@@ -691,9 +706,9 @@ impl Builder<'_, '_> {
         let start = self.work.drafts.len();
         let tail = self.plan.tails[id.index()];
         let (How::Flag(var) | How::Further(var)) = tail.how;
-        let flag = self.work.locals[var.index()];
+        let flag = self.local_of(var);
         self.tree.locals[flag.index()].assigned = true;
-        let (target, value) = (self.local(flag), self.push(Expr::True, Lines::default()));
+        let (target, value) = (self.local(flag), self.tree.leaf(Expr::True));
         let (targets, values) = (self.list(&[target]), self.list(&[value]));
         self.draft(Stmt::Assign { targets, values }, Lines::default(), 1, false);
         // The loop the exit leaves is the innermost one around it.
@@ -718,8 +733,8 @@ impl Builder<'_, '_> {
         if let How::Flag(var) = tail.how
             && !tails[..id.index()].iter().any(|tail| tail.how == How::Flag(var))
         {
-            let value = self.push(Expr::False, Lines::default());
-            let (names, values) = (self.names(&[self.work.locals[var.index()]]), self.list(&[value]));
+            let value = self.tree.leaf(Expr::False);
+            let (names, values) = (self.names(&[self.local_of(var)]), self.list(&[value]));
             let stmt = Stmt::Declare { names, values };
             self.work.drafts.push(Draft { stmt, lines: Lines::default(), span: Lines::default(), size: 1, leaves: false });
         }
@@ -742,12 +757,12 @@ impl Builder<'_, '_> {
     fn close_tail(&mut self, id: TailId, body: usize) {
         match self.plan.tails[id.index()].how {
             How::Flag(var) => {
-                let value = self.local(self.work.locals[var.index()]);
+                let value = self.local(self.local_of(var));
                 let test = self.negate(value);
                 self.enclose_if(test, body);
             }
             How::Further(var) => {
-                let test = self.local(self.work.locals[var.index()]);
+                let test = self.local(self.local_of(var));
                 let start = self.work.drafts.len();
                 self.draft(Stmt::Break, Lines::default(), 1, true);
                 self.enclose_if(test, start);
@@ -814,6 +829,11 @@ impl Builder<'_, '_> {
 
     // ---- what the parts share
 
+    /// What a variable of the plan is in the tree.
+    pub(super) fn local_of(&self, var: VarId) -> Local {
+        Local(self.first.0 + var.0)
+    }
+
     pub(super) fn fail(&mut self, op: OpId, reason: &'static str) {
         let pc = self.ir.ops.get(op.index()).map_or(Pc(0), |op| op.pc);
         self.fault.get_or_insert(pc.fault(reason));
@@ -849,8 +869,21 @@ impl Builder<'_, '_> {
             return List::EMPTY;
         }
         let start = self.tree.args.len();
-        self.tree.args.extend(self.work.list.drain(base..));
-        List { start: start as u32, len: (self.tree.args.len() - start) as u32 }
+        let count = self.work.list.len() - base;
+        // Most are few: so many are copied always, and what is too much falls
+        // off again.
+        const FEW: usize = 8;
+        self.work.list.extend_from_slice(&[NONE; FEW]);
+        if count <= FEW
+            && let Some(few) = self.work.list[base..].first_chunk::<FEW>()
+        {
+            self.tree.args.extend_from_slice(few);
+        } else {
+            self.tree.args.extend_from_slice(&self.work.list[base..]);
+        }
+        self.tree.args.truncate(start + count);
+        self.work.list.truncate(base);
+        List { start: start as u32, len: count as u32 }
     }
 
     pub(super) fn names(&mut self, locals: &[Local]) -> List {
@@ -860,7 +893,7 @@ impl Builder<'_, '_> {
     }
 
     pub(super) fn line(&self, op: OpId) -> u32 {
-        self.ir.about(op).0
+        if self.ir.foreign.is_empty() { self.ir.recorded(op) } else { self.ir.about(op).0 }
     }
 
     /// The lines of the operations of the statement so far.
@@ -889,7 +922,10 @@ impl Builder<'_, '_> {
             let (first, last) = self.ir.about(op);
             return Lines { first, last };
         }
+        // The words of one instruction have one line, and what stands between
+        // the first and the last of several lies between them.
         let op = self.ir.op(op);
-        Lines::of(&self.ir.lines[op.pc.index()..op.end.index()])
+        let (first, last) = (self.ir.lines[op.pc.index()], self.ir.lines[op.end.index() - 1]);
+        if first == last { Lines::at(first) } else { Lines::of(&[first, last]) }
     }
 }

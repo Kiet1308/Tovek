@@ -1,4 +1,5 @@
-//! CLOSEUPVALS provenance must reach the source-structuring decision.
+//! A variable that closures share is another one on each turn of a loop because
+//! CLOSEUPVALS ends it there.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O0 -g0 --fflags=false iteration_cell.luau`.

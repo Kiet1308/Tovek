@@ -97,7 +97,7 @@ impl Builder<'_, '_> {
             if copies.peek().is_some_and(|copy| copy.start.0 <= pc) {
                 continue;
             }
-            let word = Word::from(code[pc as usize]);
+            let word = code[pc as usize];
             let end = pc + 1 + u32::from(word.code.has_aux());
             if target != NOWHERE && target as usize >= code.len() {
                 return Err(Pc(pc).fault("a jump out of the function"));
@@ -125,7 +125,7 @@ impl Builder<'_, '_> {
                     let header = work.headers.pop().ok_or_else(|| Pc(pc).fault("the end of a loop without one"))?;
                     let head = &mut work.jumps[header as usize];
                     let Form::For { numeric: counts, .. } = head.form else { unreachable!("a header") };
-                    let base = Word::from(code[head.pc as usize]).a;
+                    let base = code[head.pc as usize].a;
                     if base != word.a || counts != numeric || !numeric && head.target != pc {
                         return Err(Pc(pc).fault("the end of another loop"));
                     }
@@ -166,7 +166,7 @@ impl Builder<'_, '_> {
 
     /// What a `return` gives, as [`Block::lands`] has it.
     pub(super) fn given(&self, pc: u32) -> u32 {
-        let word = Word::from(self.ir.code[pc as usize]);
+        let word = self.ir.code[pc as usize];
         if word.b == 1 { END } else { END | u32::from(word.a) << 8 | u32::from(word.b ^ 1) }
     }
 
@@ -178,10 +178,9 @@ impl Builder<'_, '_> {
             if self.region(pc).is_some() {
                 return (pc, LOP_CALL);
             }
-            let word = Word::from(code[pc as usize]);
+            let word = code[pc as usize];
             let words = match word.code {
-                LOP_NOP | LOP_PREPVARARGS | LOP_COVERAGE | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
-                | LOP_FASTCALL3 | LOP_FASTPCALL => 1 + u32::from(word.code.has_aux()),
+                code if is_nothing(code) => 1 + u32::from(code.has_aux()),
                 LOP_JUMP if is_trampoline(code, pc as usize + 1) => 2,
                 code => return (pc, code),
             };
@@ -204,11 +203,11 @@ impl Builder<'_, '_> {
             match op {
                 LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK => {
                     let before = first as usize;
-                    let word = Word::from(code[before]);
+                    let word = code[before];
                     let target = if before > 0 && is_trampoline(code, before - 1) {
-                        first.wrapping_add_signed(Word::from(code[before - 1]).d)
+                        first.wrapping_add_signed(code[before - 1].d())
                     } else {
-                        (first + 1).wrapping_add_signed(word.d)
+                        (first + 1).wrapping_add_signed(word.d())
                     };
                     if target <= pc {
                         return first;
@@ -414,7 +413,7 @@ impl Builder<'_, '_> {
     /// Whether a test jumps right to a `return` of the value it tests, or of
     /// the boolean loaded above it.
     fn hands_on(&self, test: &Jump, last: u32) -> bool {
-        let word = |pc: u32| Word::from(self.ir.code[pc as usize]);
+        let word = |pc: u32| self.ir.code[pc as usize];
         let given = word(last);
         given.b == 2
             && test.target == last
@@ -434,15 +433,15 @@ impl Builder<'_, '_> {
 
     /// The word a test jumps to in the bytecode.
     fn written_target(&self, test: &Jump) -> u32 {
-        let word = Word::from(self.ir.code[test.pc as usize]);
-        let offset = if test.code == LOP_LOADB { i32::from(word.c) } else { word.d };
+        let word = self.ir.code[test.pc as usize];
+        let offset = if test.code == LOP_LOADB { i32::from(word.c) } else { word.d() };
         (test.pc + 1).wrapping_add_signed(offset)
     }
 
     /// Where the operation above one begins.
     fn previous(&self, pc: u32) -> u32 {
         let code = self.ir.code;
-        let word = |pc: u32| Word::from(code[pc as usize]);
+        let word = |pc: u32| code[pc as usize];
         let mut pc = pc - 1;
         if let Some(copy) = self.region(pc) {
             return self.ir.restored[copy as usize].start.0;
@@ -492,11 +491,18 @@ impl Builder<'_, '_> {
             return Stood::No;
         }
         let code = self.ir.code;
-        let word = |pc: u32| Word::from(code[pc as usize]);
+        let word = |pc: u32| code[pc as usize];
         let line = |pc: u32| self.ir.lines.get(pc as usize).copied().unwrap_or(0);
         let variable = |at: usize| self.work.variable[at];
         let end = pc + 1;
         let (at, to) = (at as usize, self.work.jumps[last].pc);
+        // What a `for` makes ends with it, and no jump takes it along.
+        if exit != NOWHERE && exit <= to && word(pc).b > 1 {
+            let step = [exit - 2, exit - 1].map(word).into_iter().find(|step| matches!(step.code, LOP_FORNLOOP | LOP_FORGLOOP));
+            if step.is_some_and(|step| step.a <= word(pc).a) {
+                return Stood::No;
+            }
+        }
         let before = self.above(pc);
         let copied = self.region(before).is_some();
         let jumped = if copied { None } else { self.jump_at(before).map(|at| self.work.jumps[at]) };
@@ -597,7 +603,7 @@ impl Builder<'_, '_> {
 
     /// Whether an operation is about a statement of the source, or a test.
     fn acts(&self, op: &Op) -> bool {
-        let word = |pc: u32| Word::from(self.ir.code[pc as usize]);
+        let word = |pc: u32| self.ir.code[pc as usize];
         match op.form {
             Form::Restored(_) | Form::For { .. } => true,
             Form::Dead | Form::Step | Form::Boolean(_) => false,
@@ -615,7 +621,7 @@ impl Builder<'_, '_> {
 
     /// Whether an arm only computes the last of the values it returns.
     fn makes_last(&self, test: u32, pc: u32) -> bool {
-        let word = Word::from(self.ir.code[pc as usize]);
+        let word = self.ir.code[pc as usize];
         let mut lowest = Lowest(u8::MAX);
         let test = self.jump_at(test).expect("a jump");
         for (at, op) in self.operations(self.work.jumps[test].end, pc).enumerate() {
@@ -647,7 +653,7 @@ impl Builder<'_, '_> {
             if self.leads(op.pc.0) {
                 touch.block += 1;
             }
-            let word = Word::from(self.ir.code[op.pc.index()]);
+            let word = self.ir.code[op.pc.index()];
             operands(self.ir.code, &op, word.a, &mut touch);
             if let Form::Restored(call) = op.form {
                 self.ir.restored[call as usize].results.iter().for_each(|reg| touch.write(reg.0));
@@ -666,7 +672,7 @@ impl Builder<'_, '_> {
 
 /// Where the block of a step begins: at the longer jump it was given, which is
 /// where a `continue` goes.
-pub(super) fn step_start(code: &[Instruction], pc: u32) -> u32 {
+pub(super) fn step_start(code: &[Word], pc: u32) -> u32 {
     if pc > 0 && is_trampoline(code, pc as usize - 1) { pc - 2 } else { pc }
 }
 

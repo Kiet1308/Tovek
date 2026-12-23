@@ -1,47 +1,500 @@
 //! Words: how a key, a class or a callee is spelled as the name of a variable,
-//! and the few lists of English and Luau words that decide it. Pure functions
-//! of text. Text of the input is untrusted: only letters, digits and `_` get
-//! through, never a keyword, and at most [`LONGEST`] of them are read.
+//! and the few lists of English and Luau words that decide it. All of it
+//! depends on the text alone, so the [`Pool`] works it out once for a word.
+//! Text of the input is untrusted: only letters, digits and `_` get through,
+//! never a keyword, and at most [`LONGEST`] of them are read.
 
-/// The longest name derived from a string.
-const LONGEST: usize = 128;
+use super::{
+    pool::{By, CAPITAL, CAPITALIZED, COUNTED, LEGAL, LONGEST, Own, Pool, SHORT, SMALL, UNCAPITALIZED, Word},
+    vocabulary as w,
+};
+
+pub(super) use crate::engine::program::is_name as legal;
 
 /// Globals no guess may take, even where the script never reads them: a local
 /// `math` reads as the library. Names sources give their own variables
-/// (`task`, `time`, `delay`, `wait`, `vector`) are not among them. Sorted.
-const BUILTINS: [&str; 50] = [
-    "CFrame", "Color3", "Enum", "Instance", "UDim", "UDim2", "Vector2", "Vector3", "_ENV", "_G", "_VERSION", "assert",
-    "bit32", "buffer", "coroutine", "debug", "error", "game", "getfenv", "getmetatable", "ipairs", "math", "newproxy",
-    "next", "os", "pairs", "pcall", "plugin", "print", "rawequal", "rawget", "rawlen", "rawset", "require", "script",
-    "select", "setfenv", "setmetatable", "shared", "string", "table", "tonumber", "tostring", "type", "typeof",
-    "unpack", "utf8", "warn", "workspace", "xpcall",
-];
+/// (`task`, `time`, `delay`, `wait`, `vector`) are not among them.
+pub(super) fn builtin(name: Word) -> bool {
+    matches!(
+        name,
+        w::CFrame | w::Color3 | w::Enum | w::Instance | w::UDim | w::UDim2 | w::Vector2 | w::Vector3 | w::_ENV | w::_G
+            | w::_VERSION | w::assert | w::bit32 | w::buffer | w::coroutine | w::debug | w::error | w::game | w::getfenv
+            | w::getmetatable | w::ipairs | w::math | w::newproxy | w::next | w::os | w::pairs | w::pcall | w::plugin | w::print
+            | w::rawequal | w::rawget | w::rawlen | w::rawset | w::require | w::script | w::select | w::setfenv
+            | w::setmetatable | w::shared | w::string | w::table | w::tonumber | w::tostring | w::r#type | w::r#typeof | w::unpack
+            | w::utf8 | w::warn | w::workspace | w::xpcall
+    )
+}
 
-/// By length and first letter: most names are none of them.
-const SHAPES: u128 = {
-    let (mut shapes, mut at) = (0, 0);
-    while at < BUILTINS.len() {
-        shapes |= shape(BUILTINS[at].as_bytes());
-        at += 1;
+pub(super) fn upper(c: char) -> bool {
+    c.is_ascii_uppercase()
+}
+
+// ---- words of the pool
+
+impl Pool {
+    /// A word that is derived from another one alone.
+    fn once(&mut self, by: By, word: Word, write: impl FnOnce(&Self, &str, &mut String) -> bool) -> Option<Word> {
+        let own = self.derived(by, word, |pool, word| {
+            pool.draft(|pool, name| write(pool, pool.str(word), name)).map(|name| Own::new(name, 0))
+        });
+        own.map(|own| own.name)
     }
-    shapes
-};
 
-const fn shape(name: &[u8]) -> u128 {
-    match name {
-        [] => 0,
-        [first, ..] => 1 << ((*first as usize + name.len() * 11) % 128),
+    /// The letters of a word as they are spelled.
+    pub fn kept(&mut self, raw: Word) -> Option<Word> {
+        if self.is(raw, LEGAL | SHORT) {
+            return Some(raw).filter(|name| !matches!(*name, w::UNREAD | w::SELF));
+        }
+        self.once(By::Kept, raw, |_, raw, name| keep(raw, name))
+    }
+
+    /// The name of a variable that holds what the word names.
+    pub fn camel(&mut self, raw: Word) -> Option<Word> {
+        if self.is(raw, LEGAL | SHORT | UNCAPITALIZED) {
+            return Some(raw).filter(|name| *name != w::SELF);
+        }
+        self.once(By::Camel, raw, |_, raw, name| camel_case(raw, name))
+    }
+
+    pub fn pascal(&mut self, raw: Word) -> Option<Word> {
+        self.kept(raw).map(|name| self.capitalized(name))
+    }
+
+    pub fn capitalized(&mut self, name: Word) -> Word {
+        if self.is(name, UNCAPITALIZED) { self.word(&capitalized(self.str(name))) } else { name }
+    }
+
+    pub fn uncapitalized(&mut self, name: Word) -> Word {
+        if self.is(name, CAPITALIZED) { self.word(&uncapitalized(self.str(name))) } else { name }
+    }
+
+    /// Two names as one, spelled as the second is.
+    pub fn joined(&mut self, first: Word, second: Word) -> Word {
+        self.word(&joined(self.str(first), self.str(second)))
+    }
+
+    /// The name of a class or a module: `Maid`, `RxBinderUtils`.
+    pub fn type_like(&self, name: Word) -> bool {
+        self.is(name, LEGAL | CAPITALIZED | SMALL)
+    }
+
+    pub fn constant(&self, name: Word) -> bool {
+        self.is(name, CAPITAL) && constant(self.str(name))
+    }
+
+    /// `part2` is `part` with a counter, `v7` is `v`.
+    pub fn uncounted(&mut self, name: Word) -> Word {
+        if self.is(name, COUNTED) { self.word(&uncounted(self.str(name)).to_owned()) } else { name }
+    }
+
+    /// What a value stored under `key` is called: without the private `_` and
+    /// the number of a type or a place (`BackgroundColor3`, `icon_0`). `Err`
+    /// for a key that says too little.
+    pub fn of_key(&mut self, key: Word) -> Result<Word, Option<Word>> {
+        let own = self.derived(By::Key, key, |pool, key| {
+            let mut says = None;
+            let name = pool.draft(|pool, name| {
+                says = key_case(pool.str(key), name);
+                says.is_some()
+            })?;
+            Some(Own::new(name, u8::from(says == Some(true))))
+        });
+        match own {
+            Some(Own { name, rank: 0, .. }) => Err(Some(name)),
+            Some(own) => Ok(own.name),
+            None => Err(None),
+        }
+    }
+
+    /// What a getter hands out: `emitters` of `getEmitters`. What an `IsA` on
+    /// children says is better.
+    pub fn of_getter(&mut self, getter: Word) -> Option<Word> {
+        self.once(By::Getter, getter, |_, getter, name| {
+            let Some(got) = ["GetAll", "getAll", "Get", "get"].iter().find_map(|verb| getter.strip_prefix(verb)) else {
+                return false;
+            };
+            name.push_str(&uncapitalized(got));
+            got.starts_with(upper) && !matches!(got, "Children" | "Descendants")
+        })
+    }
+
+    /// What a function named for what it gets or makes gives back: `ownPlot` of
+    /// `getOwnPlot`, `track` of `loadTrack`, `item` of `findItemByName`.
+    pub fn of_maker(&mut self, callee: Word) -> Option<Word> {
+        self.maker(callee).map(|made| made.0)
+    }
+
+    /// The same, and whether the verb is one of those that always give it.
+    pub fn maker(&mut self, callee: Word) -> Option<(Word, bool)> {
+        let own = self.derived(By::Maker, callee, |pool, callee| {
+            let mut sure = None;
+            let name = pool.draft(|pool, name| {
+                sure = pool.made(pool.str(callee), name);
+                sure.is_some()
+            })?;
+            Some(Own::new(name, u8::from(sure == Some(true))))
+        });
+        own.map(|own| (own.name, own.rank != 0))
+    }
+
+    /// One element of a collection.
+    pub fn element(&mut self, collection: Word) -> Option<Word> {
+        self.once(By::Element, collection, |_, collection, name| {
+            element(collection).is_some_and(|one| {
+                name.push_str(&one);
+                true
+            })
+        })
+    }
+
+    /// What many of a thing are called; nobody says `enableds` or `vector2s`.
+    pub fn many(&mut self, name: Word) -> Option<Word> {
+        self.once(By::Many, name, |_, name, many| {
+            let name = uncounted(name);
+            let plural = if name.len() < 3 || participle(name) { None } else { plural(name) };
+            plural.is_some_and(|plural| {
+                many.push_str(&plural);
+                true
+            })
+        })
+    }
+
+    pub fn singular(&mut self, name: Word) -> Option<Word> {
+        singular(self.str(name)).map(|one| self.word(&one))
+    }
+
+    /// What a setter sets: `color` of `SetColor`.
+    pub fn of_setter(&mut self, function: Word) -> Option<Word> {
+        self.once(By::Setter, function, |_, function, name| {
+            let set = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"));
+            set.is_some_and(|set| set.starts_with(upper) && legal(set.as_bytes()) && camel_case(set, name))
+        })
+    }
+
+    /// The words two names have in common at their end.
+    pub fn shared_end(&mut self, a: Word, b: Word) -> Option<Word> {
+        shared_end(self.str(a), self.str(b)).map(|end| self.word(&end))
+    }
+
+    /// A collection named for being one alone: `list`, `array2`.
+    pub fn bare_collection(&self, name: Word) -> bool {
+        matches!(name, w::list | w::List | w::array | w::Array)
+            || self.is(name, COUNTED) && matches!(uncounted(self.str(name)), "list" | "List" | "array" | "Array")
+    }
+
+    /// Whether a word is `require`, however it is spelled.
+    pub fn requires(&self, name: Word) -> bool {
+        name == w::require || self.str(name).eq_ignore_ascii_case("require")
+    }
+
+    /// What loads a module by its name.
+    pub fn loader(&self, name: Word) -> bool {
+        matches!(
+            name,
+            w::load | w::Load | w::import | w::Import | w::include | w::loadModule | w::LoadModule | w::getModule | w::GetModule
+                | w::requireModule | w::loadLibrary | w::LoadLibrary | w::getController | w::GetController | w::getService
+        ) || self.requires(name)
+    }
+
+    /// Whether a result of [`Self::result_of`] tells what was done, not what
+    /// it is: a list of them is no `mergeds`.
+    pub fn participle(&self, name: Word) -> bool {
+        participle(self.str(name))
+    }
+
+    // ---- the vocabulary in the names of functions
+
+    /// The word of the vocabulary a verb is, whatever its first letter.
+    fn verb(&self, verb: &str) -> Word {
+        let mut small = [0; 24];
+        let Some(small) = small.get_mut(..verb.len()) else { return w::NOTHING };
+        small.copy_from_slice(verb.as_bytes());
+        if let [first, ..] = small {
+            first.make_ascii_lowercase();
+        }
+        std::str::from_utf8(small).map_or(w::NOTHING, |verb| self.known(verb))
+    }
+
+    /// Verbs whose object is what the call gives: `getOwnPlot`, `createButton`.
+    /// Not `summarize` (a summary of a status is no status), nor verbs that act
+    /// (`apply`, `update`). `getOrCreateFXPart` is one phrase. The case of the
+    /// first letter says nothing.
+    fn made_by<'a>(&self, name: &'a str) -> Option<&'a str> {
+        for phrase in ["getOr", "findOr", "getAnd", "findAnd"] {
+            if let Some(rest) = begins(name, phrase).filter(|rest| rest.starts_with(upper)) {
+                let verbs = ["Create", "Make", "Build", "Get", "Find", "Spawn", "WaitFor"];
+                return noun(verbs.iter().find_map(|verb| rest.strip_prefix(verb)).unwrap_or(rest));
+            }
+        }
+        let (verb, rest) = name.split_at(second_word(name)?);
+        if makes(self.verb(verb)) { noun(rest) } else { None }
+    }
+
+    /// Verbs of methods whose object is what they give: `NextNumber`,
+    /// `ToObjectSpace`. The value of an expression or the size of a text is
+    /// something else.
+    fn given_by<'a>(&self, name: &'a str) -> Option<&'a str> {
+        let (verb, rest) = name.split_at(second_word(name)?);
+        if gives(self.verb(verb)) && !matches!(rest, "Text" | "Expr" | "Expression" | "Node") { noun(rest) } else { None }
+    }
+
+    /// Writes what a function named for what it gets or makes gives back, and
+    /// says whether the verb is one of those that always give it.
+    fn made(&self, callee: &str, name: &mut String) -> Option<bool> {
+        let callee = public(callee);
+        // `tryGetPlayer` gives one or none.
+        let callee = begins(callee, "try").filter(|rest| rest.starts_with(upper)).unwrap_or(callee);
+        // `get_weight_table`.
+        let title = if callee.contains('_') && second_word(callee).is_none() { Some(of_title(callee)?) } else { None };
+        let callee = title.as_deref().unwrap_or(callee);
+        let made = self.made_by(callee);
+        let rest = made.or_else(|| self.given_by(callee))?;
+        let asks = begins(callee, "get").is_some() || begins(callee, "find").is_some();
+        let noun = if asks { unqualified(rest) } else { rest };
+        // An acronym alone (`toCF`) would read as a constant.
+        let named = if noun.bytes().any(|b| b.is_ascii_lowercase()) {
+            camel_case(noun, name)
+        } else {
+            camel_case(&noun.to_ascii_lowercase(), name)
+        };
+        named.then_some(made.is_some())
+    }
+
+    /// What a function named like a type builds: `FrameClock()`, `PropertyOf()`.
+    pub fn of_type_call(&self, callee: &str) -> Option<String> {
+        if !callee.starts_with(upper) || !callee.contains(|c: char| c.is_ascii_lowercase()) {
+            return None;
+        }
+        let callee = uncapitalized(callee);
+        if acts(self.verb(words(&callee).next()?)) {
+            return None;
+        }
+        let noun = self.made_by(&callee).or_else(|| of_predicate(&callee)).unwrap_or(&callee);
+        let cut = ["New", "Of"].iter().find_map(|end| noun.strip_suffix(end).filter(|rest| rest.len() > 1));
+        camel(cut.unwrap_or(noun))
+    }
+
+    /// What a verb that changes a value makes of it.
+    pub fn result_of(&self, verb: &str) -> Option<Word> {
+        Some(match self.verb(verb) {
+            w::merge | w::deepMerge | w::shallowMerge => w::merged,
+            w::clone | w::deepClone | w::shallowClone => w::clone,
+            w::copy | w::deepCopy | w::shallowCopy => w::copy,
+            w::sort => w::sorted,
+            w::format => w::formatted,
+            w::filter => w::filtered,
+            w::map => w::mapped,
+            w::parse => w::parsed,
+            w::load => w::loaded,
+            w::fetch => w::fetched,
+            w::split => w::parts,
+            w::join => w::joined,
+            w::trim => w::trimmed,
+            w::round => w::rounded,
+            w::clamp => w::clamped,
+            w::lerp => w::lerped,
+            w::reverse => w::reversed,
+            w::shuffle => w::shuffled,
+            w::flatten => w::flattened,
+            w::encode => w::encoded,
+            w::jSONEncode => w::json,
+            w::jSONDecode => w::decoded,
+            w::decode => w::decoded,
+            w::serialize => w::serialized,
+            w::deserialize => w::deserialized,
+            w::compress => w::compressed,
+            w::decompress => w::decompressed,
+            w::normalize => w::normalized,
+            w::resolve => w::resolved,
+            w::instantiate => w::instance,
+            w::wrap => w::wrapped,
+            w::unwrap => w::unwrapped,
+            w::hash => w::hash,
+            w::compute => w::computed,
+            w::calculate => w::calculated,
+            w::sum => w::sum,
+            w::count => w::count,
+            w::measure => w::measured,
+            w::sample => w::sample,
+            w::convert => w::converted,
+            w::scale => w::scaled,
+            w::rotate => w::rotated,
+            w::translate => w::translated,
+            w::transform => w::transformed,
+            w::interpolate => w::interpolated,
+            w::smooth => w::smoothed,
+            w::snap => w::snapped,
+            w::mix => w::mixed,
+            w::blend => w::blended,
+            w::invert => w::inverted,
+            w::escape => w::escaped,
+            w::unescape => w::unescaped,
+            w::pad => w::padded,
+            w::combine => w::combined,
+            w::reduce => w::reduced,
+            w::aggregate => w::aggregated,
+            w::extend => w::extended,
+            w::choose => w::chosen,
+            w::tween => w::tween,
+            w::spring => w::spring,
+            w::diff => w::diff,
+            _ => return None,
+        })
+    }
+
+    /// What a function gives that is named for a change and what it changes:
+    /// `sortedItems` of `sortItems`, `formattedTime` of `format_time`.
+    pub fn of_change(&self, callee: &str) -> Option<String> {
+        let mut parts = words(public(callee));
+        let done = self.result_of(parts.next()?).filter(|done| self.participle(*done))?;
+        // `snapPointToPlane` gives a point, `mergeDeep` says how.
+        let what = |word: &&str| {
+            noun(&capitalized(word)).is_some() && !matches!(uncapitalized(word).as_str(), "deep" | "shallow" | "async" | "all"
+                | "recursive" | "down" | "up")
+        };
+        let rest: Vec<_> = parts.take_while(what).collect();
+        if rest.is_empty() || rest.len() > 2 {
+            return None;
+        }
+        let snake = !callee.contains(upper);
+        let done = self.str(done).to_owned();
+        Some(rest.into_iter().fold(done, |name, word| if snake { name + "_" + word } else { name + &capitalized(word) }))
+    }
+
+    /// Writes the callee read as what it gives: `scope:Computed(fn)` a
+    /// `computed`, `rng:NextNumber()` a `number`, `x:Fire()` nothing.
+    pub fn of_callee(&self, callee: &str, name: &mut String) -> bool {
+        let callee = public(callee);
+        if let Some(rest) = of_predicate(callee) {
+            return camel_case(rest, name);
+        }
+        if self.made(callee, name).is_some() {
+            return true;
+        }
+        name.clear();
+        let first = words(callee).next();
+        // `mergeDeep` gives something merged, whatever else it says.
+        let done = || self.result_of(first?).filter(|done| self.participle(*done));
+        if let Some(result) = self.result_of(callee).or_else(done) {
+            name.push_str(self.str(result));
+            return true;
+        }
+        // The first letter is taken for a small one: `X` of `XLocal`.
+        let first = if second_word(callee) == Some(1) { &callee[..1] } else { first.unwrap_or_default() };
+        let verb = self.verb(first);
+        // The rest of a word that starts with a verb is no noun either.
+        if callee.len() < 3 || acts(self.verb(callee)) || acts(verb) || makes(verb) || gives(verb)
+            || !callee.starts_with(|c: char| c.is_ascii_alphabetic())
+            || connective(&callee[..second_word(callee).unwrap_or(callee.len())])
+        {
+            return false;
+        }
+        let cut = callee.strip_suffix("Of").or_else(|| callee.strip_suffix("By")).filter(|rest| !rest.is_empty());
+        camel_case(cut.unwrap_or(callee), name)
+    }
+
+    /// Whether a function is one that is called again for every frame.
+    pub fn steps(&self, function: Word) -> bool {
+        let mut verbs = words(self.str(function)).map(|word| self.verb(word)).skip_while(|word| *word == w::on);
+        verbs.next().is_some_and(|verb| {
+            matches!(verb, w::update | w::step | w::stepped | w::tick | w::heartbeat | w::render | w::animate | w::simulate)
+        })
+    }
+
+    /// Whether a function says how far something is after a share of its time.
+    pub fn eases(&self, function: Word) -> bool {
+        let mut verbs = words(self.str(function)).map(|word| self.verb(word)).peekable();
+        // `toQuart` measures.
+        verbs.peek().is_some_and(|word| *word != w::to) && verbs.any(|word| {
+            matches!(word, w::ease | w::easing | w::bezier | w::lerp | w::quad | w::cubic | w::quart | w::quint | w::sine | w::expo
+                | w::circ | w::elastic | w::bounce | w::back | w::linear | w::quadratic | w::quartic | w::quintic | w::exponential
+                | w::circular)
+        })
+    }
+
+    /// A field that adds up time.
+    pub fn timer(&self, field: Word) -> bool {
+        words(self.str(field)).last().is_some_and(|word| {
+            matches!(self.verb(word), w::time | w::elapsed | w::timer | w::clock | w::accumulator | w::accumulated | w::age)
+        })
     }
 }
 
-pub(super) fn builtin(name: &str) -> bool {
-    SHAPES & shape(name.as_bytes()) != 0 && BUILTINS.binary_search(&name).is_ok()
+fn makes(verb: Word) -> bool {
+    matches!(verb, w::get | w::find | w::create | w::clone | w::resolve | w::ensure | w::build | w::make | w::normalize)
 }
+
+fn gives(verb: Word) -> bool {
+    matches!(verb, w::add | w::next | w::to | w::compute | w::calculate | w::load | w::fetch | w::read | w::parse | w::render | w::spawn
+        | w::generate | w::request | w::query | w::select | w::pick | w::choose | w::derive | w::extract | w::collect | w::gather
+        | w::lookup | w::search | w::detect | w::determine | w::evaluate | w::measure | w::sample | w::allocate | w::register
+        | w::compose | w::new | w::open | w::acquire | w::obtain | w::retrieve | w::wrap | w::r#as | w::decode | w::encode
+        | w::expect | w::convert | w::calc)
+}
+
+/// Verbs that act and the operations of number libraries: what they give is
+/// not "a fire" and not "a band".
+fn acts(verb: Word) -> bool {
+    matches!(verb, w::invoke | w::fire | w::destroy | w::set | w::add | w::remove | w::update | w::apply | w::play | w::stop
+        | w::pause | w::resume | w::wait | w::connect | w::disconnect | w::clear | w::reset | w::save | w::send | w::emit
+        | w::register | w::unregister | w::bind | w::unbind | w::call | w::run | w::start | w::init | w::initialize | w::push
+        | w::pop | w::insert | w::append | w::prepend | w::attach | w::detach | w::r#move | w::show | w::hide | w::toggle
+        | w::enable | w::disable | w::cancel | w::kick | w::ban | w::teleport | w::print | w::warn | w::log | w::sub | w::gsub
+        | w::gmatch | w::find | w::rep | w::byte | w::len | w::get | w::put | w::delete | w::dispose | w::cleanup | w::clean
+        | w::close | w::open | w::notify | w::dispatch | w::trigger | w::listen | w::subscribe | w::unsubscribe | w::mount
+        | w::unmount | w::refresh | w::reload | w::flush | w::tick | w::step | w::advance | w::execute | w::exec | w::perform
+        | w::r#do | w::process | w::handle | w::on | w::once | w::r#await | w::r#yield | w::suspend | w::throw | w::raise | w::error
+        | w::assert | w::check | w::verify | w::test | w::ensure | w::require | w::r#use | w::r#try | w::catch | w::finally | w::then
+        | w::defer | w::delay | w::schedule | w::queue | w::enqueue | w::dequeue | w::publish | w::broadcast | w::replicate
+        | w::sync | w::animate | w::change | w::modify | w::mutate | w::configure | w::setup | w::install | w::uninstall
+        | w::write | w::read | w::seek | w::scan | w::walk | w::visit | w::iterate | w::r#loop | w::repeat | w::retry | w::abort
+        | w::exit | w::quit | w::kill | w::spawn | w::respawn | w::restore | w::backup | w::store | w::focus | w::blur | w::select
+        | w::deselect | w::highlight | w::draw | w::paint | w::erase | w::validate | w::sanitize | w::bump | w::increment
+        | w::decrement | w::accumulate | w::watch | w::observe | w::poll | w::ping | w::post | w::patch | w::make | w::create
+        | w::build | w::new | w::destruct | w::construct | w::release | w::acquire | w::lock | w::unlock | w::grant | w::revoke
+        | w::give | w::take | w::drop | w::pick | w::equip | w::unequip | w::cast | w::reject | w::fulfill | w::finish
+        | w::complete | w::begin | w::end | w::peek | w::seed | w::activate | w::deactivate | w::trace | w::debug | w::prepare
+        | w::compose | w::invalidate | w::mark | w::unmark | w::tag | w::untag | w::swap | w::exchange | w::replace | w::assign
+        | w::reconcile | w::render | w::consume | w::produce | w::collect | w::gather | w::dump | w::eval | w::expect | w::tokenize | w::sign
+        | w::band | w::bor | w::bxor | w::bnot | w::btest | w::shl | w::shr | w::lshift | w::rshift | w::arshift | w::lrotate
+        | w::rrotate | w::extract | w::mul | w::div | w::idiv | w::r#mod | w::pow | w::neg | w::eq | w::ne | w::lt | w::le | w::gt
+        | w::ge | w::cmp | w::ctz | w::clz)
+}
+
+/// The class a variable was tested for, as its name.
+pub(super) fn of_class(class: Word) -> Option<Word> {
+    Some(match class {
+        w::BasePart | w::Part | w::MeshPart | w::UnionOperation => w::part,
+        w::Script | w::LocalScript => w::script,
+        w::GuiButton | w::TextButton | w::ImageButton => w::button,
+        w::TextLabel => w::label,
+        w::ImageLabel => w::image,
+        w::ParticleEmitter => w::emitter,
+        w::PointLight | w::SpotLight | w::SurfaceLight => w::light,
+        _ => return None,
+    })
+}
+
+/// What classes that are tested one after the other have in common.
+pub(super) fn family(class: Word) -> Word {
+    match class {
+        w::BasePart | w::Part | w::MeshPart | w::UnionOperation => w::part,
+        w::Script | w::LocalScript | w::ModuleScript | w::BaseScript => w::script,
+        w::ParticleEmitter | w::Beam | w::Trail => w::effect,
+        w::GuiObject | w::GuiButton | w::TextButton | w::ImageButton | w::Frame | w::ScrollingFrame | w::TextLabel
+        | w::ImageLabel => w::guiObject,
+        w::PointLight | w::SpotLight | w::SurfaceLight => w::light,
+        other => other,
+    }
+}
+
+// ---- text
 
 /// What a guess is called instead of a builtin: the usual short word, else the
 /// word in Pascal case (`shared` -> `Shared`, the folder).
-pub(super) fn beside_builtin(name: &str) -> Option<String> {
-    let other = match name {
+pub(super) fn beside_builtin(name: &str) -> String {
+    match name {
         "error" => "err".into(),
         "type" => "kind".into(),
         "next" => "nextNode".into(),
@@ -50,14 +503,7 @@ pub(super) fn beside_builtin(name: &str) -> Option<String> {
         "select" => "selection".into(),
         "buffer" => "buf".into(),
         _ => capitalized(name),
-    };
-    (!builtin(&other)).then_some(other)
-}
-
-pub(super) use crate::engine::program::is_name as legal;
-
-pub(super) fn upper(c: char) -> bool {
-    c.is_ascii_uppercase()
+    }
 }
 
 pub(super) fn capitalized(name: &str) -> String {
@@ -95,11 +541,6 @@ pub(super) fn uncounted(name: &str) -> &str {
     name.trim_end_matches(|c: char| c.is_ascii_digit())
 }
 
-/// The names of variables nothing is known of: `v`, `p`, counted or not.
-pub(super) fn generated(name: &str) -> bool {
-    matches!(uncounted(name), "v" | "p")
-}
-
 /// A field `_light` holds a light: the `_` says private, not what it is. Kept
 /// where it is the whole word (`_x`, `__index`).
 pub(super) fn public(name: &str) -> &str {
@@ -110,43 +551,49 @@ pub(super) fn public(name: &str) -> &str {
 }
 
 /// A name no guess may have.
-pub(super) fn taken(name: &str) -> bool {
+fn taken(name: &str) -> bool {
     matches!(name, "_" | "self") || !legal(name.as_bytes())
 }
 
-/// The variable that holds the `Player`.
-pub(super) fn one_of(name: &str) -> Option<String> {
-    camel(name)
+/// Writes the letters of a string as they are spelled, if they are a name.
+fn keep(raw: &str, name: &mut String) -> bool {
+    let bytes = raw.as_bytes();
+    let whole = raw.len() <= LONGEST
+        && bytes.first().is_some_and(|first| !first.is_ascii_digit())
+        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_');
+    if whole {
+        name.push_str(raw);
+    } else {
+        let mut letters = raw.bytes().take(LONGEST).filter(|b| b.is_ascii_alphanumeric() || *b == b'_').peekable();
+        if letters.peek().is_some_and(u8::is_ascii_digit) {
+            name.push('_');
+        }
+        name.extend(letters.map(char::from));
+    }
+    !taken(name)
 }
 
-/// The letters of a string as they are spelled.
+/// Writes the name of a variable that holds what the string names: lower camel
+/// case without the private `_`.
+fn camel_case(raw: &str, name: &mut String) -> bool {
+    keep(public(raw), name) && {
+        lower_first_word(name);
+        !taken(name)
+    }
+}
+
 pub(super) fn kept(raw: &str) -> Option<String> {
-    let bytes = raw.as_bytes();
-    if raw.len() <= LONGEST
-        && !bytes.first()?.is_ascii_digit()
-        && bytes.iter().all(|b| b.is_ascii_alphanumeric() || *b == b'_')
-    {
-        return (!taken(raw)).then(|| raw.to_owned());
-    }
-    let mut letters = raw.bytes().take(LONGEST).filter(|b| b.is_ascii_alphanumeric() || *b == b'_').peekable();
-    let mut name = String::with_capacity(raw.len().min(LONGEST) + 1);
-    if letters.peek()?.is_ascii_digit() {
-        name.push('_');
-    }
-    name.extend(letters.map(char::from));
-    (!taken(&name)).then_some(name)
+    let mut name = String::new();
+    keep(raw, &mut name).then_some(name)
 }
 
 pub(super) fn pascal(raw: &str) -> Option<String> {
     kept(raw).map(|name| capitalized(&name))
 }
 
-/// The name of a variable that holds what the string names: lower camel case
-/// without the private `_`.
 pub(super) fn camel(raw: &str) -> Option<String> {
-    let mut name = kept(public(raw))?;
-    lower_first_word(&mut name);
-    (!taken(&name)).then_some(name)
+    let mut name = String::new();
+    camel_case(raw, &mut name).then_some(name)
 }
 
 /// A run of capitals is one word (`UIListLayout` -> `uiListLayout`, `IDs` ->
@@ -184,12 +631,12 @@ fn lower_first_word(name: &mut str) {
     text[..run - usize::from(next_word)].make_ascii_lowercase();
 }
 
-pub(super) fn constant(name: &str) -> bool {
+fn constant(name: &str) -> bool {
     name.contains(upper) && name.bytes().all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_')
 }
 
 /// The name of a class or a module: `Maid`, `RxBinderUtils`.
-pub(super) fn type_like(name: &str) -> bool {
+fn type_like(name: &str) -> bool {
     legal(name.as_bytes()) && name.starts_with(upper) && name.contains(|c: char| c.is_ascii_lowercase())
 }
 
@@ -200,21 +647,24 @@ pub(super) fn vague_key(key: &str) -> bool {
     key.len() < 7 && VAGUE_KEYS.iter().any(|vague| key.eq_ignore_ascii_case(vague))
 }
 
-/// What a value stored under `key` is called: without the private `_` and the
-/// number of a type or a place (`BackgroundColor3`, `icon_0`). `Err` for a key
-/// that says too little.
-pub(super) fn of_key(key: &str) -> Result<String, Option<String>> {
-    let mut name = camel(key.trim_start_matches('_')).ok_or(None)?;
-    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_');
-    if stem.len() >= 2 && stem.len() < name.len() && !taken(stem) {
-        name.truncate(stem.len());
+/// Writes what a value stored under a key is called, and says whether that
+/// says enough.
+fn key_case(key: &str, name: &mut String) -> Option<bool> {
+    if !camel_case(key.trim_start_matches('_'), name) {
+        return None;
+    }
+    let stem = name.trim_end_matches(|c: char| c.is_ascii_digit() || c == '_').len();
+    // `Slot2` is one of several slots, a `BackgroundColor3` is no third one.
+    let of_type = ["olor3", "ector3", "ector2", "Dim2", "dim2"].iter().any(|end| name.ends_with(end));
+    if stem >= 2 && (of_type || name[stem..].starts_with('_')) && !taken(&name[..stem]) {
+        name.truncate(stem);
     }
     if VAGUE_KEYS.contains(&name.as_str()) {
-        Err(Some(name))
-    } else if name.len() < 2 && !part(&name) || shouts(key) {
-        Err(None)
+        Some(false)
+    } else if name.len() < 2 && !part(name) || shouts(key) {
+        None
     } else {
-        Ok(name)
+        Some(true)
     }
 }
 
@@ -240,11 +690,21 @@ pub(super) fn of_lookup(path: &str) -> Option<String> {
         return None;
     }
     if constant(key) {
-        return of_key(key).ok();
+        return no_constant(key).and_then(|key| stored_as(&key));
     }
     let mut parts = key.split('_').filter(|part| !part.is_empty());
     let first = parts.next()?.to_owned();
-    of_key(&parts.fold(first, |name, part| name + &capitalized(part))).ok()
+    stored_as(&parts.fold(first, |name, part| name + &capitalized(part)))
+}
+
+/// `MAX_SPEED` as the name of something that is not always the same.
+pub(super) fn no_constant(name: &str) -> Option<String> {
+    camel(&name.to_ascii_lowercase().split('_').map(capitalized).collect::<String>())
+}
+
+fn stored_as(key: &str) -> Option<String> {
+    let mut name = String::new();
+    (key_case(key, &mut name) == Some(true)).then_some(name)
 }
 
 /// Words that stand apart as one name: `"Left Arm"`, `"iris_Text"`. Two
@@ -258,13 +718,6 @@ pub(super) fn of_title(title: &str) -> Option<String> {
         name + between + &capitalized(part)
     }))
         .filter(|name| name.len() > 1 && name.len() <= 32 && !name.starts_with('_'))
-}
-
-/// What loads a module by its name.
-pub(super) fn loader(name: &str) -> bool {
-    matches!(name, "load" | "Load" | "import" | "Import" | "include" | "loadModule" | "LoadModule" | "getModule"
-        | "GetModule" | "requireModule" | "loadLibrary" | "LoadLibrary" | "getController" | "GetController"
-        | "getService") || name.eq_ignore_ascii_case("require")
 }
 
 /// The last part of what a loader is asked for: `"package:Promise"`, `"Shared/Util"`.
@@ -313,48 +766,28 @@ pub(super) fn of_tools(name: &str) -> bool {
         .iter().any(|end| name.ends_with(end))
 }
 
-/// Verbs whose object is what the call gives: `getOwnPlot`, `createButton`.
-/// Not `summarize` (a summary of a status is no status), nor verbs that act
-/// (`apply`, `update`). `getOrCreateFXPart` is one phrase.
-fn made_by(name: &str) -> Option<&str> {
-    for phrase in ["getOr", "findOr", "getAnd", "findAnd"] {
-        if let Some(rest) = name.strip_prefix(phrase).filter(|rest| rest.starts_with(upper)) {
-            let verbs = ["Create", "Make", "Build", "Get", "Find", "Spawn", "WaitFor"];
-            return noun(verbs.iter().find_map(|verb| rest.strip_prefix(verb)).unwrap_or(rest));
-        }
-    }
-    let (verb, rest) = name.split_at(name.find(upper)?);
-    if matches!(verb, "get" | "find" | "create" | "clone" | "resolve" | "ensure" | "build" | "make" | "normalize") {
-        noun(rest)
-    } else {
-        None
-    }
+/// What follows a verb at the start of a name, whatever the case of the first
+/// letter.
+fn begins<'a>(name: &'a str, verb: &str) -> Option<&'a str> {
+    let (head, rest) = name.split_at_checked(verb.len())?;
+    (head.as_bytes()[0].eq_ignore_ascii_case(&verb.as_bytes()[0]) && head[1..] == verb[1..]).then_some(rest)
 }
 
-/// Verbs of methods whose object is what they give: `NextNumber`,
-/// `ToObjectSpace`. The value of an expression or the size of a text is
-/// something else.
-fn given_by(name: &str) -> Option<&str> {
-    let (verb, rest) = name.split_at(name.find(upper)?);
-    if matches!(verb, "add" | "next" | "to" | "compute" | "calculate" | "load" | "fetch" | "read" | "parse" | "render" | "spawn"
-        | "generate" | "request" | "query" | "select" | "pick" | "choose" | "derive" | "extract" | "collect" | "gather"
-        | "lookup" | "search" | "detect" | "determine" | "evaluate" | "measure" | "sample" | "allocate" | "register"
-        | "compose" | "new" | "open" | "acquire" | "obtain" | "retrieve" | "wrap" | "as" | "decode" | "encode"
-        | "expect" | "convert" | "calc") && !matches!(rest, "Text" | "Expr" | "Expression" | "Node")
-    {
-        noun(rest)
-    } else {
-        None
-    }
+/// Where the next word with a capital starts.
+fn second_word(name: &str) -> Option<usize> {
+    name.bytes().skip(1).position(|b| b.is_ascii_uppercase()).map(|at| at + 1)
 }
 
 /// `cloneFromNode`, `andThen`: a rest that starts with a connective qualifies
 /// something else, it names nothing.
 fn noun(rest: &str) -> Option<&str> {
-    let end = rest.strip_prefix(upper)?.find(upper).map_or(rest.len(), |at| at + 1);
-    let connective = matches!(rest[..end].to_ascii_lowercase().as_str(), "and" | "or" | "from" | "to" | "with" | "by"
-        | "of" | "in" | "for" | "on" | "into" | "out" | "off" | "via" | "at" | "as" | "the" | "a");
-    (!connective).then_some(rest)
+    (rest.starts_with(upper) && !connective(&rest[..second_word(rest).unwrap_or(rest.len())])).then_some(rest)
+}
+
+fn connective(word: &str) -> bool {
+    let all = ["and", "or", "from", "to", "with", "by", "of", "in", "for", "on", "into", "out", "off", "via", "at", "as",
+        "the", "a", "where", "when"];
+    word.len() <= 5 && all.iter().any(|connective| word.eq_ignore_ascii_case(connective))
 }
 
 /// `PlayerFromCharacter`, `TrackForAnimator` without what they are looked up by. A
@@ -370,220 +803,8 @@ pub(super) fn unqualified(name: &str) -> &str {
         .map_or_else(|| name.strip_suffix("For").filter(|rest| rest.len() > 2).unwrap_or(name), |at| &name[..at])
 }
 
-/// What a function named for what it gets or makes gives back: `ownPlot` of
-/// `getOwnPlot`, `track` of `loadTrack`, `item` of `findItemByName`.
-pub(super) fn of_maker(callee: &str) -> Option<String> {
-    Some(maker(callee)?.0)
-}
-
-/// The same, and whether the verb is one of those that always give it.
-pub(super) fn maker(callee: &str) -> Option<(String, bool)> {
-    let callee = uncapitalized(public(callee));
-    // `tryGetPlayer` gives one or none.
-    let callee = match callee.strip_prefix("try").filter(|rest| rest.starts_with(upper)) {
-        Some(rest) => uncapitalized(rest),
-        None => callee,
-    };
-    // `get_weight_table`.
-    let callee = if callee.contains('_') && !callee.contains(upper) { of_title(&callee)? } else { callee };
-    let made = made_by(&callee);
-    let rest = made.or_else(|| given_by(&callee))?;
-    let noun = if callee.starts_with("get") || callee.starts_with("find") { unqualified(rest) } else { rest };
-    // An acronym alone (`toCF`) would read as a constant.
-    let name = if noun.bytes().any(|b| b.is_ascii_lowercase()) { camel(noun) } else { camel(&noun.to_ascii_lowercase()) };
-    Some((name?, made.is_some()))
-}
-
-/// What a function named like a type builds: `FrameClock()`, `PropertyOf()`.
-pub(super) fn of_type_call(callee: &str) -> Option<String> {
-    if !callee.starts_with(upper) || !callee.contains(|c: char| c.is_ascii_lowercase()) {
-        return None;
-    }
-    let callee = uncapitalized(callee);
-    if acts(words(&callee).next()?) {
-        return None;
-    }
-    let noun = made_by(&callee).or_else(|| of_predicate(&callee)).unwrap_or(&callee);
-    let cut = ["New", "Of"].iter().find_map(|end| noun.strip_suffix(end).filter(|rest| rest.len() > 1));
-    camel(cut.unwrap_or(noun))
-}
-
-/// What a verb that changes a value makes of it. Case of the first letter aside.
-pub(super) fn result_of(verb: &str) -> Option<&'static str> {
-    Some(match uncapitalized(verb).as_str() {
-        "merge" | "deepMerge" | "shallowMerge" => "merged",
-        "clone" | "deepClone" | "shallowClone" => "clone",
-        "copy" | "deepCopy" | "shallowCopy" => "copy",
-        "sort" => "sorted",
-        "format" => "formatted",
-        "filter" => "filtered",
-        "map" => "mapped",
-        "parse" => "parsed",
-        "load" => "loaded",
-        "fetch" => "fetched",
-        "split" => "parts",
-        "join" => "joined",
-        "trim" => "trimmed",
-        "round" => "rounded",
-        "clamp" => "clamped",
-        "lerp" => "lerped",
-        "reverse" => "reversed",
-        "shuffle" => "shuffled",
-        "flatten" => "flattened",
-        "encode" => "encoded",
-        "jSONEncode" => "json",
-        "jSONDecode" => "decoded",
-        "decode" => "decoded",
-        "serialize" => "serialized",
-        "deserialize" => "deserialized",
-        "compress" => "compressed",
-        "decompress" => "decompressed",
-        "normalize" => "normalized",
-        "resolve" => "resolved",
-        "instantiate" => "instance",
-        "wrap" => "wrapped",
-        "unwrap" => "unwrapped",
-        "hash" => "hash",
-        "compute" => "computed",
-        "calculate" => "calculated",
-        "sum" => "sum",
-        "count" => "count",
-        "measure" => "measured",
-        "sample" => "sample",
-        "convert" => "converted",
-        "scale" => "scaled",
-        "rotate" => "rotated",
-        "translate" => "translated",
-        "transform" => "transformed",
-        "interpolate" => "interpolated",
-        "smooth" => "smoothed",
-        "snap" => "snapped",
-        "mix" => "mixed",
-        "blend" => "blended",
-        "invert" => "inverted",
-        "escape" => "escaped",
-        "unescape" => "unescaped",
-        "pad" => "padded",
-        "combine" => "combined",
-        "reduce" => "reduced",
-        "aggregate" => "aggregated",
-        "extend" => "extended",
-        "choose" => "chosen",
-        "tween" => "tween",
-        "spring" => "spring",
-        "diff" => "diff",
-        _ => return None,
-    })
-}
-
-/// What a function gives that is named for a change and what it changes:
-/// `sortedItems` of `sortItems`, `formattedTime` of `format_time`.
-pub(super) fn of_change(callee: &str) -> Option<String> {
-    let mut parts = words(public(callee));
-    let done = result_of(parts.next()?).filter(|done| participle(done))?;
-    // `snapPointToPlane` gives a point, `mergeDeep` says how.
-    let what = |word: &&str| {
-        noun(&capitalized(word)).is_some() && !matches!(uncapitalized(word).as_str(), "deep" | "shallow" | "async" | "all"
-            | "recursive" | "down" | "up")
-    };
-    let rest: Vec<_> = parts.take_while(what).collect();
-    if rest.is_empty() || rest.len() > 2 {
-        return None;
-    }
-    let snake = !callee.contains(upper);
-    Some(rest.into_iter().fold(done.to_owned(), |name, word| if snake { name + "_" + word } else { name + &capitalized(word) }))
-}
-
-/// Whether a result of [`result_of`] tells what was done, not what it is: a
-/// list of them is no `mergeds`.
-pub(super) fn participle(name: &str) -> bool {
+fn participle(name: &str) -> bool {
     name.ends_with("ed") || name == "chosen"
-}
-
-/// Verbs that act and the operations of number libraries: what they give is
-/// not "a fire" and not "a band".
-fn acts(verb: &str) -> bool {
-    matches!(verb, "invoke" | "fire" | "destroy" | "set" | "add" | "remove" | "update" | "apply" | "play" | "stop"
-        | "pause" | "resume" | "wait" | "connect" | "disconnect" | "clear" | "reset" | "save" | "send" | "emit"
-        | "register" | "unregister" | "bind" | "unbind" | "call" | "run" | "start" | "init" | "initialize" | "push"
-        | "pop" | "insert" | "append" | "prepend" | "attach" | "detach" | "move" | "show" | "hide" | "toggle"
-        | "enable" | "disable" | "cancel" | "kick" | "ban" | "teleport" | "print" | "warn" | "log" | "sub" | "gsub"
-        | "gmatch" | "find" | "rep" | "byte" | "len" | "get" | "put" | "delete" | "dispose" | "cleanup" | "clean"
-        | "close" | "open" | "notify" | "dispatch" | "trigger" | "listen" | "subscribe" | "unsubscribe" | "mount"
-        | "unmount" | "refresh" | "reload" | "flush" | "tick" | "step" | "advance" | "execute" | "exec" | "perform"
-        | "do" | "process" | "handle" | "on" | "once" | "await" | "yield" | "suspend" | "throw" | "raise" | "error"
-        | "assert" | "check" | "verify" | "test" | "ensure" | "require" | "use" | "try" | "catch" | "finally" | "then"
-        | "defer" | "delay" | "schedule" | "queue" | "enqueue" | "dequeue" | "publish" | "broadcast" | "replicate"
-        | "sync" | "animate" | "change" | "modify" | "mutate" | "configure" | "setup" | "install" | "uninstall"
-        | "write" | "read" | "seek" | "scan" | "walk" | "visit" | "iterate" | "loop" | "repeat" | "retry" | "abort"
-        | "exit" | "quit" | "kill" | "spawn" | "respawn" | "restore" | "backup" | "store" | "focus" | "blur" | "select"
-        | "deselect" | "highlight" | "draw" | "paint" | "erase" | "validate" | "sanitize" | "bump" | "increment"
-        | "decrement" | "accumulate" | "watch" | "observe" | "poll" | "ping" | "post" | "patch" | "make" | "create"
-        | "build" | "new" | "destruct" | "construct" | "release" | "acquire" | "lock" | "unlock" | "grant" | "revoke"
-        | "give" | "take" | "drop" | "pick" | "equip" | "unequip" | "cast" | "reject" | "fulfill" | "finish"
-        | "complete" | "begin" | "end" | "peek" | "seed" | "activate" | "deactivate" | "trace" | "debug" | "prepare"
-        | "compose" | "invalidate" | "mark" | "unmark" | "tag" | "untag" | "swap" | "exchange" | "replace" | "assign"
-        | "reconcile" | "render" | "consume" | "produce" | "collect" | "gather" | "dump" | "eval" | "expect" | "tokenize" | "sign"
-        | "band" | "bor" | "bxor" | "bnot" | "btest" | "shl" | "shr" | "lshift" | "rshift" | "arshift" | "lrotate"
-        | "rrotate" | "extract" | "mul" | "div" | "idiv" | "mod" | "pow" | "neg" | "eq" | "ne" | "lt" | "le" | "gt"
-        | "ge" | "cmp" | "ctz" | "clz")
-}
-
-/// The callee read as what it gives: `scope:Computed(fn)` a `computed`,
-/// `rng:NextNumber()` a `number`, `x:Fire()` nothing.
-pub(super) fn of_callee(name: &str) -> Option<String> {
-    let name = public(name);
-    if let Some(rest) = of_predicate(name) {
-        return camel(rest);
-    }
-    let lowered = uncapitalized(name);
-    if let Some(noun) = of_maker(name) {
-        return Some(noun);
-    }
-    // `mergeDeep` gives something merged, whatever else it says.
-    if let Some(result) = result_of(name).or_else(|| result_of(words(name).next()?).filter(|done| participle(done))) {
-        return Some(result.to_owned());
-    }
-    let verb = words(&lowered).next()?;
-    // The rest of a word that starts with a verb is no noun either.
-    if name.len() < 3 || acts(&lowered) || acts(verb) || made_by(&(verb.to_owned() + "X")).is_some()
-        || given_by(&(verb.to_owned() + "X")).is_some() || noun(&capitalized(name)).is_none()
-    {
-        return None;
-    }
-    camel(name.strip_suffix("Of").or_else(|| name.strip_suffix("By")).filter(|rest| !rest.is_empty()).unwrap_or(name))
-}
-
-/// Whether a function is one that is called again for every frame.
-pub(super) fn steps(function: &str) -> bool {
-    let mut words = words(function).map(uncapitalized).skip_while(|word| word == "on");
-    words.next().is_some_and(|verb| {
-        matches!(verb.as_str(), "update" | "step" | "stepped" | "tick" | "heartbeat" | "render" | "animate" | "simulate")
-    })
-}
-
-/// Whether a function says how far something is after a share of its time.
-pub(super) fn eases(function: &str) -> bool {
-    let mut words = words(function).map(uncapitalized).peekable();
-    // `toQuart` measures.
-    words.peek().is_some_and(|word| word != "to") && words.any(|word| {
-        matches!(word.as_str(), "ease" | "easing" | "bezier" | "lerp" | "quad" | "cubic" | "quart" | "quint" | "sine"
-            | "expo" | "circ" | "elastic" | "bounce" | "back" | "linear" | "quadratic" | "quartic" | "quintic"
-            | "exponential" | "circular")
-    })
-}
-
-/// A field that adds up time.
-pub(super) fn timer(field: &str) -> bool {
-    words(field).last().is_some_and(|word| {
-        matches!(uncapitalized(word).as_str(), "time" | "elapsed" | "timer" | "clock" | "accumulator" | "accumulated" | "age")
-    })
-}
-
-/// What a setter sets: `color` of `SetColor`.
-pub(super) fn of_setter(function: &str) -> Option<String> {
-    let name = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"))?;
-    if name.starts_with(upper) && legal(name.as_bytes()) { one_of(name) } else { None }
 }
 
 /// What a check says it checks: `player` of "Bad player", or the word in
@@ -592,39 +813,12 @@ pub(super) fn of_message(message: &str) -> Option<(String, u8)> {
     if let Some((complaint, name)) = message.split_once(' ')
         && matches!(complaint, "Bad" | "No" | "Missing" | "Invalid") && legal(name.as_bytes())
     {
-        return Some((one_of(name)?, 49));
+        return Some((camel(name)?, 49));
     }
     let mut parts = message.split('`').skip(1);
     let name = parts.next()?;
     (parts.next().is_some() && parts.next().is_none() && legal(name.as_bytes()) && !taken(name) && name.len() <= 64)
         .then(|| (name.to_owned(), 93))
-}
-
-/// The class a variable was tested for, as its name.
-pub(super) fn of_class(class: &str) -> Option<String> {
-    Some(match class {
-        "BasePart" | "Part" | "MeshPart" | "UnionOperation" => "part".into(),
-        "Script" | "LocalScript" => "script".into(),
-        "GuiButton" | "TextButton" | "ImageButton" => "button".into(),
-        "TextLabel" => "label".into(),
-        "ImageLabel" => "image".into(),
-        "ParticleEmitter" => "emitter".into(),
-        "PointLight" | "SpotLight" | "SurfaceLight" => "light".into(),
-        other => return camel(other),
-    })
-}
-
-/// What classes that are tested one after the other have in common.
-pub(super) fn family(class: &str) -> &str {
-    match class {
-        "BasePart" | "Part" | "MeshPart" | "UnionOperation" => "part",
-        "Script" | "LocalScript" | "ModuleScript" | "BaseScript" => "script",
-        "ParticleEmitter" | "Beam" | "Trail" => "effect",
-        "GuiObject" | "GuiButton" | "TextButton" | "ImageButton" | "Frame" | "ScrollingFrame" | "TextLabel"
-        | "ImageLabel" => "guiObject",
-        "PointLight" | "SpotLight" | "SurfaceLight" => "light",
-        other => other,
-    }
 }
 
 /// The module of a script name: the last part of a path, `init` read as its
@@ -683,7 +877,7 @@ pub(super) fn singular(name: &str) -> Option<String> {
             return None;
         }
         format!("{stem}y")
-    } else if ["ses", "xes", "zes", "ches", "shes"].iter().any(|end| lower.ends_with(end)) {
+    } else if adds_es(&lower) {
         cut(2)
     } else if !name.ends_with('s') || ["oes", "ss", "is", "us"].iter().any(|end| lower.ends_with(end)) {
         return None;
@@ -691,6 +885,15 @@ pub(super) fn singular(name: &str) -> Option<String> {
         cut(1)
     };
     if one.len() < 2 { None } else { camel(&one) }
+}
+
+/// Whether the plural of a word has an `e` more: `boxes`, `statuses`, but not
+/// `cases`, `houses` and `sizes`.
+fn adds_es(many: &str) -> bool {
+    let ends = |all: &[&str]| all.iter().any(|end| many.ends_with(end));
+    ends(&["sses", "xes", "zzes", "ches", "shes", "aliases", "atlases", "canvases", "biases", "gases", "lenses"])
+        && !ends(&["caches", "aches", "axes"])
+        || many.len() > 4 && many.ends_with("uses") && !ends(&["auses", "ouses", "fuses", "cuses"])
 }
 
 /// One element of a collection: `part` of `parts`, `module` of `modulesByName`,
@@ -758,17 +961,6 @@ pub(super) fn shared_end(a: &str, b: &str) -> Option<String> {
         .last()?
         .0;
     camel(&a[start..]).filter(|end| end.len() > 1)
-}
-
-/// What many of a thing are called; nobody says `enableds` or `vector2s`.
-pub(super) fn many(name: &str) -> Option<String> {
-    let name = uncounted(name);
-    if name.len() < 3 || participle(name) { None } else { plural(name) }
-}
-
-/// A collection named for being one alone: `list`, `array2`.
-pub(super) fn bare_collection(name: &str) -> bool {
-    matches!(uncounted(name), "list" | "List" | "array" | "Array")
 }
 
 /// The words of a name: `getPlayerData` -> get, Player, Data.

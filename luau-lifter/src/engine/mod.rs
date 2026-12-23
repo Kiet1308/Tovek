@@ -24,6 +24,7 @@ mod request;
 mod run;
 pub(crate) mod schedule;
 mod ssa;
+mod stages;
 mod tree;
 
 pub use crate::options::{
@@ -34,7 +35,6 @@ pub use budget::Limits;
 pub(crate) use input::validate_graph;
 #[doc(hidden)]
 pub use names::script_module_hint;
-pub(crate) use program::is_name;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 pub use schedule::BatchLimits;
 

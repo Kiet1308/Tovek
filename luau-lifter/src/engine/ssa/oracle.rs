@@ -4,7 +4,7 @@
 //! against the words: every edge must lead where the jump led, with nothing on
 //! the way but jumps, or to an equal `return`.
 
-use super::{decode::Word, *};
+use super::*;
 
 /// Writes by value; a register that holds nothing has [`UNWRITTEN`].
 type Writes = Vec<u32>;
@@ -17,6 +17,9 @@ macro_rules! ensure {
         }
     };
 }
+
+#[cfg(test)]
+pub(super) mod regions;
 
 fn merge(into: &mut Writes, from: &Writes) -> bool {
     let before = into.len();
@@ -36,7 +39,7 @@ fn words(ir: &Ir<'_>, op: &Op, top: Option<u8>) -> Result<Vec<Result<u8, u8>>, S
         let known = accesses(ir.code, pc, top, &mut |access, reg| {
             all.push(if access == Access::Write { Err(reg) } else { Ok(reg) });
         });
-        let word = Word::from(ir.code[pc]);
+        let word = ir.code[pc];
         ensure!(known || word.code == LOP_JUMPX, "pc {pc}: unknown operands");
         pc += match word.code {
             LOP_NAMECALL | LOP_NAMECALLUDATA => op.end.index() - pc,
@@ -48,7 +51,7 @@ fn words(ir: &Ir<'_>, op: &Op, top: Option<u8>) -> Result<Vec<Result<u8, u8>>, S
             all.pop();
         }
         Form::For { numeric, count, .. } => {
-            let base = Word::from(ir.word(ir.by_pc[op.pc.index()])).a;
+            let base = ir.word(ir.by_pc[op.pc.index()]).a;
             all.clear();
             if numeric {
                 all.extend([Ok(base + 2), Ok(base), Ok(base + 1), Err(base + 2)]);
@@ -73,87 +76,82 @@ enum Access {
 /// method call with its call. `open`: the first register of open values, if
 /// any. False for a word that is not known.
 fn accesses(
-    instructions: &[Instruction],
+    instructions: &[Word],
     pc: usize,
     open: Option<u8>,
     visit: &mut impl FnMut(Access, u8),
 ) -> bool {
     use Access::{Read, Write};
-    match instructions[pc] {
-        Instruction::BC { op_code, a, b, c, .. } => match op_code {
-            LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
-            | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS => {}
-            LOP_CAPTURE => if a < 2 { visit(Read, b) },
-            LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE => visit(Write, a),
-            LOP_SETGLOBAL | LOP_SETUPVAL => visit(Read, a),
-            LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
-                visit(Read, b);
-                visit(Read, c);
-                visit(Write, a);
-            }
-            LOP_MOVE | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_GETUDATAKS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK
-            | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK | LOP_NOT | LOP_MINUS | LOP_LENGTH => {
-                visit(Read, b);
-                visit(Write, a);
-            }
-            LOP_SUBRK | LOP_DIVRK => {
-                visit(Read, c);
-                visit(Write, a);
-            }
-            LOP_SETTABLE => {
-                visit(Read, b);
-                visit(Read, c);
-                visit(Read, a);
-            }
-            LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => {
-                visit(Read, b);
-                visit(Read, a);
-            }
-            LOP_NEWCLASSMEMBER => {
-                visit(Read, a);
-                visit(Read, c);
-            }
-            LOP_CONCAT => {
-                for register in b..=c { visit(Read, register); }
-                visit(Write, a);
-            }
-            LOP_RETURN => return values(Read, a, b, open, visit),
-            LOP_CALL | LOP_CALLFB => {
-                visit(Read, a);
-                return arguments(a, 1, b, open, visit) && (c == 0 || values(Write, a, c, open, visit));
-            }
-            LOP_NAMECALL | LOP_NAMECALLUDATA => {
-                visit(Read, b);
-                let Some(&Instruction::BC { op_code: LOP_CALL | LOP_CALLFB, a, b, c, .. }) = instructions.get(pc + 2)
-                    else { return false };
-                return arguments(a, 2, b, open, visit) && (c == 0 || values(Write, a, c, open, visit));
-            }
-            LOP_SETLIST => {
-                visit(Read, a);
-                return values(Read, b, c, open, visit);
-            }
-            LOP_GETVARARGS => return b == 0 || values(Write, a, b, open, visit),
-            _ => return false,
-        },
-        Instruction::AD { op_code, a, aux, .. } => match op_code {
-            LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => visit(Write, a),
-            LOP_JUMP | LOP_JUMPBACK => {}
-            LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => visit(Read, a),
-            LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => {
-                let Ok(right) = u8::try_from(aux) else { return false };
-                visit(Read, a);
-                visit(Read, right);
-            }
-            // The control registers, and what the loop writes. They end their block.
-            LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORNLOOP | LOP_FORGLOOP => {
-                let results = if op_code == LOP_FORGLOOP { (aux & 0xff) as usize } else { 0 };
-                let Ok(last) = u8::try_from(usize::from(a) + 2 + results) else { return false };
-                for register in a..=a + 2 { visit(Read, register); }
-                for register in a..=last { visit(Write, register); }
-            }
-            _ => return false,
-        },
-        Instruction::E { op_code, .. } => return op_code == LOP_JUMPX,
+    let Word { code: op_code, a, b, c, aux, .. } = instructions[pc];
+    match op_code {
+        LOP_NOP | LOP_PREPVARARGS | LOP_NATIVECALL | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2
+        | LOP_FASTCALL2K | LOP_FASTCALL3 | LOP_FASTPCALL | LOP_CLOSEUPVALS => {}
+        LOP_CAPTURE => if a < 2 { visit(Read, b) },
+        LOP_LOADNIL | LOP_LOADB | LOP_LOADKX | LOP_GETGLOBAL | LOP_GETUPVAL | LOP_NEWTABLE => visit(Write, a),
+        LOP_SETGLOBAL | LOP_SETUPVAL => visit(Read, a),
+        LOP_GETTABLE | LOP_ADD | LOP_SUB | LOP_MUL | LOP_DIV | LOP_MOD | LOP_POW | LOP_IDIV | LOP_AND | LOP_OR => {
+            visit(Read, b);
+            visit(Read, c);
+            visit(Write, a);
+        }
+        LOP_MOVE | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_GETUDATAKS | LOP_ADDK | LOP_SUBK | LOP_MULK | LOP_DIVK | LOP_MODK
+        | LOP_POWK | LOP_IDIVK | LOP_ANDK | LOP_ORK | LOP_NOT | LOP_MINUS | LOP_LENGTH => {
+            visit(Read, b);
+            visit(Write, a);
+        }
+        LOP_SUBRK | LOP_DIVRK => {
+            visit(Read, c);
+            visit(Write, a);
+        }
+        LOP_SETTABLE => {
+            visit(Read, b);
+            visit(Read, c);
+            visit(Read, a);
+        }
+        LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => {
+            visit(Read, b);
+            visit(Read, a);
+        }
+        LOP_NEWCLASSMEMBER => {
+            visit(Read, a);
+            visit(Read, c);
+        }
+        LOP_CONCAT => {
+            for register in b..=c { visit(Read, register); }
+            visit(Write, a);
+        }
+        LOP_RETURN => return values(Read, a, b, open, visit),
+        LOP_CALL | LOP_CALLFB => {
+            visit(Read, a);
+            return arguments(a, 1, b, open, visit) && (c == 0 || values(Write, a, c, open, visit));
+        }
+        LOP_NAMECALL | LOP_NAMECALLUDATA => {
+            visit(Read, b);
+            let Some(&Word { code: LOP_CALL | LOP_CALLFB, a, b, c, .. }) = instructions.get(pc + 2)
+                else { return false };
+            return arguments(a, 2, b, open, visit) && (c == 0 || values(Write, a, c, open, visit));
+        }
+        LOP_SETLIST => {
+            visit(Read, a);
+            return values(Read, b, c, open, visit);
+        }
+        LOP_GETVARARGS => return b == 0 || values(Write, a, b, open, visit),
+        LOP_LOADN | LOP_LOADK | LOP_GETIMPORT | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => visit(Write, a),
+        LOP_JUMP | LOP_JUMPBACK => {}
+        LOP_JUMPIF | LOP_JUMPIFNOT | LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => visit(Read, a),
+        LOP_JUMPIFEQ | LOP_JUMPIFLE | LOP_JUMPIFLT | LOP_JUMPIFNOTEQ | LOP_JUMPIFNOTLE | LOP_JUMPIFNOTLT => {
+            let Ok(right) = u8::try_from(aux) else { return false };
+            visit(Read, a);
+            visit(Read, right);
+        }
+        // The control registers, and what the loop writes. They end their block.
+        LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_INEXT | LOP_FORGPREP_NEXT | LOP_FORNLOOP | LOP_FORGLOOP => {
+            let results = if op_code == LOP_FORGLOOP { (aux & 0xff) as usize } else { 0 };
+            let Ok(last) = u8::try_from(usize::from(a) + 2 + results) else { return false };
+            for register in a..=a + 2 { visit(Read, register); }
+            for register in a..=last { visit(Write, register); }
+        }
+        _ => return op_code == LOP_JUMPX,
     }
     true
 }
@@ -193,7 +191,7 @@ impl Oracle<'_, '_> {
     fn run(&self, id: OpId, held: &mut [Writes], mut read: impl FnMut(&Writes) -> Result<(), String>) -> Result<(), String> {
         let ir = self.ir;
         let op = ir.op(id);
-        let word = Word::from(ir.word(id));
+        let word = ir.word(id);
         match op.form {
             Form::Dead => {
                 if op.code == LOP_MOVE {
@@ -221,7 +219,7 @@ impl Oracle<'_, '_> {
                             held[usize::from(reg)] = vec![UNWRITTEN];
                         }
                     });
-                    let code = Word::from(ir.code[pc]).code;
+                    let code = ir.code[pc].code;
                     ensure!(known || matches!(code, LOP_JUMPX | LOP_RETURN | LOP_NAMECALL | LOP_NAMECALLUDATA | LOP_CALL | LOP_CALLFB
                         | LOP_SETLIST), "pc {pc}: unknown operands");
                     pc += 1 + usize::from(code.has_aux());
@@ -240,7 +238,7 @@ impl Oracle<'_, '_> {
         }
         let top = op.consumes.known().then(|| {
             let producer = ir.packs[op.consumes.index()].producer;
-            Word::from(ir.word(producer)).a
+            ir.word(producer).a
         });
         let mut writes = op.writes.range();
         for access in words(ir, op, top)? {
@@ -300,138 +298,14 @@ impl Oracle<'_, '_> {
     }
 }
 
-/// A place for a value of the function as it is.
-fn place(ir: &Ir<'_>, id: ValueId) -> Place {
-    let value = ir.value(id);
-    match value.definition {
-        Definition::Parameter => Place::Entered { pc: Pc(0), reg: value.reg },
-        Definition::Result(op) => Place::Made { pc: ir.op(op).pc, reg: value.reg },
-        Definition::Join { block, .. } => Place::Entered { pc: ir.op(OpId(ir.block(block).ops.start)).pc, reg: value.reg },
-    }
-}
-
-/// The words `start..end` as a call that gets every value they read and gives
-/// every register they write, or none if control enters or leaves elsewhere.
-pub(in crate::engine) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Option<Restored> {
-    let (first, last) = (ir.op(start).pc, ir.op(end).pc);
-    // It has words, and control gets behind it.
-    if first == last || !ir.block(ir.op(end).block).live {
-        return None;
-    }
-    let across = |pack: &Pack| pack.producer < start && pack.consumer.known() && pack.consumer >= end;
-    if ir.packs.iter().any(across) {
-        return None;
-    }
-    let inside = |pc: usize| (first.index()..last.index()).contains(&pc);
-    for op in &ir.ops {
-        let word = Word::from(ir.code[op.pc.index()]);
-        let here = inside(op.pc.index());
-        if here && (word.code == LOP_RETURN || !ir.block(op.block).live || op.consumes.known() != op.produces.known() && op.consumes.known()) {
-            return None;
-        }
-        let jumps = match op.form {
-            Form::For { step, .. } if inside(ir.op(step).pc.index()) != here => return None,
-            _ if word.code == LOP_LOADB => word.c != 0,
-            Form::Boolean(_) | Form::Dead | Form::Restored(_) => false,
-            _ => word.d != 0 && !matches!(word.code, LOP_LOADN | LOP_LOADK | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE | LOP_GETIMPORT),
-        };
-        if jumps {
-            let to = target(ir, op.pc.index(), if word.code == LOP_LOADB { i32::from(word.c) } else { word.d });
-            if here != inside(to) && to != last.index() && !(to == first.index() && !here) || !here && to != first.index() && inside(to) {
-                return None;
-            }
-        }
-        // A library call is not cut from its fast path.
-        let fast = matches!(word.code, LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K | LOP_FASTCALL3);
-        let group = op.pc.0 + 1..=op.pc.0 + 1 + u32::from(word.c);
-        if fast && (group.contains(&first.0) || group.contains(&last.0)) {
-            return None;
-        }
-        // A pack belongs to one side.
-        if op.produces.known() && here && !ir.packs[op.produces.index()].consumer.index().lt(&end.index()) && ir.packs[op.produces.index()].consumer.known() {
-            return None;
-        }
-        if op.consumes.known() && here && ir.packs[op.consumes.index()].producer < start {
-            return None;
-        }
-    }
-    let mut values: Vec<ValueId> = (start.0..end.0).flat_map(|op| ir.operands(OpId(op))).copied().collect();
-    values.sort_unstable();
-    values.dedup();
-    let within = |value: &ValueId| match ir.value(*value).definition {
-        Definition::Result(op) => (start..end).contains(&op),
-        // One at the first word meets what comes from above.
-        Definition::Join { block, .. } => (start.0 + 1..end.0).contains(&ir.block(block).ops.start),
-        Definition::Parameter => false,
-    };
-    values.retain(|value| !within(value));
-    let mut results: Vec<Reg> = (start.0..end.0).flat_map(|op| ir.op(OpId(op)).writes.range()).map(|value| ir.values[value].reg).collect();
-    results.sort_unstable();
-    results.dedup();
-    let arguments = values.iter().map(|&value| place(ir, value)).collect();
-    Some(Restored { helper: ir.proto(), start: first, end: last, callee: Callee::Own, member: None, arguments, results, keeps: Vec::new(), exact: true })
-}
-
-/// Compare a function with the same one where a region is a call: whatever else
-/// reads a value reads the same one, and the call gets what the region read.
-pub(in crate::engine) fn compare_region(whole: &Ir<'_>, cut: &Ir<'_>, function: &Function) -> Result<(), String> {
-    let (start, end) = (cut.restored[0].start, cut.restored[0].end);
-    let of = |ir, function: &Function| Oracle { ir, width: usize::from(function.max_stack_size), enter: Vec::new(), leave: Vec::new() };
-    let (a, b) = (of(whole, function), of(cut, function));
-    // By the word that wrote it and the register; what the region wrote is one.
-    let names = |oracle: &Oracle, value| {
-        let ir = oracle.ir;
-        let mut names: Vec<_> = oracle.origins(value).iter().map(|&value| {
-            let value = ir.values[value as usize];
-            let pc = match value.definition {
-                Definition::Result(op) => ir.op(op).pc.0,
-                _ => u32::MAX,
-            };
-            (if (start.0..end.0).contains(&pc) { start.0 } else { pc }, value.reg)
-        }).collect();
-        names.sort_unstable();
-        names.dedup();
-        names
-    };
-    let call = cut.by_pc[start.index()];
-    // What comes round a loop from the region is not told apart: inside it, a
-    // value may be the region's own.
-    let foreign = |oracle: &Oracle, value| names(oracle, value).into_iter().filter(|name| name.0 != start.0).collect::<Vec<_>>();
-    let read = (whole.by_pc[start.index()].0..whole.by_pc[end.index()].0).flat_map(|op| whole.operands(OpId(op)));
-    let mut values: Vec<_> = read.map(|&value| foreign(&a, value)).filter(|names| !names.is_empty()).collect();
-    let mut given: Vec<_> = cut.operands(call).iter().map(|&value| foreign(&b, value)).filter(|names| !names.is_empty()).collect();
-    given.sort_unstable();
-    given.dedup();
-    values.sort_unstable();
-    values.dedup();
-    ensure!(given.iter().all(|value| values.contains(value)), "the call gets {given:?}, the region read {values:?}");
-    for (at, op) in cut.ops.iter().enumerate() {
-        let other = *whole.op(whole.by_pc[op.pc.index()]);
-        if OpId(at as u32) == call || op.code == LOP_RETURN || other.code == LOP_RETURN || op.form == Form::Dead {
-            continue;
-        }
-        ensure!(cut.block(op.block).live == whole.block(other.block).live, "pc {}: live", op.pc.0);
-        let (mine, theirs) = (cut.operands(OpId(at as u32)), whole.operands(whole.by_pc[op.pc.index()]));
-        ensure!(mine.len() == theirs.len(), "pc {}: {} operands", op.pc.0, mine.len());
-        for (&mine, &theirs) in mine.iter().zip(theirs) {
-            let (mine, theirs) = (names(&b, mine), names(&a, theirs));
-            let from = |names: &[(u32, Reg)]| names.iter().any(|name| name.0 == start.0);
-            // What passed the region by may be lost: it is a result now.
-            let right = if from(&mine) { from(&theirs) || theirs.iter().any(|name| mine.iter().any(|mine| mine.1 == name.1)) } else { mine == theirs };
-            ensure!(right, "pc {}: {mine:?} is not {theirs:?}", op.pc.0);
-        }
-    }
-    Ok(())
-}
-
 /// Where control goes on from a word, by the words alone.
 fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
     loop {
-        let word = Word::from(ir.code[pc]);
+        let word = ir.code[pc];
         match word.code {
             LOP_NOP | LOP_COVERAGE | LOP_PREPVARARGS | LOP_FASTCALL | LOP_FASTCALL1 | LOP_FASTCALL2 | LOP_FASTCALL2K
             | LOP_FASTCALL3 | LOP_FASTPCALL => pc += 1 + usize::from(word.code.has_aux()),
-            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d) > pc => pc = target(ir, pc, word.d),
+            LOP_JUMP | LOP_JUMPX if target(ir, pc, word.d()) > pc => pc = target(ir, pc, word.d()),
             LOP_RETURN => return (if word.b == 1 { 0 } else { u32::from(word.a) }, 1 << 16 | u32::from(word.b)),
             _ => return (pc as u32, 0),
         }
@@ -442,7 +316,7 @@ fn follow(ir: &Ir<'_>, mut pc: usize) -> (u32, u32) {
 fn target(ir: &Ir<'_>, pc: usize, offset: i32) -> usize {
     let near = (pc + 1).wrapping_add_signed(offset as isize);
     match ir.code[near] {
-        Instruction::E { op_code: LOP_JUMPX, e } if offset == -2 => (near + 1).wrapping_add_signed(e as isize),
+        far if far.code == LOP_JUMPX && offset == -2 => (near + 1).wrapping_add_signed(far.d() as isize),
         _ => near,
     }
 }
@@ -467,7 +341,7 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
         let id = BlockId(at as u32);
         let end = ir.end(id);
         let op = ir.op(end);
-        let word = Word::from(ir.word(end));
+        let word = ir.word(end);
         let edges = ir.successors(id);
         ensure!(edges.iter().all(|edge| edge.source == id), "edges of another block");
         for op in block.ops.range() {
@@ -488,27 +362,27 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
         let right = match (op.form, word.code, edges) {
             (Form::Boolean(_) | Form::Dead | Form::Restored(_), _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             (Form::For { step, numeric, .. }, _, [exit, body]) => {
-                let to = target(ir, op.pc.index(), word.d);
+                let to = target(ir, op.pc.index(), word.d());
                 let behind = ir.op(step).end.index();
                 falls(body) && starts(exit) == behind && if numeric { follow(ir, to) == follow(ir, behind) } else { to == ir.op(step).pc.index() }
             }
             (Form::Step, LOP_FORNLOOP | LOP_FORGLOOP, [back, exit]) => {
                 let head = ir.ops.iter().find(|op| matches!(op.form, Form::For { step, .. } if step == end)).ok_or("no header")?;
                 falls(exit) && back.kind == EdgeKind::Back && starts(back) == head.end.index()
-                    && jumps(back, target(ir, op.pc.index(), word.d))
+                    && jumps(back, target(ir, op.pc.index(), word.d()))
             }
-            (Form::Step, LOP_JUMPBACK, [back]) => back.kind == EdgeKind::Back && starts(back) == target(ir, op.pc.index(), word.d),
+            (Form::Step, LOP_JUMPBACK, [back]) => back.kind == EdgeKind::Back && starts(back) == target(ir, op.pc.index(), word.d()),
             (Form::Plain, LOP_RETURN, []) => op.code == LOP_RETURN,
             (Form::Plain, LOP_RETURN, [jump]) => op.code == LOP_JUMP && follow(ir, starts(jump)) == follow(ir, op.pc.index()),
             (Form::Plain, LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK, [jump]) => {
-                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d))
+                jump.kind == EdgeKind::Jump && jumps(jump, target(ir, op.pc.index(), word.d()))
             }
             (Form::Plain, LOP_LOADB, [jump]) if word.c != 0 => {
                 jump.kind == EdgeKind::Jump && starts(jump) == op.pc.index() + 1 + usize::from(word.c)
             }
             (Form::Plain, _, [taken, next]) => {
                 taken.kind == EdgeKind::Taken && next.kind == EdgeKind::Fallthrough && falls(next)
-                    && jumps(taken, target(ir, op.pc.index(), word.d))
+                    && jumps(taken, target(ir, op.pc.index(), word.d()))
             }
             (Form::Plain, _, [next]) => falls(next) && next.kind == EdgeKind::Next,
             // Nothing gets to the last word, which leads nowhere.

@@ -22,7 +22,7 @@ pub(in crate::engine) use value::is_backtick;
 use super::{names::Names, tree::*};
 use lines::{Source, Start};
 use spelling::Place;
-use std::ops::Range;
+use std::{cell::Cell, ops::Range};
 
 /// A line is broken where it would pass this column...
 const WIDTH: usize = 120;
@@ -126,6 +126,17 @@ struct Operand {
     place: Place,
 }
 
+/// Storage that goes from tree to tree.
+#[derive(Default)]
+pub(in crate::engine) struct Workspace {
+    work: Vec<Operand>,
+    chain: Vec<Operand>,
+    steps: Vec<Id>,
+    rows: Vec<Start>,
+    legal: Vec<Cell<Option<bool>>>,
+    ends: Vec<Cell<u32>>,
+}
+
 struct Printer<'a, const SEEN: bool> {
     tree: &'a Tree,
     names: &'a Names,
@@ -152,6 +163,9 @@ struct Printer<'a, const SEEN: bool> {
     chain: Vec<Operand>,
     steps: Vec<Id>,
     rows: Vec<Start>,
+    /// By string of the chunk: whether source can call something so, once that
+    /// is asked.
+    legal: Vec<Cell<Option<bool>>>,
 }
 
 /// The text of a tree. None: it is longer than `limit` bytes.
@@ -161,10 +175,12 @@ pub(in crate::engine) fn print(
     strings: &[&[u8]],
     spelling: &Spelling,
     limit: usize,
+    work: &mut Workspace,
 ) -> Option<String> {
-    let mut printer = Printer::<false>::new(tree, names, strings, spelling, limit);
+    let mut printer = Printer::<false>::new(tree, names, strings, spelling, limit, std::mem::take(work));
     printer.program().ok()?;
-    Some(printer.text())
+    let (text, _) = printer.text(work);
+    Some(text)
 }
 
 /// [`print`], and where its parts stand, in the order they start. `brief`:
@@ -177,11 +193,10 @@ pub(in crate::engine) fn print_seen(
     limit: usize,
     brief: bool,
 ) -> Option<(String, Vec<Event>)> {
-    let mut printer = Printer::<true>::new(tree, names, strings, spelling, limit);
+    let mut printer = Printer::<true>::new(tree, names, strings, spelling, limit, Workspace::default());
     printer.brief = brief;
     printer.program().ok()?;
-    let events = std::mem::take(&mut printer.events);
-    let text = printer.text();
+    let (text, events) = printer.text(&mut Workspace::default());
     let events = locate(&text, events);
     Some((text, events))
 }
@@ -251,9 +266,11 @@ pub(in crate::engine) fn comment(calls: u32) -> String {
     match calls {
         0 => "inferred equivalent call".into(),
         1 => "1 equivalent call inferred from this helper".into(),
-        _ => format!("{calls} equivalent calls inferred from this helper"),
+        _ => format!("{calls}{SEVERAL}"),
     }
 }
+
+const SEVERAL: &str = " equivalent calls inferred from this helper";
 
 /// Lines and columns for byte ranges, in one walk over the text.
 fn locate(text: &str, events: Vec<(What, Range<usize>)>) -> Vec<Event> {
@@ -292,13 +309,27 @@ fn continues(byte: u8) -> bool {
 }
 
 impl<'a, const SEEN: bool> Printer<'a, SEEN> {
-    fn new(tree: &'a Tree, names: &'a Names, strings: &'a [&'a [u8]], spelling: &'a Spelling, limit: usize) -> Self {
+    fn new(
+        tree: &'a Tree,
+        names: &'a Names,
+        strings: &'a [&'a [u8]],
+        spelling: &'a Spelling,
+        limit: usize,
+        work: Workspace,
+    ) -> Self {
+        let Workspace { mut work, mut chain, mut steps, mut rows, mut legal, ends } = work;
+        work.clear();
+        chain.clear();
+        steps.clear();
+        rows.clear();
+        legal.clear();
+        legal.resize(strings.len(), Cell::new(None));
         Self {
             tree,
             names,
             strings,
             spelling,
-            source: Source::new(tree),
+            source: Source::new(tree, ends),
             out: Vec::with_capacity((16 * tree.exprs.len()).min(limit)),
             at: State::default(),
             mode: Mode::Real,
@@ -309,10 +340,11 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             restored: 0,
             brief: false,
             events: Vec::new(),
-            work: Vec::new(),
-            chain: Vec::new(),
-            steps: Vec::new(),
-            rows: Vec::new(),
+            work,
+            chain,
+            steps,
+            rows,
+            legal,
         }
     }
 
@@ -328,8 +360,11 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         if self.out.len() > self.budget { Err(Stop::Over) } else { Ok(()) }
     }
 
-    fn text(self) -> String {
-        String::from_utf8(self.out).expect("every string of the program is escaped")
+    /// The text and the events. Leaves the storage in `room`.
+    fn text(self, room: &mut Workspace) -> (String, Vec<(What, Range<usize>)>) {
+        let Self { work, chain, steps, rows, legal, source: Source { ends, .. }, .. } = self;
+        *room = Workspace { work, chain, steps, rows, legal, ends };
+        (String::from_utf8(self.out).expect("every string of the program is escaped"), self.events)
     }
 
     // ---- writing
@@ -398,7 +433,11 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             (true, 0) => self.put("inferred call"),
             (true, _) => self.put("inferred helper"),
             (false, 0) => self.put("inferred equivalent call"),
-            (false, _) => self.put(&comment(calls)),
+            (false, 1) => self.put(&comment(calls)),
+            (false, _) => {
+                self.put(itoa::Buffer::new().format(calls));
+                self.put(SEVERAL);
+            }
         }
         self.seen(What::Comment(calls), start);
     }

@@ -5,7 +5,7 @@
 use crate::reports::traced;
 use luau_lifter::{
     DecompileOptions, EngineOptions, Request,
-    engine::{Engine, EngineReport},
+    engine::EngineReport,
 };
 
 /// The binding of a name, in the only function that has it.
@@ -18,12 +18,9 @@ fn binding<'a>(trace: &'a serde_json::Value, name: &str) -> &'a serde_json::Valu
 
 #[test]
 fn a_checked_function_links_into_its_parent_and_keeps_the_shared_counter() {
-    let mut job = Request::new(include_bytes!("fixtures/guarded_results.luaubc"), 1);
-    job.settings.engine = Engine::General;
-    let old = job.execute().unwrap().source;
-    job.settings.engine = Engine::Adaptive;
+    let job = Request::new(include_bytes!("fixtures/guarded_results.luaubc"), 1);
     let (source, trace, report) = traced(job);
-    assert_eq!(source, old);
+    assert_eq!(source, job.execute().unwrap().source);
     assert!(source.contains("count += 1"), "{source}");
     assert!(source.contains("local v, v2 = callback(...)"), "{source}");
     assert!(source.contains("return v2, v, count"), "{source}");
@@ -153,22 +150,11 @@ fn checked_diamonds_record_both_incoming_definitions_without_replacing_older_wri
 }
 
 #[test]
-fn checked_and_general_parents_keep_the_same_closure_identities() {
-    let mut job = Request::new(include_bytes!("fixtures/checked_captures.luaubc"), 1);
-    let identities = |job| {
-        let (source, trace, _) = traced(job);
-        let rows = trace["functions"].as_array().unwrap();
-        let mut ids: Vec<_> = rows.iter().map(|row| row["function_id"].as_str().unwrap().to_owned()).collect();
-        ids.sort();
-        (source, ids)
-    };
-    let checked = identities(job);
-    job.settings.engine = Engine::General;
-    assert_eq!(checked, identities(job));
-    let ids = checked.1;
-    assert_eq!(ids.len(), 11);
-    assert!(ids.iter().any(|s| s.ends_with("/p9@pc2:p7")));
-    assert!(ids.iter().any(|s| s.ends_with("/p9@pc6:p8")));
+fn one_prototype_made_at_two_places_is_two_functions() {
+    let (_, trace, _) = traced(Request::new(include_bytes!("fixtures/checked_captures.luaubc"), 1));
+    let ids = || trace["functions"].as_array().unwrap().iter().map(|row| row["function_id"].as_str().unwrap());
+    assert_eq!(ids().count(), 11);
+    assert!(ids().any(|id| id.ends_with("/p9@pc2:p7")) && ids().any(|id| id.ends_with("/p9@pc6:p8")));
 }
 
 #[test]

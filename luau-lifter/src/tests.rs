@@ -4,7 +4,7 @@
 
 use super::*;
 use deserializer::{constant::Constant, function::Function};
-use instruction::Instruction;
+use instruction::Word;
 use op_code::OpCode::{self, *};
 use try_decompile_bytecode_with_script_name as decompile;
 
@@ -489,10 +489,10 @@ fn v15_is_rejected() {
     assert!(result.map_or(true, |out| out.is_err()));
 }
 
-fn prototype_graph_functions(prototypes: &[Proto]) -> Vec<Function> {
-    let encoded = build_chunk(11, 1, &[], prototypes, 0);
+fn prototype_graph_functions(prototypes: &[Proto]) -> Vec<Function<'static>> {
+    let encoded = build_chunk(11, 1, &[], prototypes, 0).leak();
     let deserializer::bytecode::Bytecode::Chunk(chunk) =
-        deserializer::deserialize(&encoded, 1).unwrap() else { panic!() };
+        deserializer::deserialize(encoded, 1).unwrap() else { panic!() };
     chunk.functions
 }
 
@@ -501,7 +501,7 @@ fn prototype_graph_duplicate_edges_preserve_exact_boundary_errors() {
     let new = |index| ad(LOP_NEWCLOSURE, 0, index);
     let check = |prototypes: Vec<Proto>, main, expected: Option<&str>| {
         let functions = prototype_graph_functions(&prototypes);
-        let actual = engine::validate_graph(&functions, main, &[]).map(|_| ());
+        let actual = engine::validate_graph(&functions, main).map(|_| ());
         match expected {
             Some(message) => assert_eq!(actual.unwrap_err(), message),
             None => assert_eq!(actual, Ok(())),
@@ -582,7 +582,7 @@ fn a_graph_is_refused_for_its_cycles_alone() {
         let mut children: Vec<Vec<usize>> = functions.iter().map(|function| {
             let shared = function.constants.iter().enumerate().filter_map(|(at, constant)| match constant {
                 Constant::Closure(child) if function.instructions.iter().any(
-                    |word| matches!(*word, Instruction::AD { op_code: LOP_DUPCLOSURE, d, .. } if d as usize == at),
+                    |word| matches!(*word, Word { code: LOP_DUPCLOSURE, .. } if word.d() as usize == at),
                 ) => Some(*child),
                 _ => None,
             });
@@ -595,7 +595,7 @@ fn a_graph_is_refused_for_its_cycles_alone() {
         }
         assert!(left.is_empty() || !acyclic);
         for main in [0, count - 1, count, usize::MAX] {
-            let actual = engine::validate_graph(&functions, main, &[]);
+            let actual = engine::validate_graph(&functions, main);
             assert_eq!(actual.is_ok(), left.is_empty() && main < count, "seed={seed}, main={main}: {actual:?}");
         }
     }

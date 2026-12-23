@@ -64,13 +64,13 @@ impl Build {
     pub fn add(&self, expr: Expr) -> Id {
         let tree = &mut self.0.borrow_mut().tree;
         tree.exprs.push(expr);
-        tree.expr_lines.push(Lines::default());
+        tree.expr_lines.push(Placed { own: Lines::default(), reach: Reach::NONE });
         Id(tree.exprs.len() as u32 - 1)
     }
 
     /// The value again, now from a line of the source.
     pub fn on(&self, line: u32, id: Id) -> Id {
-        self.0.borrow_mut().tree.expr_lines[id.index()] = Lines::at(line);
+        self.0.borrow_mut().tree.expr_lines[id.index()].own = Lines::at(line);
         id
     }
 
@@ -217,7 +217,7 @@ impl Build {
         let tree = &mut self.0.borrow_mut().tree;
         for &(statement, line) in lines {
             tree.stmts.push(statement);
-            tree.stmt_lines.push(Lines::at(line));
+            tree.stmt_lines.push(Row { own: Lines::at(line), ..Row::default() });
         }
         List { start: (tree.stmts.len() - lines.len()) as u32, len: lines.len() as u32 }
     }
@@ -266,10 +266,9 @@ impl Build {
         }
         tree.functions[0].body = body;
         // As a chunk without line information comes.
-        let known = tree.expr_lines.iter().chain(&tree.stmt_lines).any(|lines| lines.known());
+        let known = tree.expr_lines.iter().map(|lines| lines.own).chain(tree.stmt_lines.iter().map(|row| row.own)).any(Lines::known);
         if !known && tree.arms.iter().all(|arm| arm.line == 0) {
             tree.expr_lines.clear();
-            tree.stmt_lines.clear();
         }
         tree.reached();
     }
@@ -288,7 +287,7 @@ impl Build {
     pub fn spelled(&self, body: &[Line], spelling: &Spelling) -> String {
         self.finish(body);
         let plain =
-            self.with(|tree, names, strings| print(tree, names, strings, spelling, usize::MAX)).expect("no limit");
+            self.with(|tree, names, strings| print(tree, names, strings, spelling, usize::MAX, &mut Workspace::default())).expect("no limit");
         let seen = self
             .with(|tree, names, strings| print_seen(tree, names, strings, spelling, usize::MAX, false))
             .expect("no limit");

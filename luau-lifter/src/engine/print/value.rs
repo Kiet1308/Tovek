@@ -165,12 +165,12 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     }
 
     /// `behind`: the columns of what stands on its last line for certain.
-    fn prefix(&mut self, id: Id, behind: usize) -> Print {
+    fn prefix(&mut self, id: Id, behind: impl Fn(&Self) -> usize) -> Print {
         let groups = self.prefix_groups(id);
         if !groups || !self.is_chain(id) || self.trying() {
             return self.grouped(groups, id);
         }
-        if self.fits(Mode::Loose, self.room(WIDTH), behind, |p| p.grouped(true, id))? {
+        if self.fits(Mode::Loose, self.room(WIDTH), behind(self), |p| p.grouped(true, id))? {
             return Ok(());
         }
         self.byte(b'(');
@@ -183,18 +183,21 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// Fields and indexes.
     fn path(&mut self, id: Id) -> Print {
-        let base = self.steps.len();
+        let start = self.steps.len();
         let mut at = id;
         while let Expr::Field { base, .. } | Expr::Index { base, .. } = self.tree.expr(at) {
             self.steps.push(at);
             at = base;
         }
-        let behind = self.steps[base..].iter().map(|&step| match self.tree.expr(step) {
-            Expr::Field { name, .. } => self.text_of(name).len() + 1,
-            _ => 1,
-        });
-        self.prefix(at, behind.sum())?;
-        while self.steps.len() > base
+        match self.tree.expr(at) {
+            Expr::Local(local) => self.local(local, Role::Read),
+            Expr::Global(name) => self.global(name)?,
+            _ => self.prefix(at, |p| {
+                let step = |&step: &Id| if let Expr::Field { name, .. } = p.tree.expr(step) { p.text_of(name).len() + 1 } else { 1 };
+                p.steps[start..].iter().map(step).sum()
+            })?,
+        }
+        while self.steps.len() > start
             && let Some(step) = self.steps.pop()
         {
             match self.tree.expr(step) {
@@ -420,7 +423,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
         let Expr::Method { object, name, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.prefix(object, self.text_of(name).len() + 2)?;
+        self.prefix(object, |p| p.text_of(name).len() + 2)?;
         let below = self.source.method_below(id, object);
         if below {
             self.line_break()?;
@@ -473,7 +476,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
         }
         let mut attached = matches!(self.tree.expr(receiver), Expr::Local(_) | Expr::Global(_));
-        self.prefix(receiver, 0)?;
+        self.prefix(receiver, |_| 0)?;
         let level = self.at.level;
         for step in (base..self.steps.len()).rev() {
             // Behind the bracket of arguments that took lines: `):Play()`.
@@ -604,6 +607,16 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// A chain on one line, with every chain in it that needs no parentheses.
     fn flat_chain(&mut self, id: Id) -> Print {
+        // Most have two operands that are none.
+        if let Expr::Binary { op, left, right } = self.tree.expr(id)
+            && !self.unfolds(left)
+            && !self.unfolds(right)
+        {
+            let ((a, b), place) = (self.groups(op, left, right), Place::of(op));
+            self.single(Operand { operator: "", value: left, grouped: a, place })?;
+            self.put(operator(op));
+            return self.single(Operand { operator: "", value: right, grouped: b, place });
+        }
         let base = self.work.len();
         self.work.push(alone(id));
         while self.work.len() > base
@@ -615,6 +628,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
         }
         Ok(())
+    }
+
+    fn unfolds(&self, id: Id) -> bool {
+        matches!(self.tree.expr(id), Expr::Binary { .. } | Expr::And(_) | Expr::Or(_))
     }
 
     /// An operand on one line, without its operator.

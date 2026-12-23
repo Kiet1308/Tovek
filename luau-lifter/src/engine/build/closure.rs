@@ -6,7 +6,7 @@
 use super::*;
 use crate::{
     deserializer::function::{LPF_NATIVE_FUNCTION, LPF_NATIVE_MODULE},
-    instruction::Instruction,
+    engine::program,
 };
 
 /// Puts a function into the tree whose body is still to be written.
@@ -21,15 +21,7 @@ pub(super) fn declare(
 ) -> FnId {
     let id = FnId(tree.functions.len() as u32);
     let function = program.function(proto);
-    let mut lines = Lines::default();
-    let mut ends = false;
-    if let [.., last] = program.lines(proto) {
-        lines.include(Lines::at(function.line_defined as u32));
-        program.lines(proto).iter().for_each(|&line| lines.include(Lines::at(line)));
-        // One that falls off its end returns there.
-        ends = *last == lines.last
-            && matches!(function.instructions.last(), Some(Instruction::BC { op_code: LOP_RETURN, b: 1, .. }));
-    }
+    let &program::Proto { reach: lines, ends, .. } = program.proto(proto);
     tree.functions.push(Function {
         proto: proto.0,
         parent,
@@ -82,7 +74,7 @@ impl Builder<'_, '_> {
                         self.fail(op, "a captured value without a variable");
                         continue;
                     }
-                    var => self.work.locals[var.index()],
+                    var => self.local_of(var),
                 },
                 Capture::Parent(slot) => self.upvalue(slot),
             };
@@ -90,6 +82,13 @@ impl Builder<'_, '_> {
             self.tree.bindings.push(local);
         }
         let captures = List { start: start as u32, len: (self.tree.bindings.len() - start) as u32 };
+        if site.shared
+            && let Some(same) = self.made_before(op, site.child, captures)
+        {
+            self.tree.bindings.truncate(start);
+            self.work.again.push(same);
+            return self.push(Expr::Function(same), lines);
+        }
         let pc = self.ir.op(op).pc;
         let child = declare(self.program, self.tree, self.work, site.child, self.function, pc, captures);
         // Its `end` is the last line of the statement that makes it.
@@ -99,6 +98,21 @@ impl Builder<'_, '_> {
         let itself = |capture: &Capture| matches!(*capture, Capture::Value(value) | Capture::Shared(value) if value.0 == own);
         self.tree.functions[child.index()].unnamed &= !self.ir.captures[site.captures.range()].iter().any(itself);
         self.push(Expr::Function(child), lines)
+    }
+
+    /// The function that an operation makes again where Luau wrote out a loop or
+    /// copied a function twice: it is one object at all those places. One with a
+    /// variable of its own there reads better written where it is.
+    fn made_before(&self, op: OpId, child: ProtoId, captures: List) -> Option<FnId> {
+        let (home, pc) = (self.ir.proto(), self.ir.op(op).pc);
+        let mut places = self.program.creations(child).skip_while(|made| made.home < home);
+        let first = places.next().filter(|first| (first.home, first.pc < pc) == (home, true))?;
+        let at = self.tree.functions[1..].binary_search_by_key(&(self.function, first.pc.0), |made| (made.parent, made.pc)).ok()?;
+        let taken = |list: List| &self.tree.bindings[list.range()];
+        (self.plan.acts[op.index()] != Act::Store
+            && self.work.holder[at + 1] == NO_LOCAL
+            && taken(self.tree.functions[at + 1].captures) == taken(captures))
+            .then_some(FnId(at as u32 + 1))
     }
 
     /// The function a closure made at `pc` of `home` is, and the variable that
@@ -126,10 +140,6 @@ impl Builder<'_, '_> {
         let found = match callee {
             Callee::Made(pc) if call.member.is_some() => self.member(self.function, pc, call.helper),
             Callee::Made(pc) => self.made(self.function, pc),
-            Callee::Own => {
-                let own = functions[self.function.index()];
-                self.made(own.parent, Pc(own.pc))
-            }
             Callee::Outer { home, pc } => {
                 let mut around = self.function;
                 loop {

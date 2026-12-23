@@ -1,6 +1,6 @@
 //! Blocks and edges, what control reaches, and which registers a loop changes.
 
-use super::{decode::*, kinds::USUAL, operands::clobbered, *};
+use super::{kinds::USUAL, operands::clobbered, *};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) struct Registers([u64; 4]);
@@ -223,7 +223,7 @@ impl Builder<'_, '_> {
             round.add(&written(work, head.0));
             work.written[head.index()] = Some(round);
             // The variables of a generic `for` are made anew on every trip.
-            let word = Word::from(ir.code[step.pc as usize]);
+            let word = ir.code[step.pc as usize];
             if word.code == LOP_FORGLOOP {
                 (word.a + 3..word.a + 3 + word.aux as u8).for_each(|reg| round.remove(reg));
             }
@@ -249,12 +249,12 @@ fn written(ir: &Ir<'_>, work: &Workspace, block: usize) -> Registers {
         if let [copy, others @ ..] = copies && copy.start.index() == pc {
             copy.results.iter().for_each(|&Reg(reg)| write((reg, 1), &[]));
             for &word in &ir.code[pc..copy.end.index()] {
-                write(clobbered(Word::from(word)), &copy.keeps);
+                write(clobbered(word), &copy.keeps);
             }
             (pc, copies) = (copy.end.index(), others);
             continue;
         }
-        let word = Word::from(ir.code[pc]);
+        let word = ir.code[pc];
         pc += USUAL[word.code as usize].words as usize;
         match word.code {
             // The call has its results.
