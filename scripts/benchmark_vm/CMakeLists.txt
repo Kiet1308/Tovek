@@ -5,8 +5,9 @@ if(NOT LUAU_SOURCE_DIR)
 endif()
 execute_process(COMMAND git -C "${LUAU_SOURCE_DIR}" rev-parse HEAD
     OUTPUT_VARIABLE LUAU_REV OUTPUT_STRIP_TRAILING_WHITESPACE COMMAND_ERROR_IS_FATAL ANY)
-if(NOT LUAU_REV STREQUAL "c2ec0d4e5ca50796ba174a7565298f59aa572268")
-    message(FATAL_ERROR "Benchmark requires the pinned Luau revision")
+# The pinned one, and the newest (0.751).
+if(NOT LUAU_REV MATCHES "^(c2ec0d4e5ca50796ba174a7565298f59aa572268|658989e5a686c2983fc47bbf28c20a4733aef232)$")
+    message(FATAL_ERROR "Benchmark requires a pinned Luau revision")
 endif()
 set(LUAU_BUILD_CLI OFF CACHE BOOL "" FORCE)
 set(LUAU_BUILD_TESTS OFF CACHE BOOL "" FORCE)
