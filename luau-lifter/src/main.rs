@@ -390,6 +390,9 @@ fn usage_error(message: &str) -> ! {
 fn run_single_file() {
     let mut args = std::env::args().skip(1);
     let Some(file_name) = args.next() else { usage_error("expected a bytecode file") };
+    if file_name.starts_with('-') {
+        usage_error(&format!("the bytecode file comes first, in front of {file_name}"));
+    }
     let mut key = 1;
     let mut encoded = false;
     let mut out_path: Option<PathBuf> = None;
