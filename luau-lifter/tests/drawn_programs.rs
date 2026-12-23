@@ -38,8 +38,8 @@ fn a_text_for_a_key_cannot_raise() {
 #[test]
 fn a_break_goes_on_out_of_the_loop_around_it() {
     let source = function("breaks_in_a_row");
-    assert!(source.contains("\n\t\tlocal found = false\n\t\twhile true do\n"), "{source}");
-    assert!(source.contains("\n\t\tif found then\n\t\t\tbreak\n\t\tend\n\tend\n"), "{source}");
+    // As the source has it, one `break` behind the other and no flag between them.
+    assert!(source.contains("\n\t\t\tbreak\n\t\tend\n\n\t\tbreak\n\tend\n\tcallback(1)\n") && !source.contains("found"), "{source}");
 }
 
 #[test]
