@@ -817,7 +817,7 @@ impl Builder<'_, '_> {
 
     /// The value a condition tests, if it is that of a choice which is written
     /// by now, and whether it tests the value or its opposite.
-    fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
+    pub(super) fn kept(&self, node: NodeId) -> Option<(ValueId, bool)> {
         let (node, holds) = match self.plan.nodes[node.index()] {
             Node::Not(node) => (node, false),
             _ => (node, true),
