@@ -79,12 +79,12 @@ impl Variables {
         if style == Style::Plain {
             self.registers(ir, operands, webs, plan);
             self.named.clear();
-        } else if program.exact {
+        } else if program.is_exact(ir.proto()) {
             self.named.clear();
         } else {
             self.evidence(program, ir, style, operands, webs, plan, ranges);
         }
-        if style != Style::Plain && !program.exact {
+        if style != Style::Plain && !program.is_exact(ir.proto()) {
             self.copies(ir, operands, webs, plan);
         }
         self.number(ir, operands, webs, plan);
