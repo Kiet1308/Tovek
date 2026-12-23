@@ -136,7 +136,8 @@ impl Builder<'_, '_> {
                 LOP_GETTABLEKS => callee && (loaded == (next.b == plain.a)),
                 LOP_MOVE => callee && !loaded || fast.copies(next),
                 // Operands that are constants have no register before.
-                LOP_LOADK | LOP_LOADKX | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => next.a > plain.a && next.c == 0,
+                LOP_LOADB if next.c != 0 => false,
+                LOP_LOADK | LOP_LOADKX | LOP_LOADN | LOP_LOADB | LOP_LOADNIL => next.a > plain.a,
                 LOP_GETVARARGS => next.b == 0 && next.a > plain.a,
                 _ => false,
             };

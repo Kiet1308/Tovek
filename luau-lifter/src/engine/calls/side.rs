@@ -148,6 +148,8 @@ pub(super) struct Side<'a> {
     captured: OnceCell<Vec<bool>>,
     /// By value and by input: the next input that is the same value, from one.
     uses: OnceCell<(Vec<u32>, Vec<u32>)>,
+    /// By operation: whether it runs while the items of a list are made.
+    listed: OnceCell<Vec<bool>>,
 }
 
 impl<'a> Side<'a> {
@@ -165,7 +167,7 @@ impl<'a> Side<'a> {
                 }
             }
         }
-        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new() }
+        Self { ir, program, cells, noise: OnceCell::new(), around: OnceCell::new(), below: OnceCell::new(), captured: OnceCell::new(), uses: OnceCell::new(), listed: OnceCell::new() }
     }
 
     pub fn before(&self, op: OpId) -> At {
@@ -377,6 +379,35 @@ impl<'a> Side<'a> {
             }
         };
         (now != self.noise(made)).then_some(now)
+    }
+
+    /// Whether an operation runs between the items of a list, where no
+    /// statement can stand.
+    pub fn in_list(&self, id: OpId) -> bool {
+        self.listed.get_or_init(|| {
+            let ir = &self.ir;
+            let mut ends = vec![0; ir.ops.len()];
+            for op in (0..ir.ops.len() as u32).map(OpId).filter(|&op| ir.op(op).code == LOP_SETLIST) {
+                if let Some(table) = ir.maker(ir.operands(op)[0]) {
+                    ends[table.index()] = op.0;
+                }
+            }
+            let mut end = 0;
+            ends.iter().zip(0..).map(|(&last, op)| {
+                end = end.max(last);
+                op < end
+            }).collect()
+        })[id.index()]
+    }
+
+    /// Whether an operation stores in a shared variable there: the compiler
+    /// put a function in place of its call.
+    pub fn stores_in_list(&self, id: OpId) -> bool {
+        let written = self.ir.op(id).writes;
+        written.len() == 1
+            && self.shares()
+            && self.shared(self.ir.values[written.start as usize].reg, self.before(id))
+            && self.in_list(id)
     }
 
     /// What a register that closures share holds at some point: a value, or

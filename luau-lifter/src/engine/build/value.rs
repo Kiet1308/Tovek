@@ -164,8 +164,8 @@ impl Builder<'_, '_> {
         // What the second operand is that the operation names itself.
         let named = usize::from(word.c);
         let binary = match op.code {
-            LOP_LOADK => return self.named(id, if word.code == LOP_LOADKX { word.aux as usize } else { word.d as usize }),
-            LOP_LOADN => return self.leaf(id, Expr::Number(word.d.into())),
+            LOP_LOADK => return self.named(id, if word.code == LOP_LOADKX { word.aux as usize } else { word.d() as usize }),
+            LOP_LOADN => return self.leaf(id, Expr::Number(word.d().into())),
             LOP_LOADB => return self.leaf(id, boolean(word.b != 0)),
             LOP_LOADNIL => return self.leaf(id, Expr::Nil),
             LOP_GETUPVAL => {
@@ -316,7 +316,7 @@ impl Builder<'_, '_> {
     /// What a script was given behind its parameters: `...` is all of it.
     fn rest(&mut self, lines: Lines) -> Id {
         let name = Text((self.program.chunk.string_table.len() + self.tree.texts.len()) as u32);
-        self.tree.texts.push("select".into());
+        self.tree.texts.push("select");
         let callee = self.tree.leaf(Expr::Global(name));
         let first = self.tree.leaf(Expr::Number(f64::from(self.ir.parameters) + 1.0));
         let all = self.tree.leaf(Expr::VarArg);
@@ -325,7 +325,7 @@ impl Builder<'_, '_> {
     }
 
     fn import(&mut self, id: OpId, path: u32) -> Id {
-        let mut name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
+        let name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
         let root = name(self, 0);
         let mut value = self.tree.leaf(Expr::Global(root));
         let last = path >> 30;

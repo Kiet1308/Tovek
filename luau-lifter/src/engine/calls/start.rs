@@ -69,9 +69,8 @@ pub(super) fn likeness(function: &Function, marks: &[u64]) -> u64 {
     };
     let mut all = mix(function.instructions.len() as u64, u64::from(function.num_parameters));
     for &word in &function.instructions {
-        let Word { code, a, b, c, d, aux } = word;
-        let fields = u64::from_le_bytes([code as u8, a, b, c, 0, 0, 0, 0]);
-        all = mix(mix(all, fields | (d as u32 as u64) << 32), u64::from(aux));
+        let Word { code, a, b, c, aux } = word;
+        all = mix(all, u64::from(u32::from_le_bytes([code as u8, a, b, c])) << 32 | u64::from(aux));
     }
     all = function.constants.iter().fold(all, of);
     all = function.functions.iter().fold(all, |all, &child| mix(all, child as u64));
@@ -222,13 +221,16 @@ pub(super) struct Start {
     pub needs: Needs,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
+    /// Somebody may have written the same code twice: only between the items
+    /// of a list, where no statement can stand, it is a copy.
+    pub item: bool,
     class: u8,
 }
 
 impl Start {
     /// Of a function the compiler did as a whole: only moves are left.
     pub fn bare(line: u32, helper: ProtoId) -> Self {
-        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, class: LOP_NOP as u8 }
+        Self { line, print: 0, helper, op: OpId(0), loops: 0, needs: Needs::default(), inner: false, item: false, class: LOP_NOP as u8 }
     }
 
     pub fn is_bare(&self) -> bool {
@@ -384,7 +386,7 @@ impl Shape {
                     either(side, op).map(|either| (of_plain(either.code), either.code, Needs { home: true, ..needs }))
                 };
                 if first {
-                    let start = Start { line, print, helper, op, loops, needs, inner, class: class(ir.op(op)) };
+                    let start = Start { line, print, helper, op, loops, needs, inner, item: false, class: class(ir.op(op)) };
                     starts.push(start);
                     starts.extend(other.map(|(print, code, needs)| Start { print, class: code as u8, needs, ..start }));
                 } else {

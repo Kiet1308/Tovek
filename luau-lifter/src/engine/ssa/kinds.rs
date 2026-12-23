@@ -152,8 +152,12 @@ impl Builder<'_, '_> {
             };
             exposed[at] |= since.iter().any(|&(reg, since)| reg == value.reg && since <= made);
         }
+        let mut told = false;
         for (value, _) in self.ir.values.iter_mut().zip(&self.work.exposed).filter(|(_, exposed)| **exposed) {
-            value.kind = Kind::Unknown;
+            told |= std::mem::take(&mut value.kind) != Kind::Unknown;
+        }
+        if !told {
+            return;
         }
         for id in (0..self.ir.ops.len() as u32).map(OpId) {
             let op = self.ir.op(id);

@@ -24,7 +24,7 @@ mod tests;
 mod value;
 
 
-use super::{decide::*, program::{self, Program}, ssa::*, tree::*};
+use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
 
 /// A statement of a block that is still open.
@@ -399,7 +399,7 @@ impl Builder<'_, '_> {
                 let local = &mut self.tree.locals[local.index()];
                 if local.debug == 0 && local.hint == 0 && !local.parameter {
                     local.hint = text;
-                    self.tree.texts.push(name.into());
+                    self.tree.texts.push(&name);
                 }
             }
         }

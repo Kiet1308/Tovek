@@ -784,7 +784,7 @@ fn misread_names_are_found() {
             .iter()
             .flatten()
             .map(|name| {
-                program.tree.texts.push((*name).into());
+                program.tree.texts.push(name);
                 Text((program.strings.len() + program.tree.texts.len()) as u32 - 1)
             })
             .collect();

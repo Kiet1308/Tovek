@@ -23,21 +23,16 @@
 
 use luau_lifter::{
     DecompileOptions, Request,
-    engine::{Engine, EngineReport},
+    engine::EngineReport,
 };
 
-/// What each engine makes of `bytecode` has to pass `check`.
+/// What `bytecode` becomes has to pass `check`.
 fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
-    for engine in [Engine::Adaptive, Engine::General] {
-        let mut job = Request::new(bytecode, 1);
-        job.settings.engine = engine;
-        check(&job.execute().unwrap_or_else(|failure| panic!("{engine:?}: {}", failure.message)).source);
-    }
+    check(&Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source);
 }
 
 /// `g and (if k then m else n) or h` tests the value it chose and may keep
-/// it. The region engine took the chosen value for one read twice and left
-/// the function to the older path, which stores into the parameters instead.
+/// it.
 #[test]
 fn a_chosen_value_is_an_operand_of_the_chain_around_it() {
     let mut report = EngineReport::default();

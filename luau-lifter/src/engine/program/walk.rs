@@ -38,6 +38,8 @@ pub(in crate::engine) struct Facts {
     pub hidden: bool,
     pub threads: bool,
     pub distinct_lines: u32,
+    /// By line: the last function with code there, counted from 1.
+    pub last_on_line: Vec<u32>,
     pub longest: usize,
     /// What the main function takes with all it makes.
     pub expansion: Expansion,
@@ -112,8 +114,8 @@ struct Walk<'c> {
     sizes: Vec<Expansion>,
     /// Functions stand behind all they make, as Luau writes them.
     ordered: bool,
-    /// By line: the first function with code there, counted from 1.
-    owners: Vec<u32>,
+    /// By function, counted from 1: another one has code on a line of it.
+    lends: Vec<bool>,
     // ---- the function at hand
     id: usize,
     function: &'c Function<'c>,
@@ -160,11 +162,12 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
             slots: Vec::with_capacity(functions.iter().map(|function| usize::from(function.num_upvalues)).sum()),
             globals: vec![0; chunk.string_table.len()],
             threads: true,
+            last_on_line: Vec::with_capacity(1024),
             ..Facts::default()
         },
         sizes: Vec::with_capacity(functions.len()),
         ordered: true,
-        owners: Vec::with_capacity(1024),
+        lends: vec![false; functions.len() + 1],
         id: 0,
         function: main,
         code: &[],
@@ -182,6 +185,9 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
     };
     for (id, function) in functions.iter().enumerate() {
         walk.function(id, function)?;
+    }
+    for (proto, lends) in walk.facts.protos.iter_mut().zip(&walk.lends[1..]) {
+        proto.lends_lines = *lends;
     }
     walk.facts.expansion = if walk.ordered { walk.sizes[chunk.main] } else { graph()? };
     Ok(walk.facts)
@@ -293,35 +299,36 @@ impl<'c> Walk<'c> {
         Ok(())
     }
 
-    /// Decode the lines of the function, and see whether others have some.
+    /// Decode the lines of the function, and see whether others have some. A
+    /// word has the line of the one before it or another one, as it comes: so
+    /// all are treated alike, and nothing here depends on it.
     fn lines(&mut self) -> (Span, bool) {
         let facts = &mut self.facts;
         let start = facts.lines.len();
         let Some(lines) = &self.function.lines else { return (Span::between(start, start), false) };
         let own = self.id as u32 + 1;
-        let (mut base, mut offset, mut before, mut shares) = (0i32, 0u8, 0, false);
+        let (mut base, mut offset, mut shares) = (0i32, 0u8, false);
         for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(lines.steps) {
             base = base.wrapping_add(i32::from_le_bytes(*step));
-            facts.lines.extend(words.iter().map(|&delta| {
-                offset = offset.wrapping_add(delta);
-                let line = base.wrapping_add(i32::from(offset)).max(0) as u32;
-                if line > LAST_LINE { 0 } else { line }
-            }));
-        }
-        for &line in &facts.lines[start..] {
-            if line == before || line == 0 {
+            if !(0..=LAST_LINE).contains(&base) {
+                offset = words.iter().fold(offset, |sum, &delta| sum.wrapping_add(delta));
+                facts.lines.resize(facts.lines.len() + words.len(), 0);
                 continue;
             }
-            before = line;
-            let at = line as usize;
-            if at >= self.owners.len() {
-                self.owners.resize(at + 1, 0);
+            let first = base as usize;
+            if facts.last_on_line.len() <= first + usize::from(u8::MAX) {
+                facts.last_on_line.resize(first + usize::from(u8::MAX) + 1, 0);
             }
-            if self.owners[at] == 0 {
-                self.owners[at] = own;
-                facts.distinct_lines += 1;
-            }
-            shares |= self.owners[at] != own;
+            facts.lines.extend(words.iter().map(|&delta| {
+                offset = offset.wrapping_add(delta);
+                let line = first + usize::from(offset);
+                let last = std::mem::replace(&mut facts.last_on_line[line], own);
+                let (new, other) = (last == 0 && line != 0, last != own && line != 0);
+                facts.distinct_lines += u32::from(new);
+                shares |= other && !new;
+                self.lends[last as usize] |= other;
+                line as u32
+            }));
         }
         (Span::between(start, facts.lines.len()), shares)
     }
@@ -362,7 +369,7 @@ impl<'c> Walk<'c> {
     /// it: `next`, or behind the words that belong to it.
     #[inline(always)]
     fn operation(&mut self, pc: usize, next: usize, word: Word) -> Checked<usize> {
-        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d);
+        let (a, b, c, d) = (usize::from(word.a), usize::from(word.b), usize::from(word.c), word.d());
         let aux = word.aux as usize;
         match word.code {
             LOP_LOADK => self.literal(pc, d as usize)?,
@@ -546,7 +553,7 @@ impl<'c> Walk<'c> {
         self.targets.set(target);
         self.unthreaded |= self.code[pc].code == LOP_JUMP
             && match self.code[target] {
-                Word { code: LOP_JUMP, d, .. } => d >= 0,
+                word if word.code == LOP_JUMP => word.d() >= 0,
                 word => word.code == LOP_RETURN,
             };
         let target = self.far.take().unwrap_or(target as u32);
@@ -573,7 +580,7 @@ impl<'c> Walk<'c> {
             self.open = None;
             return Ok(next + 2);
         }
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         Ok(next)
     }
 
@@ -581,9 +588,9 @@ impl<'c> Walk<'c> {
     fn closure(&mut self, pc: usize, word: Word) -> Checked<usize> {
         let function = self.function;
         let child = if word.code == LOP_NEWCLOSURE {
-            Some(*function.functions.get(word.d as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
+            Some(*function.functions.get(word.d() as usize).ok_or_else(|| self.error(pc, "child prototype"))?)
         } else {
-            match self.constant(pc, word.d as usize)? {
+            match self.constant(pc, word.d() as usize)? {
                 &Constant::Closure(child) => Some(child),
                 _ => None,
             }
@@ -664,7 +671,7 @@ impl<'c> Walk<'c> {
             return Err(self.error(pc, "generic-for result count"));
         }
         self.register(pc, usize::from(word.a) + 2 + count)?;
-        self.jumps(pc, word.d)?;
+        self.jumps(pc, word.d())?;
         let Some(header) = self.headers.pop() else {
             return Err(refused(format!("prototype {}, pc {pc}: FORGLOOP without FORGPREP", self.id)));
         };

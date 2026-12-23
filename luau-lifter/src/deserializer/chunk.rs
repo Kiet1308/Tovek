@@ -3,8 +3,7 @@ use super::{Read, Reader, function::Function};
 #[derive(Debug)]
 pub struct Chunk<'a> {
     pub version: u8,
-    // String bytes stay in the caller's bytecode until lifting finishes. AST
-    // literals and public reports still take ownership of the bytes they need.
+    /// The bytes themselves stay in the bytecode.
     pub string_table: Vec<&'a [u8]>,
     pub functions: Vec<Function<'a>>,
     pub main: usize,

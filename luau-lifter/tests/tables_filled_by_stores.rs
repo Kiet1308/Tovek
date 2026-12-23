@@ -1,12 +1,9 @@
-//! Icon modules (seen in Blox Fruits' material-icons packages) fill each entry
-//! by stores, `local v = {}; v.Image = ...; v.ImageRectOffset =
-//! Vector2.new(0, 0); Icons.home = v`. `Vector2.new` did not count as data,
-//! so the entries stayed statements while the outer table was moved past
-//! them one entry per fixed-point round: 85 s on 1,321 icons, and each
-//! entry's local hoisted above one long constructor. Each entry is a table that
-//! is filled and then stored, so all of it is one constructor in that order.
+//! Icon modules fill each entry by stores, `local v = {} v.Image = ... v.ImageRectOffset
+//! = Vector2.new(0, 0) Icons.home = v`. Each entry is a table that is filled and then
+//! stored, so all of it is one constructor, in that order and in linear time.
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/tables_filled_by_stores.luaubc");

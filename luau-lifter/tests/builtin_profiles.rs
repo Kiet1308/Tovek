@@ -22,16 +22,13 @@ fn library_replacement_and_control_flow_are_independent() {
         let portable = source(Libraries::Replaceable, control);
         let standard = source(Libraries::Standard, control);
         let compatibility = source(Libraries::Compatibility, control);
-        // Copied to where a constant is passed, Luau would work the call out by
-        // itself, whoever replaced the function.
-        assert!(portable.contains("return ((math.abs)("), "{portable}");
-        assert!(portable.contains("(((math.max)("), "{portable}");
+        assert!(portable.contains("return (math.abs("), "{portable}");
+        assert!(portable.contains("((math.max("), "{portable}");
         assert!(standard.contains("return math.abs("), "{standard}");
         assert!(!standard.contains("((math.max("), "{standard}");
         // Nobody replaces the libraries unless the request says so.
         assert_eq!(compatibility, standard);
-        assert!(portable.contains("return ((math.modf)("), "{portable}");
-        for text in [standard, compatibility] {
+        for text in [portable, standard, compatibility] {
             assert!(text.contains("return (math.modf("), "{text}");
         }
     }
@@ -57,5 +54,20 @@ fn a_call_that_is_not_fast_stays_so_where_libraries_are_replaced() {
         job.settings = job.settings.with_libraries(libraries);
         let source = job.execute().unwrap().source;
         assert!(source.contains("local abs = math.abs\n") && source.contains(call), "{source}");
+    }
+}
+
+/// Luau works out `math.max(1, 2)` and never asks for the function, also where
+/// it copies the call to a place that gives a constant. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_call_of_constants_stays_a_call_where_libraries_are_replaced() {
+    for (libraries, calls) in
+        [(Libraries::Standard, ["math.max(1, 2)", "math.abs(value)"]), (Libraries::Replaceable, ["(math.max)(1, 2)", "(math.abs)(value)"])]
+    {
+        let mut job = Request::new(include_bytes!("fixtures/replaced_library_constants.luaubc"), 1);
+        job.settings = job.settings.with_libraries(libraries);
+        let source = job.execute().unwrap().source;
+        assert!(calls.iter().all(|call| source.contains(call)), "{source}");
     }
 }

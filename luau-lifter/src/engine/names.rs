@@ -110,7 +110,8 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
         tree: source.tree,
         source,
         census,
-        script: input.script.and_then(script_module_hint).map(|script| pool.word(&script)),
+        file: input.script,
+        script: None,
         pool,
         on: notes,
         asked: false,
@@ -128,19 +129,19 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     // What waited for a name only other sources know.
     namer.decide(true);
     let methods = spell::spell(&mut namer, speller, input.unique);
-    let types = types::annotations(&namer);
+    let types = types::annotations(&mut namer);
     let said = namer.on.named.iter().map(|named| (named.why, named.rank)).collect();
     let mut new = |text: &str| {
-        tree.texts.push(text.into());
+        tree.texts.push(text);
         Text((input.chunk.string_table.len() + tree.texts.len()) as u32 - 1)
     };
     let of = speller.spelled.iter().map(|&name| pool.text(name, &mut new)).collect();
     // One above the index, as the tree wants it.
-    for (local, text) in types.parameters {
-        tree.locals[local.index()].annotation = new(&text).0 + 1;
+    for (local, name) in types.parameters {
+        tree.locals[local.index()].annotation = pool.text(name, &mut new).0 + 1;
     }
-    for (function, text) in types.results {
-        tree.functions[function.index()].returns = new(&text).0 + 1;
+    for (function, name) in types.results {
+        tree.functions[function.index()].returns = pool.text(name, &mut new).0 + 1;
     }
     for function in methods {
         tree.functions[function.index()].method = true;
@@ -262,8 +263,9 @@ struct Namer<'w> {
     census: &'w Census,
     pool: &'w mut Pool,
     on: &'w mut Notes,
-    /// The module the script is.
-    script: Option<Word>,
+    /// What the script is called, and the module it is, once that was asked.
+    file: Option<&'w str>,
+    script: Option<Option<Word>>,
     /// Some rule asked for a name that was not known.
     asked: bool,
 }
@@ -378,6 +380,13 @@ impl<'w> Namer<'w> {
         name.map(|name| self.text(name))
     }
 
+    /// The module the script is.
+    fn script(&mut self) -> Option<Word> {
+        *self.script.get_or_insert_with(|| {
+            self.file.and_then(script_module_hint).map(|script| self.pool.word(&script))
+        })
+    }
+
     /// Names nobody has to guess, and that of the table a script returns.
     fn facts(&mut self) {
         for &local in &self.census.order {
@@ -398,10 +407,11 @@ impl<'w> Namer<'w> {
         if let Some(module) = self.module()
             && self.on.named[module.index()].rank == 0
         {
+            let script = self.script();
             let is_function = |script: &Word| {
                 self.on.named.iter().any(|named| named.rank == FUNCTION && named.name == *script)
             };
-            let own = match self.script.filter(|script| !is_function(script)) {
+            let own = match script.filter(|script| !is_function(script)) {
                 Some(name) => Own::new(name, 100),
                 None => Own::new(w::Module, 35),
             };
@@ -445,7 +455,7 @@ impl<'w> Namer<'w> {
             {
                 if let Some(kept) = self.kept_spelling(local)
                     && self.pool.camel(kept) == Some(own.name)
-                    && self.script != Some(kept)
+                    && self.script() != Some(kept)
                 {
                     own.name = kept;
                 }
