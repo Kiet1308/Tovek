@@ -374,6 +374,8 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     // ---- writing
 
+    /// Inlined, so that the size of a literal is known where it is copied.
+    #[inline(always)]
     fn put(&mut self, text: &str) {
         self.out.extend_from_slice(text.as_bytes());
     }
@@ -383,7 +385,15 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     }
 
     fn indent(&mut self) {
-        self.out.resize(self.out.len() + self.at.level, b'\t');
+        // As in `literal::write`: always so many, and too much falls off.
+        const SHALLOW: usize = 16;
+        let end = self.out.len() + self.at.level;
+        if self.at.level <= SHALLOW {
+            self.out.extend_from_slice(&[b'\t'; SHALLOW]);
+            self.out.truncate(end);
+        } else {
+            self.out.resize(end, b'\t');
+        }
     }
 
     /// Ends a line outside of a statement.

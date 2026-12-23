@@ -278,10 +278,10 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 /// The shortest decimal that reads back, whatever a program calls its `math`.
 fn decimal(out: &mut Vec<u8>, number: f64) {
     if is_whole(number) && number.abs() < 1e15 {
-        if number == 0.0 && number.is_sign_negative() {
+        if number.is_sign_negative() {
             out.push(b'-');
         }
-        return out.extend_from_slice(itoa::Buffer::new().format(number as i64).as_bytes());
+        return whole(out, number.abs() as u64);
     }
     // Of a few digits, which is what most have: the only decimal as short that
     // reads as the number.
@@ -290,7 +290,7 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         if number < 0.0 {
             out.push(b'-');
         }
-        out.extend_from_slice(itoa::Buffer::new().format(millionths / 1_000_000).as_bytes());
+        whole(out, millionths / 1_000_000);
         let mut digits = *b".000000";
         let mut rest = millionths % 1_000_000;
         for digit in digits[1..].iter_mut().rev() {
@@ -312,6 +312,20 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         text.strip_suffix(".0").unwrap_or(text)
     };
     out.extend_from_slice(text.as_bytes());
+}
+
+/// The digits of a number. Most are small: four digits are made always, and
+/// the zeros in front moved out.
+fn whole(out: &mut Vec<u8>, number: u64) {
+    if number >= 10_000 {
+        return out.extend_from_slice(itoa::Buffer::new().format(number).as_bytes());
+    }
+    let number = number as u32;
+    let digits = [number / 1000, number / 100 % 10, number / 10 % 10, number % 10].map(|digit| b'0' + digit as u8);
+    let zeros = u32::from(number < 10) + u32::from(number < 100) + u32::from(number < 1000);
+    let end = out.len() + 4 - zeros as usize;
+    out.extend_from_slice(&(u32::from_le_bytes(digits) >> (8 * zeros)).to_le_bytes());
+    out.truncate(end);
 }
 
 fn escape(out: &mut Vec<u8>, byte: u8, next: Option<u8>) {
