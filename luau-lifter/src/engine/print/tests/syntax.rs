@@ -448,7 +448,7 @@ fn the_deepest_program_fits_a_small_stack() {
         let body = [b.give(&[deep]), b.give(&[sum])];
         assert!(b.print(&body).ends_with(')'));
     };
-    // A megabyte is what Windows and wasm give. Frames are several times as large without optimisation.
-    let room = if cfg!(debug_assertions) { 16 << 20 } else { 1 << 20 };
-    std::thread::Builder::new().stack_size(room).spawn(run).unwrap().join().unwrap();
+    // Code that nothing optimized takes several times as much.
+    let stack = if cfg!(debug_assertions) { 8 << 20 } else { 1 << 20 };
+    std::thread::Builder::new().stack_size(stack).spawn(run).unwrap().join().unwrap();
 }
