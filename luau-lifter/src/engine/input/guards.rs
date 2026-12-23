@@ -17,12 +17,11 @@
 //! values, before anything but the call is taken out. Only of a function of
 //! another script there is nothing to prove it with.
 
-mod act;
 mod proof;
 
-use act::Value;
+use super::act::{Act, Operand, REGISTERS, Value, target};
 use crate::{
-    deserializer::{chunk::Chunk, constant::Constant, function::Function},
+    deserializer::{chunk::Chunk, function::Function},
     engine::program::is_trampoline,
     instruction::Word,
     op_code::OpCode::{self, *},
@@ -40,8 +39,9 @@ pub(in crate::engine) struct Guarded {
     pub callee: Option<usize>,
 }
 
-/// How many registers a function can have.
-const REGISTERS: usize = 256;
+/// How many words the search for loops that lost their end may look at, in all
+/// functions: each is found and closed by itself, and a script has a handful.
+const CUTS: usize = 1 << 26;
 
 struct Guard {
     /// The CMPPROTO, and the first word that is there for it alone.
@@ -96,8 +96,13 @@ pub(super) fn fold(chunk: &mut Chunk<'_>) -> Result<Vec<Guarded>, String> {
             "prototype {caller}, pc {pc}: the VM copied a function there, and the copy does something else"
         ));
     }
+    let mut left = CUTS;
     for Caller { id, mut plain, .. } in callers {
-        while let Some(cut) = Cut::find(&plain) {
+        while let Some(cut) = Cut::find(&plain, &mut left) {
+            left = left.saturating_sub(plain.len());
+            if left == 0 {
+                return Err(format!("prototype {id}: too many loops that leave on their first turn"));
+            }
             let words = cut.jumps.len();
             plain = cut.mend(&plain).ok_or_else(|| format!("prototype {id}: a loop too long to be closed"))?;
             found.iter_mut().filter(|call| call.caller == id && call.pc >= cut.at).for_each(|call| call.pc += words);
@@ -112,11 +117,13 @@ pub(super) fn fold(chunk: &mut Chunk<'_>) -> Result<Vec<Guarded>, String> {
 
 /// The FORNLOOP of the numeric loop with this FORNPREP. A jump to a jump was
 /// sent on, so where one of the two goes tells little.
-fn step(code: &[Word], head: usize) -> Option<usize> {
+fn step(code: &[Word], head: usize, left: &mut usize) -> Option<usize> {
     let exit = target(code, head)?;
-    (head + 1..code.len()).find(|&pc| {
+    let found = (head + 1..code.len()).take(*left).find(|&pc| {
         (code[pc].code, code[pc].a) == (LOP_FORNLOOP, code[head].a) && (target(code, pc) == Some(head + 1) || exit == pc + 1)
-    })
+    });
+    *left = left.saturating_sub(found.unwrap_or(code.len()) - head);
+    found
 }
 
 /// The function with this number, if the ones of the chunk start there.
@@ -167,16 +174,16 @@ struct Cut {
 
 impl Cut {
     /// The last one, so that a loop is whole before those around it.
-    fn find(code: &[Word]) -> Option<Self> {
+    fn find(code: &[Word], left: &mut usize) -> Option<Self> {
         (0..code.len()).rev().find_map(|pc| match code[pc].code {
-            LOP_FORNPREP if step(code, pc).is_none() => Self::step(code, pc),
+            LOP_FORNPREP if step(code, pc, left).is_none() => Self::step(code, pc, left),
             LOP_FORGLOOP => Self::body(code, pc),
             _ => None,
         })
     }
 
     /// Of a numeric loop the step is gone.
-    fn step(code: &[Word], head: usize) -> Option<Self> {
+    fn step(code: &[Word], head: usize, left: &mut usize) -> Option<Self> {
         let exit = target(code, head)?;
         // Nothing in the body goes on behind it but out of the loop.
         let mut reach = head + 1;
@@ -185,7 +192,7 @@ impl Cut {
                 reach = reach.max(target(code, pc).filter(|&to| to != exit).unwrap_or(0));
             }
             if code[pc].code == LOP_FORNPREP {
-                reach = reach.max(step(code, pc).unwrap_or(0));
+                reach = reach.max(step(code, pc, left).unwrap_or(0));
             }
             // A loop in it that was mended before ends where this one does.
             let falls = code[pc].code == LOP_FORNLOOP && pc + 1 == exit;
@@ -243,17 +250,6 @@ impl Cut {
         }
         Some(all)
     }
-}
-
-/// Where the jump of an operation goes, over the longer jump before it.
-fn target(code: &[Word], pc: usize) -> Option<usize> {
-    let offset = match code[pc] {
-        word if word.code == LOP_LOADB => i32::from(word.c),
-        word if word.d() == -2 && pc > 0 && is_trampoline(code, pc - 1) => code[pc - 1].d() - 1,
-        word => word.d(),
-    };
-    // Never into an operation.
-    (pc + 1).checked_add_signed(offset as isize).filter(|&to| to < code.len() && (to == 0 || !code[to - 1].code.has_aux()))
 }
 
 impl Caller {
@@ -454,5 +450,23 @@ mod tests {
         let mut chunk = read(bytes);
         chunk.functions[id].instructions[pc].a = 0;
         assert!(fold(&mut chunk).is_err());
+    }
+
+    /// Every one is closed by itself: a script with thousands of them is not
+    /// the work of the VM, and would take minutes.
+    #[test]
+    fn loops_without_an_end_are_not_closed_by_the_thousand() {
+        let fold = |count: usize| {
+            let mut chunk = read(REWRITTEN[0]);
+            let (id, _) = *copied(&chunk).last().unwrap();
+            let code = &mut chunk.functions[id].instructions;
+            for _ in 0..count {
+                code.extend([Word::bc(LOP_FORNPREP, 0, 1, 0), Word::bc(LOP_RETURN, 0, 1, 0)]);
+            }
+            code.push(Word::bc(LOP_RETURN, 0, 1, 0));
+            fold(&mut chunk).is_ok()
+        };
+        assert!(fold(1000));
+        assert!(!fold(100_000));
     }
 }

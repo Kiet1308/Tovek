@@ -363,6 +363,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
                 self.newline();
             }
         }
+        self.left_out(main)?;
         self.block(main.body)?;
         if self.out.len() > self.budget { Err(Stop::Over) } else { Ok(()) }
     }

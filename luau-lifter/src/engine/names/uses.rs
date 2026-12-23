@@ -224,6 +224,9 @@ pub(super) struct Made {
     pub place: Place,
     /// The function it is written in.
     pub parent: u32,
+    /// The times of its parameters and body.
+    pub visible: u32,
+    pub end: u32,
     /// Control can get to its end without a `return`.
     pub falls: bool,
     /// It calls `createElement`.
@@ -442,14 +445,17 @@ impl Walk<'_> {
         (self.function, self.loops, self.top) = (id.0, 0, id.0 == 0);
         self.out.functions[id.index()].parent = outer.0;
         let visible = self.tick();
+        self.out.functions[id.index()].visible = visible;
         for (index, at) in function.parameters.range().enumerate() {
             self.declare(self.tree.bindings[at], Home::Parameter(index as u16), visible);
         }
         if id.0 == 0 {
             self.tree.hoisted().for_each(|local| self.declare(local, Home::Local { top: true }, visible));
         }
-        self.out.functions[id.index()].falls = self.statements(function.body);
+        let falls = self.statements(function.body);
         self.close(outer.3);
+        let made = &mut self.out.functions[id.index()];
+        (made.falls, made.end) = (falls, self.clock);
         (self.function, self.loops, self.top) = (outer.0, outer.1, outer.2);
     }
 

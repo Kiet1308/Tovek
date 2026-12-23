@@ -3,12 +3,11 @@
 
 Each program is compiled at O0, O1 and O2, decompiled, and compiled again at the
 same level. The isolated VM then runs both chunks with a seeded RNG, a counted
-clock and recording wrappers around the standard libraries, so the comparison
-covers the order, arguments and results of library calls (but not of those the
-compiler may work out itself) as well as printed output, returned values and
-errors. Recording stops after CALL_LIMIT calls; a
-program cut short there also runs to completion without the wrappers, where its
-own checks, output and results are compared.
+clock and recording wrappers around the library calls that change something, so
+the comparison covers the order, arguments and results of those calls as well as
+printed output, returned values and errors. Recording stops after CALL_LIMIT
+calls; a program cut short there also runs to completion without the wrappers,
+where its own checks, output and results are compared.
 """
 
 from __future__ import annotations
@@ -96,28 +95,54 @@ local function wrap(name, fn)
     end
 end
 
--- What Luau's compiler may work out itself (`foldBuiltin` in BuiltinFolding.cpp):
--- whether such a call is made depends on the level, so it is not recorded.
-local folded = {}
-for library, names in {
-    math = "abs acos asin atan2 atan ceil cosh cos deg exp floor fmod ldexp log10 log max min pow rad sinh sin sqrt tanh tan clamp sign round lerp isnan isinf isfinite",
-    bit32 = "arshift band bnot bor bxor btest extract lrotate lshift replace rrotate rshift",
-    string = "byte char len sub",
-    vector = "create",
-} do
-    for name in string.gmatch(names, "%S+") do folded[library .. "." .. name] = true end
+-- Luau does not say in which order `next` and `pairs` visit a table. Here it is
+-- numbers, strings, others: a table built in another way is the same table.
+local rawpairs, rawnext, rawget, sort = pairs, next, rawget, table.sort
+local rank = { number = 1, string = 2 }
+local visits = setmetatable({}, { __mode = "k" }) -- table -> { its keys, key -> place }
+local function before(a, b)
+    local x, y = rank[rawtype(a)] or 3, rank[rawtype(b)] or 3
+    return x < y or x == y and x < 3 and a < b
+end
+next = function(t, key)
+    if key == nil then
+        local keys, places = {}, {}
+        for one in rawnext, t do keys[#keys + 1] = one end
+        if #keys ~= #t then sort(keys, before) end
+        for place, one in keys do places[one] = place end
+        visits[t] = { keys, places }
+    end
+    local visit = visits[t]
+    local place = if key == nil then 0 else visit and visit[2][key]
+    if not place then return rawnext(t, key) end
+    for i = place + 1, #visit[1] do
+        local one = visit[1][i]
+        local value = rawget(t, one)
+        if value ~= nil then return one, value end
+    end
+    visits[t] = nil
+    return nil
+end
+pairs = function(t)
+    rawpairs(t) -- complains about what is no table
+    return next, t, nil
 end
 
+-- Recorded are the calls that ask the world or change something. What a pure
+-- function gives shows by its use, and there is more than one way to spell it:
+-- `s:rep(2)` and `string.rep(s, 2)`, a folded `math.max(1, 2)`. A list grows and
+-- shrinks by `t[#t + 1] = v` as by `table.insert`, which is not recorded either.
+local recorded = { math = { "random", "randomseed" }, table = { "sort", "clear", "freeze" }, buffer = { "copy", "fill" } }
+
 math.randomseed(20)
-for _, library in if not TRACE then {} else { "math", "string", "table", "bit32", "buffer", "vector", "utf8" } do
-    local original, copy = getfenv()[library], {}
-    for key, value in original do
-        local name = library .. "." .. key
-        copy[key] = if rawtype(value) == "function" and not folded[name] then wrap(name, value) else value
+for library, names in if TRACE then recorded else {} do
+    local copy = {}
+    for name, value in getfenv()[library] do
+        local changes = table.find(names, name) or string.match(name, "^write")
+        copy[name] = if changes then wrap(library .. "." .. name, value) else value
     end
     getfenv()[library] = copy
 end
-if TRACE then tostring, tonumber = wrap("tostring", tostring), wrap("tonumber", tonumber) end
 local ticks = 0
 local function tick() ticks += 0.001 return ticks end
 os = { clock = wrap("clock", tick), time = wrap("time", tick), date = os.date, difftime = os.difftime }

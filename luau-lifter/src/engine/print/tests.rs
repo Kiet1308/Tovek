@@ -312,6 +312,7 @@ const FUNCTION: Function = Function {
     lines: Lines { first: 0, last: 0 },
     ends: false,
     restored: 0,
+    left_out: 0,
 };
 
 /// The text of one value behind `return `, in the style that leaves a chosen

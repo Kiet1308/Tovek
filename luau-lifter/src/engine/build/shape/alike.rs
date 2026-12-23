@@ -189,7 +189,7 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
     let looks: Vec<u64> = if alone { block.range().map(|at| look(tree, at)).collect() } else { Vec::new() };
     let start = block.range().start;
     let passes = |tree: &Tree, closed: &[Closed], at: usize| match alone {
-        true => passes_alone(tree, &looks[at - start..], until, at),
+        true => passes_alone(tree, &looks[at - start..], start, until, at),
         false => passes(tree, closed, block, above, until, at),
     };
     let (mut at, first) = block.range().find_map(|at| Some((at, passes(tree, closed, at)?)))?;
@@ -327,13 +327,18 @@ fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, until: Id, at
         let below = closed[at + count * length..end].first().map_or(0, |next| next.span.first);
         let apart = above.saturating_add(2) <= line && (below == 0 || below >= pass.last + 2);
         if count > PASSES {
-            continue;
+            return None;
         }
-        // The last one has all lines up to the next statement.
-        let one_more = !tree.restored.is_empty() && at + (count + 1) * length <= end;
+        // The last one has all lines up to the next statement, unless that is on
+        // its line and both are of another row.
+        let next = at + (count + 1) * length;
+        let one_more = !tree.restored.is_empty() && next <= end && !(next + length <= end && on_lines_of(next));
         let more = if one_more { counts(tree, at, length, count + 1) } else { None };
         count += usize::from(more.is_some());
         if let Some((counter, calls)) = more.or_else(|| counts(tree, at, length, count)) {
+            if at >= block.range().start + length && on_lines_of(at) && begins_above(tree, at, length, count) {
+                return None;
+            }
             let last = at + count * length;
             // But nobody writes `a[1] = 0 a[2] = 0 a[3] = 0` in one line.
             let counted = count > 2 && counter.is_some();
@@ -387,7 +392,7 @@ fn look(tree: &Tree, at: usize) -> u64 {
 }
 
 /// The same without lines. `looks`: of this statement and of those behind it.
-fn passes_alone(tree: &Tree, looks: &[u64], until: Id, at: usize) -> Option<Passes> {
+fn passes_alone(tree: &Tree, looks: &[u64], start: usize, until: Id, at: usize) -> Option<Passes> {
     let end = at + looks.len();
     for length in 1..=PASS.min((end - at) / 3) {
         if looks[0] != looks[length] || looks[..2 * length] != looks[length..3 * length] {
@@ -398,10 +403,16 @@ fn passes_alone(tree: &Tree, looks: &[u64], until: Id, at: usize) -> Option<Pass
             (0..length).all(|part| alike.statements(at + part, at + pass * length + part))
         };
         let count = 1 + (1..(end - at) / length).take(WRITTEN_OUT + 1).take_while(|&pass| same(pass)).count();
-        if count > WRITTEN_OUT || count * length < LONE || count < 3 {
+        if count > WRITTEN_OUT {
+            return None;
+        }
+        if count * length < LONE || count < 3 {
             continue;
         }
         if let Some((counter, calls)) = counts(tree, at, length, count) {
+            if at >= start + length && begins_above(tree, at, length, count) {
+                return None;
+            }
             let last = at + count * length;
             if !escapes(tree, at..last, last..end, until) {
                 return Some(Passes { length, passes: count, counter, calls });
@@ -409,6 +420,11 @@ fn passes_alone(tree: &Tree, looks: &[u64], until: Id, at: usize) -> Option<Pass
         }
     }
     None
+}
+
+/// Whether the passes are the end of a longer row, which is no loop then.
+fn begins_above(tree: &Tree, at: usize, length: usize, passes: usize) -> bool {
+    counts(tree, at - length, length, passes + 1).is_some()
 }
 
 /// Whether the passes are the same but for numbers that can all be made of one

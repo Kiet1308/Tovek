@@ -303,6 +303,10 @@ impl Builder<'_, '_> {
     /// Keep the loops around a word on a stack, going down the code.
     fn go_on(&self, around: &mut Vec<Loop>, next: &mut usize, pc: u32) {
         while let Some(lasting) = self.work.loops.get(*next).filter(|lasting| lasting.head <= pc) {
+            // One that ended above it would stay below it on the stack.
+            while around.last().is_some_and(|before| before.latch < lasting.head) {
+                around.pop();
+            }
             around.push(*lasting);
             *next += 1;
         }

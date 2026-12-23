@@ -1,9 +1,11 @@
 //! The way in: a script is read here, and refused if Luau could not have
 //! written it. No later stage looks for that again.
 
+mod act;
 mod graph;
 mod guards;
 mod layout;
+mod settle;
 
 use super::{
     Limits, budget,
@@ -23,6 +25,7 @@ use crate::{
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
 pub(super) use layout::mend;
+pub(super) use settle::{Kept, exchange, settle, settles};
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
@@ -62,13 +65,25 @@ impl<'a> Input<'a> {
             Bytecode::Error(message) => return Ok(Self::CompilerMessage(message)),
             Bytecode::Chunk(chunk) => chunk,
         };
-        let mut facts = timed(Stage::Facts, || match facts(&chunk) {
-            Err(refused) if refused.code == GUARDED => {
-                let guarded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
-                Ok(Facts { guarded, ..facts(&chunk)? })
+        let mut facts = timed(Stage::Facts, || {
+            let mut guarded = Vec::new();
+            let mut misplaced = None;
+            loop {
+                let refused = match facts(&chunk) {
+                    Ok(facts) => return Ok(Facts { guarded, ..facts }),
+                    Err(refused) if misplaced.is_none() && matches!(refused.code, GUARDED | MISPLACED) => refused,
+                    Err(refused) => return Err(misplaced.unwrap_or(refused)),
+                };
+                // Of the two one may hide the other.
+                let folded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
+                guarded.extend(folded);
+                if refused.code == MISPLACED {
+                    if !mend(&mut chunk, &mut guarded) {
+                        return Err(refused);
+                    }
+                    misplaced = Some(refused);
+                }
             }
-            Err(refused) if refused.code == MISPLACED && mend(&mut chunk) => facts(&chunk).map_err(|_| refused),
-            other => other,
         }).map_err(|refused| rejected(refused.code, refused.message))?;
         if facts.protos.iter().any(|proto| proto.ops.any(LOWERED)) {
             if chunk.version != CLASSES {

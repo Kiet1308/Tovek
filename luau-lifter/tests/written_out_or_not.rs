@@ -24,3 +24,11 @@ fn a_loop_needs_room_for_what_it_counts_with() {
     let source = function("has_no_room");
     assert!(source.contains("\tcallback(1)\n\tcallback(2)\n\tcallback(3)\n\tcallback(4)\n"), "{source}");
 }
+
+/// Luau writes out 25 passes at most: the last of 30 statements are no loop, nor
+/// are pairs of them.
+#[test]
+fn a_row_too_long_for_a_loop_is_none() {
+    let source = function("is_a_long_row");
+    assert_eq!(source.matches("\tcallback(").count(), 30, "{source}");
+}

@@ -474,6 +474,9 @@ impl Builder<'_, '_> {
             }
             LOP_GETUPVAL => {
                 let readonly = self.slots[usize::from(b)].readonly;
+                if readonly && matches!(self.ir.code[pc as usize + 1].code, LOP_JUMPIF | LOP_JUMPIFNOT) {
+                    self.suspect(OpId(self.op.0 + 1));
+                }
                 (if readonly { Effect::Pure } else { Effect::ReadUpvalue(b) }, Some(Unknown), 1)
             }
             LOP_SETUPVAL => {
@@ -762,8 +765,12 @@ impl Builder<'_, '_> {
             }
             // The source evaluates the first value, the limit and the step.
             Form::For { numeric: true, .. } => {
+                let mut numbers = true;
                 for reg in [a + 2, a, a + 1] {
-                    self.read(reg);
+                    numbers &= self.read(reg) == Kind::Number;
+                }
+                if numbers {
+                    self.suspect(self.op);
                 }
                 self.write(a + 2, Kind::Number);
                 (a..a + 2).for_each(|reg| self.regs.clear(reg));
@@ -799,7 +806,10 @@ impl Builder<'_, '_> {
                     op.effect = Effect::Pure;
                     self.write(a, Kind::Boolean);
                 }
-                code => op.effect = self.compare(code, a, aux),
+                code => {
+                    self.ask(code, a, aux);
+                    op.effect = self.compare(code, a, aux);
+                }
             },
         }
         op.reads = Span::between(reads, self.ir.reads.len());

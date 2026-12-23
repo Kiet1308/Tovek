@@ -36,10 +36,10 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         main: 0,
         userdata_type_names: Vec::new(),
         classes: Vec::new(),
-        first_classes: false,
+        first_classes: false, settled: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default())
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, reasons: false }, &mut Workspace::default())
         .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
@@ -335,6 +335,20 @@ fn a_tween_needs_its_service() {
     check("local a = Effects:Create(x, y, z) print(a)", "result");
 }
 
+/// What a function calls itself with: a part of what it has, or a step further.
+#[test]
+fn a_parameter_a_function_passes_on_to_itself() {
+    check_all(&[
+        ("local function f(a, b) if a.left and b ~= 0 then f(a.left, b - 1) end end f()", "f node depth"),
+        ("local function f(a) for _, b in a.children do f(b) end end f()", "f node _ child"),
+        ("local function f(a) return a == 0 and 1 or f(a - 1) * 2 end f()", "f n"),
+        ("local function f(a, b) print(a[b]) f(a, b + 1) end f()", "f list index"),
+        // The way up, and what a caller knows better.
+        ("local function f(a) return a:IsA(\"Tool\") or f(a.Parent) end f()", "f tool"),
+        ("local function f(a) f(a.next) end f(x.Entry)", "f entry"),
+    ]);
+}
+
 #[test]
 fn several_results() {
     check_all(&[
@@ -381,6 +395,8 @@ fn variables_that_change_have_a_role() {
     check_all(&[
         ("local a = 0 for _, b in x do a = a + b end print(a)", "sum _ v"),
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
+        ("local a = 1 for _, b in x do a = a + b * 2 + 1 end print(a)", "sum _ v"),
+        ("local a = x.CFrame if y then a = z * CFrame.new(0, 1, 0) end print(a)", "cframe"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
         ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
         ("local a = #x while f() do a -= 1 end print(a)", "count"),
@@ -442,6 +458,18 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
         ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
         ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "list k"),
+        // Only read, or only passed on: what is written there is all of it.
+        ("local a = { Speed = 5, Color = Color3.new(1, 0, 0) } print(a.Speed)", "config"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.play(y, a)", "options"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.merge(a, y)", "v"),
+        ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
+        ("local function f(a) self._loadedSignal:Connect(a) end f()", "f onLoaded"),
+        ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
+        ("local a = React.useCallback(function() end, {}) print(a)", "callback"),
+        // Where it goes in is no thing, and what is looked for in it is one.
+        ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
+        // Two that change places.
+        ("local a, b = {}, {} for c = 1, 9 do a, b = b, a b[c] = a[c] + 1 end print(a, b)", "list list2 i"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),
@@ -545,6 +573,9 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("function M.OutQuad(a, b, c, d) return c * (a / d) + b end", "t start change duration"),
+        ("function M.inBack(a, b, c, d, e) return c * (a / d) * e + b end", "t start change duration overshoot"),
+        ("function M.rollBack(a, b, c, d) return c * (a / d) + b end", "p p2 p3 p4"),
         ("function Update(a) x.Turn += a * 2 end", "dt"),
         ("function f(a) x.Elapsed += a end", "dt"),
         ("function f(a) x.Coins += a end", "amount"),
@@ -572,6 +603,8 @@ fn a_recorded_type_names_what_nothing_else_does() {
 fn two_parameters_of_a_kind() {
     check("function f(a, b) return a.x * b.x + a.y * b.y end", "a b");
     check("function f(a, b) return a.x + b end", "p p2");
+    // One has a name: the other is no `b` without an `a`.
+    check("local function f(a, b) return g(a) * g(b) end print(f(x.Speed, 1), f(y.Speed, z()))", "f speed p");
     check("table.sort(x, function(p, q) return p.Order < q.Order end)", "a b");
 }
 
@@ -694,6 +727,23 @@ fn guesses_never_hide_each_other() {
     check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
     check("local a, b, c = M.Color, N.Color, O.Color print(a, b, c)", "Color color color2");
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 result result");
+}
+
+/// A function that never reads the variable around it has its own names.
+#[test]
+fn a_function_starts_its_names_anew() {
+    check("local a = x.Part local function f() local b = y.Part print(b) end print(f, a)", "part f part");
+    check("local a = x.Part local function f(b) print(b:IsA(\"BasePart\")) end print(f, a)", "part f part");
+    // It reads that before, or behind, or in a function of its own.
+    for source in [
+        "local a = x.Part local function f() print(a) local b = y.Part print(b) end print(f)",
+        "local a = x.Part local function f() do local b = y.Part print(b) end print(a) end print(f)",
+        "local a = x.Part local function f() g(function() print(a) end) local b = y.Part print(b) end print(f)",
+    ] {
+        check(source, "part f part2");
+    }
+    // The name of a function means the function everywhere.
+    check("local function clone(a) print(a) end local function f() local b = x:Clone() print(b) end print(f)", "clone p f clone2");
 }
 
 #[test]
@@ -916,12 +966,11 @@ fn objects_of_constructors() {
 /// Luau records a table for the `self` nobody wrote, and nothing for one that
 /// was written without a type.
 #[test]
-fn a_written_self_keeps_its_dot() {
+fn a_written_self_gets_a_colon_too() {
     let source = "local T = {} function T.m(a, b) a.x = b end";
-    let methods = |first| run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods();
-    assert_eq!(methods(LBC_TYPE_TABLE), "m");
-    assert_eq!(methods(LBC_TYPE_ANY), "");
-    assert_eq!(run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_NUMBER]]).names(), "functions self x");
+    for first in [LBC_TYPE_TABLE, LBC_TYPE_ANY] {
+        assert_eq!(run_typed(source, None, false, &[&[first, LBC_TYPE_NUMBER]]).methods(), "m");
+    }
 }
 
 // ---- types

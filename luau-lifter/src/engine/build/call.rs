@@ -208,8 +208,8 @@ impl Builder<'_, '_> {
         match self.tree.expr(call) {
             Expr::Call { callee, marks, .. } => {
                 marks.single
-                    // An object.
-                    || self.called_by(callee) == CLASS
+                    // An object, or what a library gives.
+                    || matches!(self.called_by(callee), CLASS | GIVES_ONE)
                     || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
                     || self.library(callee).is_some_and(builtins::gives_one)
             }

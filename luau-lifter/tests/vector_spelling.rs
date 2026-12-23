@@ -18,6 +18,10 @@
 //!     local down = -Vector3.new(0, 10, 0)
 //!     print(base, down)
 //!
+//! vector_spelling_names (same options, and encoded as well):
+//!     local function above(at) return workspace:Raycast(at + Vector3.new(0, 2, 0), Vector3.new(0, -8, 0)) end
+//!     return above
+//!
 //! vector_spelling_inline (no vector options):
 //!     local base = vector.create(4, 1, 2)
 //!     local function lift(v) return v + vector.create(0, 0.5, 0) end
@@ -48,6 +52,14 @@ fn roblox_client_bytecode_spells_constants_as_vector3_new() {
     let source = decompile(ROBLOX, 203);
     assert!(source.contains("print(Vector3.new(4, 1, 2), -Vector3.new(0, 10, 0))"), "{source}");
     assert!(!source.contains("vector.create"), "{source}");
+}
+
+/// `vector` is a library, but nothing says that word here.
+#[test]
+fn a_variable_may_be_called_vector_beside_a_vector3() {
+    let source = decompile(include_bytes!("fixtures/vector_spelling_names.luaubc"), 203);
+    assert!(source.contains("local function above(vector)\n"), "{source}");
+    assert!(source.contains("(vector + Vector3.new(0, 2, 0), Vector3.new(0, -8, 0)"), "{source}");
 }
 
 /// The constructor every host has, where the constant is read. No local of its

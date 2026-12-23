@@ -1062,7 +1062,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.put("function(");
         self.parameters(function, 0)?;
         self.at.site.helper = function.restored;
-        let on_line = function.restored == 0 && self.source.function_on_line(id, function);
+        let on_line = function.restored == 0 && function.left_out == 0 && self.source.function_on_line(id, function);
         if !(on_line && self.body_on_line(function)?) {
             self.body(function)?;
         }
@@ -1100,13 +1100,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
 
     /// The body on lines of its own, from behind the `)` to the `end`.
     pub(super) fn body(&mut self, function: &Function) -> Print {
-        if function.body.is_empty() {
+        if function.body.is_empty() && function.left_out == 0 {
             self.put(" end");
             return Ok(());
         }
         self.line_break()?;
         let (next, on_line) = (std::mem::take(&mut self.at.next), std::mem::take(&mut self.at.on_line));
         self.at.level += 1;
+        self.left_out(function)?;
         self.block(function.body)?;
         self.at.level -= 1;
         self.at.next = next;
@@ -1114,6 +1115,21 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.line_break()?;
         self.indent();
         self.put("end");
+        Ok(())
+    }
+
+    /// What was taken out of a function because it never runs.
+    #[inline]
+    pub(super) fn left_out(&mut self, function: &Function) -> Print {
+        if function.left_out != 0 {
+            let tree = self.tree;
+            let text = String::from_utf8_lossy(tree.text(self.strings, Text(function.left_out - 1)));
+            self.indent();
+            self.note(&format!("-- never runs, left out: {text}"));
+            if !function.body.is_empty() {
+                self.line_break()?;
+            }
+        }
         Ok(())
     }
 

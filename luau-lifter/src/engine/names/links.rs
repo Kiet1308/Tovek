@@ -11,7 +11,7 @@ use super::{
     uses::{CALLED, FUNCTION, Home, Kind, THROUGH, any, bare},
     vocabulary as w, words,
 };
-use crate::engine::tree::{Expr, FnId, Id, List, Local, NONE};
+use crate::engine::tree::{Binary, Expr, FnId, Id, List, Local, NONE};
 
 /// Notes which functions are connected to an event, and which parameters are
 /// passed text.
@@ -140,6 +140,9 @@ const MOST_RETURNS: usize = 64;
 const SHARED: u8 = 45;
 const SHARED_KIND: u8 = 30;
 
+/// That of a parameter which a function gives itself changed.
+const PASSED_ON: u8 = 29;
+
 const WRITTEN: u8 = 0;
 const RESTORED: u8 = 1;
 /// From inside the function itself.
@@ -152,14 +155,30 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
     links.voted.clear();
     links.voted.resize(tree.locals.len(), 0);
     links.votes.clear();
-    for at in 0..links.all.len() {
-        let Link { call, function, guess, kind } = links.all[at];
-        // `x:name(a)` passes `x` first, and `Class(a)` the new object.
-        let skipped = usize::from(match tree.expr(call) {
+    // `x:name(a)` passes `x` first, and `Class(a)` the new object.
+    let skipped = |namer: &Namer<'_>, call: Id| {
+        usize::from(match tree.expr(call) {
             Expr::Method { .. } => true,
             Expr::Call { callee, .. } => namer.is_real_class(callee),
             _ => false,
-        });
+        })
+    };
+    // These say what a parameter is, and the other calls what is passed there.
+    for &Link { call, function, .. } in links.all.iter().filter(|link| link.kind == RECURSIVE) {
+        let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
+        for (&parameter, &value) in parameters.iter().skip(skipped(namer, call)).zip(namer.arguments(call)) {
+            let named = namer.on.named[parameter.index()];
+            if named.rank < PASSED_ON
+                && named.name != w::instance
+                && let Some(name) = namer.passed_on(parameter, value, parameters.len())
+            {
+                namer.rename(parameter, Named { name, rank: PASSED_ON, noun: true, why: Reason::Use });
+            }
+        }
+    }
+    for at in 0..links.all.len() {
+        let Link { call, function, guess, kind } = links.all[at];
+        let skipped = skipped(namer, call);
         let arguments = namer.arguments(call);
         let parameters = &tree.bindings[tree.functions[function.index()].parameters.range()];
         for (index, &parameter) in parameters.iter().enumerate().skip(skipped) {
@@ -282,6 +301,42 @@ impl Namer<'_> {
             return None;
         }
         Some((from, Named { name: self.pool.many(named.name)?, ..named }))
+    }
+
+    /// What a function calls itself with in the place of its parameter: a part
+    /// of the `node` it has, or one step further down.
+    fn passed_on(&mut self, parameter: Local, value: Id, parameters: usize) -> Option<Word> {
+        match self.bare(value) {
+            // `for _, child in node.children do`
+            Expr::Local(one) => match self.binding(one).home {
+                Home::Each(statement, 1) => self.iterated(statement).is_some_and(|over| self.part_of(over, parameter)),
+                Home::Local { .. } => self.census.uses(one).iter().any(|used| used.writes() && self.part_of(used.node, parameter)),
+                _ => false,
+            }
+            .then_some(w::node),
+            _ if self.part_of(value, parameter) => Some(w::node),
+            Expr::Binary { op: Binary::Add | Binary::Sub, left, right }
+                if self.local(left) == Some(parameter) && matches!(self.bare(right), Expr::Number(_)) =>
+            {
+                Some(if self.binding(parameter).has(any(&[Kind::Key])) {
+                    w::index
+                } else if parameters == 1 {
+                    w::n
+                } else {
+                    w::depth
+                })
+            }
+            _ => None,
+        }
+    }
+
+    /// `node.left`, `node[2]`. The way to `node.Parent` leads up.
+    fn part_of(&mut self, part: Id, whole: Local) -> bool {
+        match self.bare(part) {
+            Expr::Field { base, name } => self.local(base) == Some(whole) && self.text(name) != w::Parent,
+            Expr::Index { base, key } => self.local(base) == Some(whole) && matches!(self.bare(key), Expr::Number(_)),
+            _ => false,
+        }
     }
 
     /// The name of an argument.

@@ -2,8 +2,9 @@
 //! printed. Scopes nest, so one walk in the order of declaration decides: a
 //! name is free for a variable if
 //!
-//! * no variable that is still in scope has it, or that one was recorded with
-//!   this name and is not used until the new one ends;
+//! * no variable that is still in scope has it, or that one is of a function
+//!   around this one, which never reads it, or it was recorded with this name
+//!   and is not used until the new one ends;
 //! * no global of that name is used while the variable is in scope, and
 //!   nothing prints one that has no node ([`Speller::block`]);
 //! * for a guess, no variable below it was recorded with it: the guess yields.
@@ -17,7 +18,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, Values},
     pool::{COUNTED, GENERATED, Pool, Sparse, Word},
-    uses::{Declared, Home},
+    uses::{self, Declared, Home},
     vocabulary as w, words,
 };
 use crate::engine::tree::{FnId, Id, Local, NONE, Text};
@@ -90,16 +91,17 @@ struct Speller<'n, 'w> {
     namer: &'n mut Namer<'w>,
     on: &'n mut Workspace,
     unique: bool,
+    vector3: bool,
 }
 
 /// Spells every variable. The functions that are written as methods, or none if
 /// no names are right.
-pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Option<Vec<FnId>> {
+pub(super) fn spell(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool, vector3: bool) -> Option<Vec<FnId>> {
     work.banned.clear();
     let census = namer.census;
     let words: Vec<_> = census.classes.iter().map(|class| class_name(namer, class)).collect();
     loop {
-        let methods = spell_all(namer, work, unique);
+        let methods = spell_all(namer, work, unique, vector3);
         // Where the variable of a class is called otherwise, the class keeps its
         // name in a block of its own, and nothing else has that within.
         let before = work.banned.len();
@@ -130,14 +132,14 @@ fn class_name(namer: &mut Namer<'_>, declared: &Declared) -> (Text, Option<Word>
     (name, namer.pool.spelled(namer.source, name))
 }
 
-fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool) -> Vec<FnId> {
+fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool, vector3: bool) -> Vec<FnId> {
     work.names.clear();
     work.open.clear();
     work.events.clear();
     let nothing = work.names.place(w::v.0, Name::default());
     work.spelled.clear();
     work.spelled.resize(namer.tree.locals.len(), nothing);
-    let mut speller = Speller { namer, on: work, unique };
+    let mut speller = Speller { namer, on: work, unique, vector3 };
     speller.gather();
     let census = speller.namer.census;
     let mut methods = Vec::new();
@@ -206,10 +208,16 @@ impl Speller<'_, '_> {
                 self.block(word);
             }
         }
-        // A vector constant is printed as a call of one of the two.
+        // A vector constant is printed as a call of one of the two: three
+        // numbers make a `Vector3` in a game.
         if census.vectors {
-            self.block(w::vector);
-            self.block(w::Vector3);
+            let wide = self.namer.tree.vectors.iter().any(|parts| parts[3] != 0.0);
+            if !self.vector3 || wide {
+                self.block(w::vector);
+            }
+            if self.vector3 {
+                self.block(w::Vector3);
+            }
         }
         for &(local, text) in self.namer.on.recorded.iter().rev() {
             let word = self.namer.on.named[local.index()].name;
@@ -262,16 +270,23 @@ impl Speller<'_, '_> {
             return false;
         }
         if name.holder != 0 {
-            let uses = self.namer.census.uses(Local(name.holder - 1));
-            let hidden = uses
-                .get(uses.partition_point(|used| used.at < binding.visible))
-                .is_none_or(|used| used.at > binding.end);
-            // The object a method makes is `self` where nothing reads its own.
             let holder = self.namer.binding(Local(name.holder - 1));
+            let uses = self.namer.census.uses(Local(name.holder - 1));
+            let unused = |from, to| uses.get(uses.partition_point(|used| used.at < from)).is_none_or(|used| used.at > to);
+            // The object a method makes is `self` where nothing reads its own.
             let idle = uses.is_empty()
                 && holder.home == Home::Parameter(0)
                 && self.namer.on.receivers[holder.function as usize] == Receiver::Method;
-            if !(recorded || idle) || !hidden {
+            // A function that never reads the variable around it may have one of
+            // its own. The name of a function always means that.
+            let within = &self.namer.census.functions[binding.function as usize];
+            let own = || {
+                !self.unique
+                    && holder.function != binding.function
+                    && !holder.has(uses::FUNCTION)
+                    && unused(within.visible, within.end)
+            };
+            if !((recorded || idle) && unused(binding.visible, binding.end) || own()) {
                 return false;
             }
         }
@@ -356,7 +371,7 @@ impl Speller<'_, '_> {
     fn guess(&mut self, local: Local) {
         let binding = self.namer.binding(local);
         let named = self.namer.on.named[local.index()];
-        let mut base = if named.rank == 0 {
+        let mut base = if named.rank == 0 || matches!(named.name, w::a | w::b) && self.stands_alone(local) {
             if binding.home.is_parameter() { w::p } else { w::v }
         } else {
             self.beside_builtins(local, named.name)
@@ -391,6 +406,15 @@ impl Speller<'_, '_> {
             }
         }
         self.count(local, base);
+    }
+
+    /// Whether `b` has no `a` beside it: something else named that one.
+    fn stands_alone(&self, local: Local) -> bool {
+        let tree = self.namer.tree;
+        let binding = self.namer.binding(local);
+        let parameters = &tree.bindings[tree.functions[binding.function as usize].parameters.range()];
+        binding.home.is_parameter()
+            && parameters.iter().filter(|other| matches!(self.namer.on.named[other.index()].name, w::a | w::b)).count() < 2
     }
 
     /// A guess that is spelled like a builtin takes another word, but for
