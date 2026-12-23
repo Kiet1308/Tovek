@@ -373,6 +373,11 @@ impl<T: Copy> Sparse<T> {
         &mut self.all[place as usize].1
     }
 
+    /// The number a place is of.
+    pub fn number(&self, place: u32) -> u32 {
+        self.all[place as usize].0
+    }
+
     /// Where that value is.
     pub fn place(&mut self, number: u32, first: T) -> u32 {
         let at = number as usize;
@@ -396,8 +401,6 @@ pub(super) struct Pool {
     /// By [`Text`]: the word it is, with [`WHOLE`] if that is only good as a
     /// recorded name.
     read: Vec<u32>,
-    /// By word: the text that spells it.
-    texts: Sparse<Option<Text>>,
     memos: Vec<Memo>,
     /// Where names are put together.
     draft: String,
@@ -418,7 +421,6 @@ impl Default for Pool {
             bytes: String::new(),
             slots: vec![0; FEWEST_SLOTS],
             read: Vec::new(),
-            texts: Sparse::default(),
             memos: vec![NO_MEMO; MEMOS],
             draft: String::new(),
         }
@@ -429,7 +431,6 @@ impl Pool {
     /// Forgets the last script.
     pub fn begin(&mut self, source: Source<'_>) {
         self.forget();
-        self.texts.clear();
         self.read.clear();
         self.read.resize(source.texts(), UNREAD);
     }
@@ -607,21 +608,7 @@ impl Pool {
             NO_WORD => return None,
             word => Word(word & !WHOLE),
         };
-        if !self.is(word, LEGAL) {
-            return None;
-        }
-        self.texts.of(word.0, None).get_or_insert(text);
-        Some(word)
-    }
-
-    /// The text that spells a word: one of the input, or a new one.
-    pub fn text(&mut self, word: Word, new: impl FnOnce(&str) -> Text) -> Text {
-        if let Some(text) = *self.texts.of(word.0, None) {
-            return text;
-        }
-        let text = new(self.str(word));
-        *self.texts.of(word.0, None) = Some(text);
-        text
+        self.is(word, LEGAL).then_some(word)
     }
 
     /// A name that is put together from others, if `write` says it is one.

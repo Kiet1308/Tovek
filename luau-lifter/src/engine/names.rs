@@ -87,6 +87,8 @@ pub(in crate::engine) struct Input<'a> {
     pub script: Option<&'a str>,
     /// No name comes twice in the file.
     pub unique: bool,
+    /// [`Names::reason`] will be asked for.
+    pub reasons: bool,
 }
 
 /// Storage that goes from script to script.
@@ -132,18 +134,21 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     namer.decide_again();
     let methods = spell::spell(&mut namer, speller, input.unique);
     let types = types::annotations(&mut namer);
-    let said = namer.on.named.iter().map(|named| (named.why, named.rank)).collect();
+    let mut said = Vec::new();
+    if input.reasons {
+        said.extend(namer.on.named.iter().map(|named| (named.why, named.rank)));
+    }
     let mut new = |text: &str| {
         tree.texts.push(text);
         Text((input.chunk.string_table.len() + tree.texts.len()) as u32 - 1)
     };
-    let of = speller.spelled.iter().map(|&name| pool.text(name, &mut new)).collect();
+    let of = speller.texts(pool, &mut new);
     // One above the index, as the tree wants it.
     for (local, name) in types.parameters {
-        tree.locals[local.index()].annotation = pool.text(name, &mut new).0 + 1;
+        tree.locals[local.index()].annotation = speller.text(name, pool, &mut new).0 + 1;
     }
     for (function, name) in types.results {
-        tree.functions[function.index()].returns = pool.text(name, &mut new).0 + 1;
+        tree.functions[function.index()].returns = speller.text(name, pool, &mut new).0 + 1;
     }
     for function in methods {
         tree.functions[function.index()].method = true;
@@ -191,7 +196,7 @@ struct Notes {
     /// Variables in the order they are declared: those the bytecode names, those
     /// that are still without a good name, and those that are one of the things
     /// in a collection.
-    recorded: Vec<Local>,
+    recorded: Vec<(Local, Text)>,
     open: Vec<Local>,
     elements: Vec<Local>,
     /// Beside them: parameters some call passes a literal string.
@@ -454,7 +459,7 @@ impl<'w> Namer<'w> {
             };
             if let Some(name) = self.pool.spelled(self.source, text).filter(|name| *name != w::UNREAD) {
                 self.rename(local, Named { name, rank, noun: rank == RECORDED, why });
-                self.on.recorded.push(local);
+                self.on.recorded.push((local, text));
             }
         }
         if let Some(module) = self.module()

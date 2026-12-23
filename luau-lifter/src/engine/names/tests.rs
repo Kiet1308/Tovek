@@ -36,7 +36,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         userdata_type_names: Vec::new(),
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique }, &mut Workspace::default());
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, reasons: false }, &mut Workspace::default());
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
     Done { program, names, took }
