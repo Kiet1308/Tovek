@@ -635,6 +635,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             Taker::Stored(_) if arms.len > 2 && (!lines.known() || lines.first != lines.last) => {
                 if values.chain([&other]).all(|&value| simple(value)) { STORE } else { 0 }
             }
+            // The source has it so, and two tests are still read at once.
+            _ if arms.len <= 4 && lines.known() && lines.first == lines.last => WIDTH,
             _ => ONE_LINE,
         };
         let on_line = |p: &mut Self| {
