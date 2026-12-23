@@ -367,7 +367,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             helpers.iter_mut().zip(seen).for_each(|(helper, seen)| *helper &= !seen);
         }
         let starts_of = |this: &Self, id: ProtoId, side: &Side<'_>, again| {
-            let mut starts = this.shape(id, side, again).starts(side, id);
+            let mut starts = this.shape(id, side, again).starts(side, &|| this.marks(id), id);
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
@@ -815,8 +815,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let mut best: Option<Copy<'l>> = None;
         let mut tried = ProtoId::NONE;
         let line = side.ir.recorded(here);
-        let own = if bare { [0; 3] } else { prints(side, here, self.marks(id)) };
-        let mut known = false;
+        let own = if bare { [0; 3] } else { prints(side, here, &|| self.marks(id)) };
+        self.ahead.clear();
         let (mut turns, mut alike) = (0, Vec::new());
         for start in starts.at(line, own).filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
@@ -841,18 +841,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     None => self.raw(start.helper).map(|side| side as &Side<'_>),
                 };
             let Some(helper) = helper else { continue };
-            if !bare {
-                if !std::mem::replace(&mut known, true) {
-                    let mut ahead = std::mem::take(&mut self.ahead);
-                    places(side, here, (self.marks(id), self.functions(id, again)), &mut ahead);
-                    self.ahead = ahead;
-                }
-                let has = Needs { home, vectors, ..Needs::default() };
-                let shape = self.known[start.helper.index()].shapes[usize::from(again)].get().expect("it has starts");
-                if !shape.goes_on(helper, start, has, &self.ahead, &mut self.walk) {
-                    note(&mut alike);
-                    continue;
-                }
+            // Nearly every place on the line of a function is a copy of it. Without
+            // lines nearly none is.
+            let has = Needs { home, vectors, ..Needs::default() };
+            if !self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
+                note(&mut alike);
+                continue;
             }
             // A function of a table that only calls another one says nothing new.
             let own = |op: OpId| {
@@ -863,11 +857,18 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             {
                 continue;
             }
-            tried = start.helper;
+            let last = std::mem::replace(&mut tried, start.helper);
             note(&mut alike);
-            let Some(first) = begin(side, here, start.loops, after) else { continue };
             let kind = (start.loops != 0, bare);
-            let Some(found) = self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch) else { continue };
+            let found = begin(side, here, start.loops, after)
+                .and_then(|first| self.compare((id, side, first, after), (start.helper, helper, start.op), (kind, again), scratch));
+            let Some(found) = found else {
+                // It may be one that starts with another operation.
+                if self.lines && !bare && !self.goes_on((id, side, here), helper, start, has, again) {
+                    tried = last;
+                }
+                continue;
+            };
             let sure = !found.assumed || found.size >= 3 || found.size * 2 >= helper.ir.ops.len() - lone(helper);
             if !self.lines && !sure {
                 continue;
@@ -893,6 +894,25 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             }
         }
         best
+    }
+
+    /// See [`Shape::goes_on`].
+    fn goes_on(
+        &mut self,
+        (id, side, here): (ProtoId, &Side<'_>, OpId),
+        helper: &Side<'_>,
+        start: &start::Start,
+        has: Needs,
+        again: bool,
+    ) -> bool {
+        let (mut ahead, mut walk) = (std::mem::take(&mut self.ahead), std::mem::take(&mut self.walk));
+        if ahead.is_empty() {
+            places(side, here, (&|| self.marks(id), self.functions(id, again)), &mut ahead);
+        }
+        let shape = self.known[start.helper.index()].shapes[usize::from(again)].get().expect("it has starts");
+        let goes_on = shape.goes_on((helper, &|| self.marks(start.helper)), start, has, &ahead, &mut walk);
+        (self.ahead, self.walk) = (ahead, walk);
+        goes_on
     }
 
     fn compare<'l>(
@@ -1048,7 +1068,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                     _ => Some(Operand::Any),
                 }).collect())
             });
-            Box::new(Shape::new(side, (self.marks(id), self.functions(id, again)), own.unwrap_or_default()))
+            Box::new(Shape::new(side, self.functions(id, again), own.unwrap_or_default()))
         })
     }
 

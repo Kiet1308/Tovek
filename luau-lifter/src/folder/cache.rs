@@ -5,13 +5,13 @@ use super::publish::{atomic_write_contained, publish_contained_guarded, sha256_h
 use luau_lifter::{DecompileArtifact, EngineOptions};
 #[cfg(test)]
 use luau_lifter::DecompileOptions;
-use parking_lot::Mutex;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::SystemTime;
 
 const ENTRY_LIMIT: u64 = 16 * 1024 * 1024;
@@ -77,15 +77,16 @@ pub(super) struct Cache {
     counters: Counters,
 }
 
-pub(super) fn diagnostic_environment() -> bool {
-    luau_lifter::requires_fresh_decompilation()
+/// What a lock guards here is whole at any time, also if somebody panicked.
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 impl Cache {
     /// Whether the cache holds no artifact yet: before any write, a cold run,
     /// which schedules duplicate payloads together.
     pub fn is_empty(&self) -> bool {
-        self.inventory.lock().records.is_empty()
+        locked(&self.inventory).records.is_empty()
     }
 
     /// A successful exact-byte reuse within this folder run. Count it among
@@ -116,7 +117,7 @@ impl Cache {
             .truncate(false)
             .open(&lock_path)
             .map_err(|e| e.to_string())?;
-        fs2::FileExt::try_lock_exclusive(&lock)
+        lock.try_lock()
             .map_err(|e| format!("cache is in use or cannot be locked: {e}"))?;
         let marker = root.join(".tovek-cache-v1");
         reject_link(&marker).map_err(|e| e.to_string())?;
@@ -190,7 +191,7 @@ impl Cache {
         };
         // A lower quota takes effect even when every subsequent request hits.
         {
-            let mut inventory = cache.inventory.lock();
+            let mut inventory = locked(&cache.inventory);
             while inventory.bytes > cache.max_bytes {
                 cache.evict_one(&mut inventory, None)?;
             }
@@ -242,7 +243,7 @@ impl Cache {
         }
         self.counters.misses.fetch_add(1, Ordering::Relaxed);
         let artifact = compute()?; // Failures and panics are never cached.
-        let _stripe = self.stripes[stripe].lock();
+        let _stripe = locked(&self.stripes[stripe]);
         if let Some(existing) = self.read(&name, &key) {
             if existing != artifact {
                 return Err("same cache key produced inconsistent artifacts".into());
@@ -292,7 +293,7 @@ impl Cache {
         };
         match read() {
             Ok(Some(artifact)) => {
-                let mut inventory = self.inventory.lock();
+                let mut inventory = locked(&self.inventory);
                 inventory.clock += 1;
                 let clock = inventory.clock;
                 if let Some(record) = inventory.records.get_mut(name) {
@@ -338,7 +339,7 @@ impl Cache {
         let path = self.root.join(name);
         reject_link(&path).map_err(|e| e.to_string())?;
         let mut inventory = publish_contained_guarded(&self.root, &path, &bytes, || {
-            let mut inventory = self.inventory.lock();
+            let mut inventory = locked(&self.inventory);
             let old_size = inventory.records.get(name).map(|r| r.size).unwrap_or(0);
             let added = usize::from(!inventory.records.contains_key(name));
             while inventory.bytes.saturating_sub(old_size).saturating_add(size) > self.max_bytes
@@ -392,7 +393,7 @@ impl Cache {
 
     pub fn report(&self) -> serde_json::Value {
         let read = |counter: &AtomicU64| counter.load(Ordering::Relaxed);
-        let inventory = self.inventory.lock();
+        let inventory = locked(&self.inventory);
         serde_json::json!({"schema_version": 1, "model": "executable-context-artifact-cache-v2",
             "executable_sha256": self.executable_sha256, "hits": read(&self.counters.hits),
             "memory_hits": read(&self.counters.memory_hits),
@@ -563,9 +564,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(hit.source, "return 7");
-        let name = cache
-            .inventory
-            .lock()
+        let name = locked(&cache.inventory)
             .records
             .keys()
             .next()
@@ -594,7 +593,7 @@ mod tests {
         let cache = scratch.cache(4096);
         let get = |text: &str| cache.get_or_compute(b"input", 1, "Widget", defaults(), false, || Ok(artifact(text))).unwrap().source;
         assert_eq!(get("return 7"), "return 7");
-        let name = cache.inventory.lock().records.keys().next().unwrap().clone();
+        let name = locked(&cache.inventory).records.keys().next().unwrap().clone();
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(cache.root.join(name)).unwrap();
         assert_eq!(get("return 7"), "return 7");
         assert_eq!(cache.report()["corrupt"], 0);
@@ -610,7 +609,7 @@ mod tests {
         let computed = cache.get_or_compute(b"raw-json", 1, "Widget", defaults(), false,
             || Ok(expected.clone())).unwrap();
         assert_eq!(computed, expected);
-        let name = cache.inventory.lock().records.keys().next().unwrap().clone();
+        let name = locked(&cache.inventory).records.keys().next().unwrap().clone();
         let path = cache.root.join(name);
         let bytes = fs::read(&path).unwrap();
         let entry: Entry = serde_json::from_slice(&bytes).unwrap();

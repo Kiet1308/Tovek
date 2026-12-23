@@ -52,6 +52,18 @@ impl Namer<'_> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
+        if best.rank() == 0 && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) && binding.has(any(&[Kind::Tested])) {
+            // `local ok, text = load() if ok then`.
+            let mut stores = self.stores(local);
+            let several = |used: Use| {
+                used.has(RESULT)
+                    && used.slot == 0
+                    && matches!(self.tree.stmts[used.other.index()], Stmt::Declare { names, .. } if names.len > 1)
+            };
+            if stores.next().is_some_and(several) && stores.next().is_none() {
+                best.offer(w::success, 33);
+            }
+        }
         if best.rank() == 0
             && binding.stores != 0
             && self.stores(local).all(|store| !store.has(RESULT) && self.is_truth(store.node, 0))
@@ -80,7 +92,9 @@ impl Namer<'_> {
     /// The literal all stores into its field `Name` give it.
     fn title(&mut self, local: Local) -> Option<Word> {
         let mut title = Agreed::Unseen;
-        for used in self.census.uses(local).iter().filter(|used| used.kind == Kind::FieldSet && used.word == w::Name) {
+        let source = self.source;
+        let named = |used: &&Use| used.kind == Kind::FieldSet && source.bytes(used.name) == b"Name";
+        for used in self.census.uses(local).iter().filter(named) {
             title.note(self.string(used.other));
         }
         title.on()?
@@ -143,6 +157,10 @@ impl Namer<'_> {
                     _ => own::name(self, store.node),
                 }
             };
+            // What stands in for a thing that is not there.
+            if own.is_none() && self.is(store.node) == Is::Table {
+                continue;
+            }
             sources += 1;
             compared |= matches!(self.is(store.node), Is::Binary(Binary::Equal, ..));
             match (own, found) {
@@ -784,7 +802,8 @@ impl Namer<'_> {
         if binding.has(any(&[Kind::FieldSet])) {
             for used in uses.iter().filter(|used| used.kind == Kind::FieldSet) {
                 functions = functions || function(self, used.other);
-                told(self, used.word, used.other);
+                let key = self.text(used.name);
+                told(self, key, used.other);
             }
         }
         if let Some(Some(class)) = class.on() {
@@ -811,19 +830,35 @@ impl Namer<'_> {
         {
             best.offer(w::SELF, 59);
         }
+        // A record that changes.
+        if !functions
+            && items.len() > 1
+            && binding.has(any(&[Kind::FieldSet]))
+            && items.iter().all(|item| matches!(item.key, Key::Name(_)))
+        {
+            best.offer(w::state, 26);
+        }
         // `{ __mode = "k" }` is a metatable and no class.
         if (functions || empty) && self.is_class(local) || empty && binding.has(any(&[Kind::Receiver])) {
             best.offer(w::class, 34);
         }
         if functions && binding.has(any(&[Kind::Stored])) {
             // `return { Penalty = class }`.
-            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && used.word != w::__index);
+            let mut stored = uses.iter().filter(|used| used.kind == Kind::Stored && self.source.bytes(used.name) != b"__index");
             if let Some(used) = stored.next()
                 && stored.next().is_none()
-                && self.pool.type_like(used.word)
+                && let name = self.pool.read(self.source, used.name)
+                && self.pool.type_like(name)
             {
-                best.offer(used.word, 97);
+                best.offer(name, 97);
             }
+        }
+        // `{ "rbxassetid://1", "rbxassetid://2" }`.
+        let asset = |namer: &mut Self, item: &Item| {
+            item.key == Key::Next && namer.string(item.value).is_some_and(|text| namer.pool.str(text).starts_with("rbxassetid://"))
+        };
+        if items.len() > 1 && items[..items.len().min(4)].iter().all(|item| asset(self, item)) {
+            best.offer(w::assetIds, 35);
         }
         self.filled(local, items, best);
     }

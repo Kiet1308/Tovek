@@ -8,6 +8,8 @@ use crate::op_code::OpCode::*;
 
 /// The variables Luau has room for.
 const ROOM: usize = 200;
+/// The registers it has for them and what stands above them.
+const REGISTERS: usize = 255;
 
 /// A variable from its declaration to the end of the last statement that has
 /// to do with it.
@@ -21,17 +23,26 @@ struct Life {
 }
 
 /// Put blocks around variables if a function has more than Luau has room for.
+/// `size`: how many registers its bytecode uses.
 pub(super) fn scopes(
     ir: &Ir<'_>,
+    size: u8,
     operands: &Operands,
     variables: &Variables,
     ranges: &Ranges,
     plan: &mut Plan,
 ) -> Result<(), Fault> {
     let flags = plan.tails.len();
-    if plan.vars.len() + flags <= ROOM {
+    let size = usize::from(size);
+    if plan.vars.len() + flags <= ROOM.min(REGISTERS - size.min(REGISTERS)) {
         return Ok(());
     }
+    // Two variables may have had one register, one after the other. What stood
+    // above all of them, calls and lists, needs as much room as before.
+    let mut taken = [false; 256];
+    plan.vars.iter().for_each(|var| taken[usize::from(var.reg.0)] = true);
+    let below = taken[..size.min(REGISTERS)].iter().filter(|&&taken| taken).count();
+    let room = ROOM.min(REGISTERS + below - size.min(REGISTERS));
     let mut lives = lives(ir, operands, variables, ranges, plan);
     // A name nothing reads takes room others need.
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
@@ -41,19 +52,25 @@ pub(super) fn scopes(
     let mut held = vec![0usize; ranges.ranges.len()];
     let mut by_range = lives.clone();
     by_range.sort_by_key(|life| life.range);
+    let mut most = 0;
     for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
         plan.scopes.clear();
         let over = crowded(&lives, ranges, &plan.scopes, &mut held);
-        if over + flags <= ROOM {
+        if over + flags <= room {
             return Ok(());
         }
         for own in by_range.chunk_by(|a, b| a.range == b.range) {
             stretches(own, longest, &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, std::cmp::Reverse(scope.last)));
-        if crowded(&lives, ranges, &plan.scopes, &mut held) + flags <= ROOM {
+        most = crowded(&lives, ranges, &plan.scopes, &mut held) + flags;
+        if most <= room {
             return Ok(());
         }
+    }
+    // Not all of them need a register: Luau works constants out.
+    if most <= ROOM {
+        return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
 }

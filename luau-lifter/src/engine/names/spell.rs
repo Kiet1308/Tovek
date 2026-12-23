@@ -39,11 +39,12 @@ struct Name {
 
 struct Open {
     end: u32,
-    name: Word,
+    /// The place of its name in [`Workspace::names`].
+    name: u32,
     /// Who had the name before.
     outer: u32,
-    /// The name before its number, and the number less two.
-    counted: Option<(Word, u32)>,
+    /// The place of the name before its number, and the number less two.
+    counted: Option<(u32, u32)>,
 }
 
 /// Storage that goes from script to script.
@@ -176,11 +177,11 @@ impl Speller<'_, '_> {
     fn close(&mut self, local: Local) {
         let visible = self.namer.binding(local).visible;
         while let Some(open) = self.on.open.pop_if(|open| open.end < visible) {
-            self.name(open.name).holder = open.outer;
+            self.on.names.at(open.name).holder = open.outer;
             if let Some((base, number)) = open.counted
                 && !self.unique
             {
-                let next = &mut self.name(base).next;
+                let next = &mut self.on.names.at(base).next;
                 *next = number.min(*next);
             }
         }
@@ -214,12 +215,13 @@ impl Speller<'_, '_> {
         recorded || !within(&self.on.recorded, name.recorded) || self.namer.on.named[local.index()].rank >= FUNCTION
     }
 
-    fn take(&mut self, local: Local, word: Word, counted: Option<(Word, u32)>) {
+    fn take(&mut self, local: Local, word: Word, counted: Option<(u32, u32)>) {
         let end = self.namer.binding(local).end;
-        let name = self.name(word);
+        let place = self.on.names.place(word.0, Name::default());
+        let name = self.on.names.at(place);
         name.used = true;
         let outer = std::mem::replace(&mut name.holder, local.0 + 1);
-        self.on.open.push(Open { end, name: word, outer, counted });
+        self.on.open.push(Open { end, name: place, outer, counted });
         self.on.spelled[local.index()] = word;
     }
 
@@ -237,13 +239,14 @@ impl Speller<'_, '_> {
         if self.free(base, local, recorded) {
             return self.take(local, base, None);
         }
-        let mut number = self.name(base).next;
+        let place = self.on.names.place(base.0, Name::default());
+        let mut number = self.on.names.at(place).next;
         loop {
             let word = counted(self.namer.pool, base, number + 2);
             // `Color`, `Color2`, and not `Color3`.
             if !words::builtin(word) && self.free(word, local, false) {
-                self.name(base).next = number + 1;
-                return self.take(local, word, Some((base, number)));
+                self.on.names.at(place).next = number + 1;
+                return self.take(local, word, Some((place, number)));
             }
             number += 1;
         }
@@ -362,9 +365,10 @@ impl Speller<'_, '_> {
     }
 }
 
-/// `part2` for `part`, `vector2_2` for `vector2`.
+/// `part2` for `part`, `vector2_2` for `vector2`, and `vector_2` for the
+/// second `vector`: `vector2` would be a type.
 fn counted(pool: &mut Pool, base: Word, number: u32) -> Word {
-    let digits = pool.is(base, COUNTED);
+    let digits = pool.is(base, COUNTED) || matches!(base, w::vector | w::udim);
     let word = pool.draft(|pool, name| {
         name.push_str(pool.str(base));
         if digits {
