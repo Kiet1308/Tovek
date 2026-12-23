@@ -107,14 +107,17 @@ impl Namer<'_> {
     }
 
     /// `{}`, if that is all a variable ever holds: a table that is thrown away
-    /// to clear it is still one.
+    /// to clear it is still one, and so is one that two variables exchange.
     fn cleared(&self, local: Local) -> Option<Id> {
         let mut stores = self.stores(local).filter(|store| store.kind != Kind::Set || self.bare(store.node) != Expr::Nil);
         let empty = |store: Use| {
             store.kind == Kind::Set && matches!(self.bare(store.node), Expr::Table { items } if items.is_empty())
         };
         let first = stores.next().filter(|&store| empty(store))?;
-        stores.all(empty).then_some(first.node)
+        let table = |store: Use| {
+            empty(store) || self.local(store.node).is_some_and(|other| self.stores(other).next().is_some_and(empty))
+        };
+        stores.all(table).then_some(first.node)
     }
 
     /// The literal all stores into its field `Name` give it.

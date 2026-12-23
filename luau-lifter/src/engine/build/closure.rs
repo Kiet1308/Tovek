@@ -271,7 +271,7 @@ impl Builder<'_, '_> {
 
     pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
         match self.called_by(callee) {
-            NO_FUNCTION | hints::EMPTY_TABLE | CLASS => None,
+            NO_FUNCTION | hints::EMPTY_TABLE | CLASS | GIVES_ONE => None,
             function => Some(ProtoId(self.tree.functions[function.index()].proto)),
         }
     }

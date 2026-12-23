@@ -104,6 +104,18 @@ fn a_range_is_asked_of_one_thing() {
     has("p < list[1].base or p >= list[#list].base");
 }
 
+/// `floor` gives one value, also as the last argument, whatever it is called.
+#[test]
+fn a_library_function_in_a_variable_gives_one_value() {
+    has("\nlocal floor = math.floor\n");
+    has(", floor(start / 4))\n");
+}
+
+#[test]
+fn what_is_not_equal_is_said_to_differ() {
+    has("self.open = start ~= self.start\n");
+}
+
 /// Five lines say no more than the one the source has.
 #[test]
 fn a_choice_on_one_line_of_the_source_stays_there() {
