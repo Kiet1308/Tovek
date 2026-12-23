@@ -537,9 +537,9 @@ impl Walk<'_, '_> {
             match ir.op(reader).code {
                 LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN => {
                     // `getmetatable(x).__index = y` says it all.
-                    let callee = ir.maker(ir.operands(maker)[0]);
-                    let of_library = ir.op(maker).code == LOP_CALL
-                        && callee.is_some_and(|callee| {
+                    // A call put back has its arguments alone.
+                    let of_library = (ir.op(maker).code, ir.op(maker).form) == (LOP_CALL, Form::Plain)
+                        && ir.maker(ir.operands(maker)[0]).is_some_and(|callee| {
                             ir.op(callee).code == LOP_GETIMPORT && self.import(callee) == Some(b"getmetatable")
                         });
                     return !of_library;

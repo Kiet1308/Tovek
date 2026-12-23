@@ -217,3 +217,19 @@ fn a_field_that_gets_an_older_value_has_a_variable_for_it() {
     let source = output(include_bytes!("fixtures/combined_field_before_a_change.luaubc"));
     assert!(source.contains("local name = count\nv.Name, v[1] = name, v:step(10)\n"), "{source}");
 }
+
+/// -O2 -g0. A call that was put back has only its arguments as operands, and
+/// constants are none: there is no function to look for among them.
+#[test]
+fn a_store_goes_into_a_call_of_constants() {
+    let source = output(include_bytes!("fixtures/combined_store_into_a_call_of_constants.luaubc"));
+    assert!(source.contains("\tlocal v = fn(1) -- inferred equivalent call\n\tv[1] = 1\n"), "{source}");
+}
+
+/// -O2 -g0. Nothing leads to where the function is made, so the code around it
+/// has no value for it. It is no function whose calls were copied either.
+#[test]
+fn a_function_in_dead_code_has_no_value() {
+    let source = output(include_bytes!("fixtures/combined_function_in_dead_code.luaubc"));
+    assert!(source.starts_with("print(pcall(function() end))"), "{source}");
+}
