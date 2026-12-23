@@ -195,7 +195,17 @@ impl Builder<'_, '_> {
     fn grouped(&self, id: OpId, callee: Id, args: List) -> bool {
         let op = self.ir.op(id);
         if op.builtin.is_some() {
-            return false;
+            // A call of constants Luau works out by itself, whoever replaced
+            // the function. It may copy this one to a place that gives some.
+            let constant = |&arg: &Id| match self.tree.expr(arg) {
+                Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::String(_) => true,
+                Expr::Local(local) => self.tree.locals[local.index()].parameter,
+                _ => false,
+            };
+            return !self.program.standard()
+                && self.program.optimized
+                && !args.is_empty()
+                && self.tree.list(args).iter().all(constant);
         }
         if !self.program.standard() {
             // Where a host replaces the function, a fast call gives another
