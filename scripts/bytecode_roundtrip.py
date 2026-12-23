@@ -88,6 +88,9 @@ OPCODES = (
 ).split()
 OP_INDEX = {name: i for i, name in enumerate(OPCODES)}
 
+# A call with a place to count what it calls is a call.
+OPCODES[OP_INDEX["CALLFB"]] = "CALL"
+
 AUX_OPS = {
     OP_INDEX[n]
     for n in (
@@ -1110,7 +1113,7 @@ def _written_registers(op, a, b, c, aux):
     if op in _WRITES_NOTHING:
         return 0, 0
     name = OPCODES[op]
-    if name in ("CALL", "CALLFB"):
+    if name == "CALL":
         return a, _FRAME_TOP if c == 0 else a + c - 1
     if name == "GETVARARGS":
         return a, _FRAME_TOP if b == 0 else a + b - 1

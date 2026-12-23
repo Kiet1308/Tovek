@@ -199,7 +199,7 @@ def symbolic_tree(chunk, proto, *, budget=20000, depth=0, _remaining=None, _temp
                     event("SETTABLE", table, key, read(a))
             elif name == "NAMECALL":
                 call = instructions.get(next_pc)
-                if call is None or call[1] != OP_INDEX["CALL"]:
+                if call is None or OPCODES[call[1]] != "CALL":
                     raise Unknown("NAMECALL without CALL")
                 if top is not None and max(a + 1, b) >= top[0]:
                     raise Unknown("namecall registers overlap an open result pack")

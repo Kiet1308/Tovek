@@ -1,1 +1,27 @@
-{"profiles": []}
+{
+  "description": "Outputs that, compiled at another level than their input, do neither what the input does nor what the source does at that level. At the level of the input nothing may differ.",
+  "profiles": [
+    {"ca": "builtin_constant_call", "input_optimization": 1, "output_optimization": 2, "debug": 0, "why": "At -O2 Luau works out calls of constants, and a fast call gives one result where a plain one gives all."},
+    {"ca": "builtin_constant_call", "input_optimization": 1, "output_optimization": 2, "debug": 2, "why": "At -O2 Luau works out calls of constants, and a fast call gives one result where a plain one gives all."},
+    {"ca": "native_scalar_inlining", "input_optimization": 0, "output_optimization": 2, "debug": 0, "why": "At -O2 Luau works out calls of constants, so the replaced function is called less often."},
+    {"ca": "fastcall_fallback_prefix_write", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "At -O0 a library function is looked up before its arguments, from -O1 on behind them."},
+    {"ca": "fastcall_fallback_prefix_read", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "At -O0 a library function is looked up before its arguments, from -O1 on behind them."},
+    {"ca": "fastcall_fallback_prefix_read", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "At -O0 a library function is looked up before its arguments, from -O1 on behind them."},
+    {"ca": "fastcall_alias_snapshot", "input_optimization": 0, "output_optimization": 1, "debug": 0, "why": "From -O1 on a fast call reads a variable behind the calls in its other arguments."},
+    {"ca": "fastcall_alias_snapshot", "input_optimization": 0, "output_optimization": 2, "debug": 0, "why": "From -O1 on a fast call reads a variable behind the calls in its other arguments."},
+    {"ca": "incoming_operand_read_timing", "input_optimization": 0, "output_optimization": 2, "debug": 0, "why": "At -O2 a copied function reads a variable of its caller behind the calls in between."},
+    {"ca": "incoming_operand_read_timing", "input_optimization": 1, "output_optimization": 2, "debug": 0, "why": "At -O2 a copied function reads a variable of its caller behind the calls in between."},
+    {"ca": "incoming_operand_read_timing", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "At -O2 a copied function reads a variable of its caller behind the calls in between."},
+    {"ca": "incoming_operand_read_timing", "input_optimization": 2, "output_optimization": 0, "debug": 2, "why": "At -O2 a copied function reads a variable of its caller behind the calls in between."},
+    {"ca": "readable_captured_choice", "input_optimization": 0, "output_optimization": 1, "debug": 0, "why": "At -O0 every function is a new one, so the bytecode does not tell which of them have to be."},
+    {"ca": "readable_captured_choice", "input_optimization": 0, "output_optimization": 2, "debug": 0, "why": "At -O0 every function is a new one, so the bytecode does not tell which of them have to be."},
+    {"ca": "table_helper_template_new", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_helper_template_new", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_helper_template_new", "input_optimization": 1, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_helper_template_new", "input_optimization": 2, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_newtable_move_nil", "input_optimization": 1, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_newtable_move_nil", "input_optimization": 2, "output_optimization": 0, "debug": 0, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_newtable_move_nil", "input_optimization": 1, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."},
+    {"ca": "table_newtable_move_nil", "input_optimization": 2, "output_optimization": 0, "debug": 2, "why": "Where a helper is copied and where not decides how large its table is made, and that is the order pairs goes in."}
+  ]
+}
