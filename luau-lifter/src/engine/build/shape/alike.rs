@@ -148,6 +148,10 @@ impl<'t> Alike<'t> {
                     })
             }
             (Expr::Unary { op: x, .. }, Expr::Unary { op: y, .. }) => x == y,
+            // The VM has shorter ways for some powers, with another last bit.
+            (Expr::Binary { op: Binary::Pow, right: x, .. }, Expr::Binary { op: Binary::Pow, right: y, .. }) => {
+                !matches!(tree.expr(x), Expr::Number(_)) || tree.expr(x) == tree.expr(y)
+            }
             (Expr::Binary { op: x, .. }, Expr::Binary { op: y, .. }) => x == y,
             (Expr::And(x), Expr::And(y)) | (Expr::Or(x), Expr::Or(y)) => x.len == y.len,
             (Expr::Select { arms: x, .. }, Expr::Select { arms: y, .. }) => x.len == y.len,
@@ -252,11 +256,14 @@ impl Made {
     fn of(from: f64, step: f64, first: f64, more: f64) -> Option<Self> {
         let times = more / step;
         let behind = first - times * from;
-        if times.fract() != 0.0 {
+        // `i * -4` is `-0` where the counter is 0.
+        let signed = times < 0.0 && behind == 0.0 && from % step == 0.0 && from / step <= 0.0;
+        if times.fract() != 0.0 || signed {
             return None;
         }
-        // `(i - 1) * 4` reads better than `i * 4 - 4`.
-        let whole = times.abs() != 1.0 && behind % times == 0.0;
+        // `(i - 1) * 4` reads better than `i * 4 - 4`, but `4 - i * 4` than
+        // `(i - 1) * -4`, which is `-0` at first.
+        let whole = times > 1.0 && behind % times == 0.0;
         Some(if whole { Self { before: behind / times, times, behind: 0.0 } } else { Self { before: 0.0, times, behind } })
     }
 
@@ -421,8 +428,11 @@ fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<(Optio
         calls.append(&mut alike.calls);
         let numbers = alike.numbers.expect("asked for");
         if pass == 1 {
-            places = numbers.into_iter().map(|(id, first, second)| (id, first, second - first)).collect();
-        } else if !numbers.iter().zip(&places).all(|(number, place)| number.2 == place.1 + place.2 * pass as f64) {
+            places = numbers.iter().map(|&(id, first, second)| (id, first, second - first)).collect();
+        }
+        // `0` and `-0` are equal and not the same.
+        let due = |&(_, first, more): &(Id, f64, f64)| if more == 0.0 { first } else { first + more * pass as f64 };
+        if !numbers.iter().zip(&places).all(|(number, place)| number.2.to_bits() == due(place).to_bits()) {
             return None;
         }
     }
