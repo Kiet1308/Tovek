@@ -1,53 +1,19 @@
-//! Deterministic request limits. Host limits do not change transformations:
-//! a request either fits the same plan or returns a diagnostic.
+//! How large a request may be. A limit only admits or refuses: no source ever
+//! depends on one.
 
 use crate::{DecompileDiagnostic, DecompileFailure};
 
-/// The unobserved and source-mapped formatters share this byte gate.
-pub(super) struct Output {
-    pub source: String,
-    limit: usize,
-    exceeded: bool,
-}
-
-impl Output {
-    pub fn new(estimate: usize, limit: usize) -> Self {
-        Self {
-            source: String::with_capacity(estimate.min(limit).min(1 << 20)),
-            limit,
-            exceeded: false,
-        }
-    }
-
-    pub fn error(&self) -> DecompileFailure {
-        if self.exceeded {
-            exceeded("output_bytes")
-        } else {
-            DecompileFailure::message("formatting failed")
-        }
-    }
-}
-
-impl std::fmt::Write for Output {
-    fn write_str(&mut self, text: &str) -> std::fmt::Result {
-        if text.len() > self.limit - self.source.len() {
-            self.exceeded = true;
-            return Err(std::fmt::Error);
-        }
-        self.source.push_str(text);
-        Ok(())
-    }
-}
-
-/// Bounds for one request, including all retries. These affect admission
-/// only. Cached artifacts must still fit the consumer's delivery limit.
+/// The limits of one request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     pub input_bytes: usize,
-    /// Total VM words across actual closure instances, including AUX.
+    /// The words of all functions, each as often as it is made at a place.
     pub expanded_words: usize,
+    /// How many functions that are.
     pub instances: usize,
+    /// How deep they lie in each other.
     pub closure_depth: usize,
+    /// One is made. None refuses every program.
     pub attempts: usize,
     pub output_bytes: usize,
 }
@@ -60,8 +26,6 @@ impl Default for Limits {
             expanded_words: if wasm { 2 << 20 } else { 16 << 20 },
             instances: if wasm { 32 << 10 } else { 256 << 10 },
             closure_depth: if wasm { 256 } else { 1024 },
-            // Initial attempt plus three sharing levels, compact branches
-            // and two progressively stricter list-reconstruction settings.
             attempts: 7,
             output_bytes: if wasm { 32 << 20 } else { 256 << 20 },
         }

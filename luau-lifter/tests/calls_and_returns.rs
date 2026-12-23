@@ -11,16 +11,12 @@
 
 use luau_lifter::{
     Request,
-    engine::{Engine, EngineReport},
+    engine::EngineReport,
 };
 
-/// What each engine makes of `bytecode` has to pass `check`.
+/// What `bytecode` becomes has to pass `check`.
 fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
-    for engine in [Engine::Adaptive, Engine::General] {
-        let mut job = Request::new(bytecode, 1);
-        job.settings.engine = engine;
-        check(&job.execute().unwrap_or_else(|failure| panic!("{engine:?}: {}", failure.message)).source);
-    }
+    check(&Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source);
 }
 
 /// `local v3 = { [Type] = value }` and `setmetatable(v3, meta)`, once even with
@@ -110,8 +106,7 @@ fn a_shared_table_takes_the_entries_between_its_items() {
     });
 }
 
-/// `local _ = status == failure` for an `if` with nothing in it, which the
-/// region engine left to the older path, and `not (x ~= nil)` for `x == nil`.
+/// Not `local _ = status == failure`; and `x == nil`, not `not (x ~= nil)`.
 #[test]
 fn an_if_with_nothing_in_it_is_still_one() {
     outputs(include_bytes!("fixtures/branches_without_a_body.luaubc"), |source| {
@@ -125,7 +120,7 @@ fn an_if_with_nothing_in_it_is_still_one() {
     });
 }
 
-/// The region engine refused all seven: a body that stores in the variable of
+/// A body that stores in the variable of
 /// its loop, `return`s copied into the arms of a chain, a closure's variable
 /// returned, a table tested by the `and` it is in, an arm that ends in a
 /// `return` after jumping past its `else`, a condition on several lines.
@@ -169,8 +164,7 @@ fn a_constructor_on_the_only_line_stays_whole() {
 
 /// Locals of a `do` block are out of scope at its end, and Luau gives their
 /// registers to the items of the list below: those are no stores into the
-/// locals. The region engine took them for ones, and the open list at the end
-/// of the constructor could then not be proved: no output at all.
+/// locals.
 #[test]
 fn items_in_the_registers_of_ended_locals_stay_in_their_list() {
     let source = Request::new(include_bytes!("fixtures/list_after_a_scoped_local.luaubc"), 1)

@@ -6,15 +6,11 @@
 //! `one_value_of_a_call`, `closed_before_the_loop_returns` and
 //! `constant_over_a_waiting_copy`, `-O2` for `counting_down_to_zero`.
 
-use luau_lifter::{Request, engine::Engine};
+use luau_lifter::Request;
 
-/// What each engine makes of `bytecode` has to pass `check`.
+/// What `bytecode` becomes has to pass `check`.
 fn outputs(bytecode: &[u8], check: impl Fn(&str)) {
-    for engine in [Engine::Adaptive, Engine::General] {
-        let mut job = Request::new(bytecode, 1);
-        job.settings.engine = engine;
-        check(&job.execute().unwrap_or_else(|failure| panic!("{engine:?}: {}", failure.message)).source);
-    }
+    check(&Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source);
 }
 
 /// "an open SETLIST without a proved native constructor": `[1] = 10` stands

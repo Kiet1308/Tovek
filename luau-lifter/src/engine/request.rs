@@ -29,9 +29,11 @@ pub(super) fn run<'a>(
     }
     let input = match prepared.unwrap_or_else(|| Input::read(request.bytecode, request.encode_key, limits))? {
         Input::CompilerMessage(message) => {
-            let mut output = budget::Output::new(message.len(), limits.output_bytes);
-            compiler_message(&message, &mut output).map_err(|_| output.error())?;
-            return Ok(DecompileArtifact { source: output.source, upvalue_analysis: None });
+            let source = compiler_message(&message);
+            if source.len() > limits.output_bytes {
+                return Err(budget::exceeded("output_bytes"));
+            }
+            return Ok(DecompileArtifact { source, upvalue_analysis: None });
         }
         Input::Program(input) => input,
     };
@@ -111,17 +113,16 @@ fn refusal(stop: Stop) -> DecompileFailure {
 /// A script Roblox could not compile is stored as a zero version byte and the
 /// compiler's message, which is not Luau. Written as comments, one per line:
 /// a lone `\r` ends a Luau comment as `\n` does, so both split lines.
-fn compiler_message(message: &str, output: &mut impl std::fmt::Write) -> std::fmt::Result {
-    output.write_str("-- Roblox could not compile this script")?;
+fn compiler_message(message: &str) -> String {
+    let mut source = String::from("-- Roblox could not compile this script");
     let message = message.replace("\r\n", "\n");
     let message = message.trim_end_matches(['\n', '\r']);
-    if message.is_empty() {
-        return Ok(());
+    if !message.is_empty() {
+        source.push(':');
+        for line in message.split(['\n', '\r']) {
+            source.push_str(if line.is_empty() { "\n--" } else { "\n-- " });
+            source.push_str(line);
+        }
     }
-    output.write_str(":")?;
-    for line in message.split(['\n', '\r']) {
-        output.write_str(if line.is_empty() { "\n--" } else { "\n-- " })?;
-        output.write_str(line)?;
-    }
-    Ok(())
+    source
 }

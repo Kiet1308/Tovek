@@ -24,7 +24,7 @@ mod tests;
 mod value;
 
 
-use super::{decide::*, program::{self, Program}, ssa::*, tree::*};
+use super::{decide::*, program::Program, ssa::*, tree::*};
 use crate::op_code::OpCode::*;
 
 /// A statement of a block that is still open.

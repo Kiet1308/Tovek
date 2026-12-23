@@ -1,17 +1,9 @@
-//! A helper with a leading statement matches a site whose value branch SSA
-//! fused into the result's declaration.
+//! A copy of a function that starts with a statement and then chooses its result:
+//! `local n = tonumber(value) if not n then return 4 end return math.clamp(...)`,
+//! also where that result stands in the middle of an argument list.
 //!
 //! The accompanying source was compiled with Luau c2ec0d4:
 //! `luau-compile --binary -O2 -g1 --fflags=false deinline_declared_prefix.luau`.
-//! `local n = tonumber(value); if not n then return 4 end; return
-//! math.clamp(...)` inlines as `local n = tonumber(x); local r = not n and 4
-//! or math.clamp(...)`. The matcher expected `<prefix>; local r; <branch>`,
-//! and canon kept the helper's diamond: its `return (math.clamp(...))` is a
-//! one-result call, which the select fusion refused although an operand takes
-//! one value anyway (Roblox `EventsSchema` `clampDepthValue`). Where SSA also
-//! folded the value into its one use (`obj:SetAttribute("K", not n and 4 or
-//! ...)`), the call is rebuilt in place: only local reads and the method
-//! lookup precede it there, which `tonumber` cannot change.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/deinline_declared_prefix.luaubc");
 

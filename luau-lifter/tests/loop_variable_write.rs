@@ -1,10 +1,8 @@
-//! A nested conditional whose tests share an arm is folded into one test
-//! only where that does not walk past the node at which its caller resumes.
+//! Tests one in the other that share an arm are one test only where that does not
+//! run past the place where the outer one goes on: here every way through the body
+//! stores into the loop variable first and then meets `best = lane`.
 //!
-//! `luau-compile --binary -O1 -g0 loop_variable_write.luau`. Each path of the
-//! loop body assigns the loop variable and then meets `best = lane`. The
-//! folding consumed that shared assignment, so the outer conditional never
-//! met its join: "residual goto/label would be invalid Luau".
+//! `luau-compile --binary -O1 -g0 loop_variable_write.luau`.
 
 const BYTECODE: &[u8] = include_bytes!("fixtures/loop_variable_write.luaubc");
 

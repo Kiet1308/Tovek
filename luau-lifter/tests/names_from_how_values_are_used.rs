@@ -1,12 +1,10 @@
-//! Names a reader can trust, each from how its value is made or used. About
-//! three locals in ten and four parameters in nine of the game corpus had
-//! none (`v`, `p`), and some had one that was a guess: every receiver of
-//! `:GetDescendants()` was a `folder`, every parameter with a `Position` an
-//! `input` (what a third of open sources call such a parameter), and a
-//! utility `Module.heal(humanoid, amount)` printed as a method of `Module`
-//! because it stores into its first parameter.
+//! Names a reader can trust, each from how its value is made or used, and none where
+//! that is a guess: a receiver of `:GetDescendants()` need not be a `folder`, nor
+//! what has a `Position` an `input`, and a function of a module that stores into its
+//! first parameter is no method.
 //!
-//! The accompanying source was compiled with `luau-compile --binary -O1 -g1`.
+//! The accompanying source was compiled with
+//! `luau-compile --binary -O1 -g1`.
 
 fn decompile() -> String {
     let bytecode = include_bytes!("fixtures/names_from_how_values_are_used.luaubc");

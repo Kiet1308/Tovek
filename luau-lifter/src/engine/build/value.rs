@@ -325,7 +325,7 @@ impl Builder<'_, '_> {
     }
 
     fn import(&mut self, id: OpId, path: u32) -> Id {
-        let mut name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
+        let name = |builder: &mut Self, at: u32| builder.name(id, (path >> (20 - 10 * at)) as usize & 1023);
         let root = name(self, 0);
         let mut value = self.tree.leaf(Expr::Global(root));
         let last = path >> 30;

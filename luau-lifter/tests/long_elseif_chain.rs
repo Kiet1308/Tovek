@@ -14,12 +14,7 @@
 //! print(out)
 //! ```
 //!
-//! Each `elseif` nests the next `if` in the previous `else`, and the passes
-//! recurse once per level. On default stacks (1 MiB main thread, 2 MiB
-//! workers) such a chain overflowed and aborted the process past any
-//! `catch_unwind` (fr-dynamic F2: a 250-arm chain killed the CLI, a 900-arm
-//! one the web-server). Every decompiling thread now gets
-//! `DECOMPILE_STACK_BYTES`.
+//! Nothing recurses once per arm, so the stack of a thread is enough.
 
 use luau_lifter::{DecompileOptions, try_decompile_bytecode_artifact_with_diagnostics};
 
