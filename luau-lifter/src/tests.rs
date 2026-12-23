@@ -346,19 +346,26 @@ fn a_fast_path_with_other_arguments_is_refused() {
         number.extend(12f64.to_le_bytes());
         number
     }];
-    let one = |read: u8| {
-        let words = vec![
-            abc(LOP_FASTCALL1, 40, read, 3),
+    let one_with = |at: usize, word: u32| {
+        let mut words = vec![
+            abc(LOP_FASTCALL1, 40, 0, 3),
             abc(LOP_MOVE, 3, 0, 0),
             ad(LOP_GETIMPORT, 2, 1),
             import,
             abc(LOP_CALL, 2, 2, 2),
             abc(LOP_RETURN, 2, 2, 0),
         ];
+        words[at] = word;
         build_chunk(6, 1, &["type"], &[Proto { max_stack: 4, num_params: 2, words, constants: constants(1), ..Default::default() }], 0)
     };
+    let one = |read: u8| one_with(0, abc(LOP_FASTCALL1, 40, read, 3));
     assert!(decompile(&one(0), 1, None).is_ok());
     assert!(decompile(&one(1), 1, None).unwrap_err().contains("other arguments"));
+    // One that ends before the call, and one that leaves out more than loads.
+    for (at, word) in [(0, abc(LOP_FASTCALL1, 40, 0, 2)), (1, abc(LOP_NOT, 3, 0, 0))] {
+        let error = decompile(&one_with(at, word), 1, None).unwrap_err();
+        assert!(error.contains("fast path of a call"), "{error}");
+    }
     let folded = |loaded: i16| {
         let words = vec![
             abc(LOP_FASTCALL2K, 50, 0, 5), // `rawget`

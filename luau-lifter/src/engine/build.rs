@@ -340,6 +340,7 @@ impl Builder<'_, '_> {
             self.tree.locals.push(Variable {
                 debug: ir.ranges.get(var.range.index()).map_or(0, |range| range.name),
                 parameter: var.home == Home::Parameter,
+                shared: var.shared,
                 loops: matches!(var.home, Home::Loop(_)),
                 invented: var.invented,
                 register: if var.invented { u8::MAX } else { var.reg.0 },

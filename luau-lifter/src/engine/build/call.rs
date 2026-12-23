@@ -183,7 +183,7 @@ impl Builder<'_, '_> {
             Expr::Call { callee, marks, .. } => {
                 marks.single
                     // An object.
-                    || matches!(self.tree.expr(callee), Expr::Local(local) if self.held(local) == CLASS)
+                    || self.called_by(callee) == CLASS
                     || self.known(callee).is_some_and(|proto| self.program.proto(proto).returns_one)
                     || self.library(callee).is_some_and(builtins::gives_one)
             }

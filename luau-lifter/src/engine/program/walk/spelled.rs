@@ -23,6 +23,11 @@ pub(super) fn number(constant: &Constant) -> bool {
     }
 }
 
+const LOADS: Ops = Ops::of(&[
+    LOP_MOVE, LOP_LOADNIL, LOP_LOADB, LOP_LOADN, LOP_LOADK, LOP_LOADKX, LOP_GETIMPORT, LOP_GETGLOBAL, LOP_GETUPVAL, LOP_GETTABLEKS,
+    LOP_GETUDATAKS, LOP_GETVARARGS,
+]);
+
 /// The number of `bit32.extract` with two constants among the builtins.
 const EXTRACT_BOTH: u8 = 59;
 
@@ -60,6 +65,9 @@ impl<'c> Walk<'c> {
     /// otherwise the call after it: source names one function for both, the
     /// builtin's.
     pub(super) fn fast_call(&self, pc: usize, word: Word) -> Checked<()> {
+        if !self.only_loads(pc, word) {
+            return Err(self.error(pc, "fast path of a call"));
+        }
         if self.reads_others(pc, word) {
             return Err(refused(format!(
                 "a builtin call that is given other arguments than its fast path at prototype {}, pc {pc}",
@@ -82,6 +90,22 @@ impl<'c> Walk<'c> {
             return Ok(());
         }
         Err(refused(format!("a builtin call names another function ({}) at prototype {}, pc {pc}", dotted(&names), self.id)))
+    }
+
+    /// Whether a call follows, and before it nothing but the loads of what it
+    /// calls and passes: the fast path leaves that out.
+    fn only_loads(&self, pc: usize, word: Word) -> bool {
+        let call = pc + 1 + usize::from(word.c);
+        let mut at = pc + 1 + usize::from(word.code.has_aux());
+        while at < call {
+            match self.code.get(at) {
+                Some(next) if LOADS.has(next.code) && (next.code, next.c != 0) != (LOP_LOADB, true) => {
+                    at += 1 + usize::from(next.code.has_aux());
+                }
+                _ => return false,
+            }
+        }
+        at == call && self.code.get(call).is_some_and(|call| matches!(call.code, LOP_CALL | LOP_CALLFB))
     }
 
     /// Whether the fast path of a builtin takes registers or a constant that the
@@ -128,8 +152,11 @@ impl<'c> Walk<'c> {
         let given = if plain.b == 0 { 3 } else { usize::from(plain.b) - 1 };
         let other = passed[..given.min(count)].iter().zip(registers).any(|(passed, register)| passed.is_some_and(|passed| passed != register));
         let loaded = match (word.a, numbers) {
-            // `bit32.extract(x, 8, 4)` has both in one.
-            (EXTRACT_BOTH, [_, Some(field), Some(width)]) => Some(field + (width - 1.0) * 32.0),
+            // `bit32.extract(x, 8, 4)` has both in one, as the compiler puts them
+            // together where they are too large for that, too.
+            (EXTRACT_BOTH, [_, Some(field), Some(width)]) => {
+                Some(f64::from(field as i32 | (width as i32).wrapping_sub(1).wrapping_shl(5)))
+            }
             (EXTRACT_BOTH, _) => None,
             (_, [_, loaded, _]) => loaded,
         };

@@ -343,6 +343,8 @@ pub(in crate::engine) struct Variable {
     pub loops: bool,
     /// Held by a closure.
     pub captured: bool,
+    /// A closure shares it, not only its value.
+    pub shared: bool,
     /// Stored into after its declaration.
     pub assigned: bool,
     /// All it ever holds is a constant.

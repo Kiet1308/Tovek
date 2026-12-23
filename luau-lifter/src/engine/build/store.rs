@@ -106,9 +106,7 @@ impl Builder<'_, '_> {
         let var = self.plan.variable[value.index()];
         let local = self.local_of(var);
         let made = self.tree.expr(expr);
-        // What closures share can be stored by one of them.
-        let only = |this: &mut Self| !this.plan.vars[var.index()].shared && this.stores(var) == 1;
-        if self.program.exact && only(self) {
+        if self.program.exact && self.stores(var) == 1 {
             self.work.folded.note(local, made);
         }
         self.tree.locals[local.index()].constant = matches!(
@@ -118,18 +116,18 @@ impl Builder<'_, '_> {
         match made {
             Expr::Function(function) => {
                 self.work.holder[function.index()] = local;
-                if only(self) {
+                if self.stores(var) == 1 {
                     self.holds(local, function);
                 }
             }
-            Expr::Number(number) if !self.work.numbers.is_empty() && only(self) => {
+            Expr::Number(number) if !self.work.numbers.is_empty() && self.stores(var) == 1 => {
                 self.work.numbers[var.index()] = number;
             }
             _ => {}
         }
         if let Expr::Class(class) = self.tree.expr(expr) {
             self.holds_class(local, class);
-            if only(self) {
+            if self.stores(var) == 1 {
                 self.holds(local, CLASS);
             }
         }

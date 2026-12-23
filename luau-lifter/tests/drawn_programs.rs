@@ -66,3 +66,12 @@ fn a_list_nothing_gets_to_is_no_place_for_a_call() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
     assert!(source.contains("\t\tp += p * 2\n"), "{source}");
 }
+
+/// `fn` gives one value until a closure stores another function in it. Compiled
+/// at `-O1 -g1`.
+#[test]
+fn a_function_a_closure_replaces_can_give_more() {
+    let bytecode = include_bytes!("fixtures/function_stored_by_a_closure.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("print((fn()))") && source.contains("return { (fn()) }"), "{source}");
+}

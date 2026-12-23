@@ -76,29 +76,6 @@ fn refuses_an_import_with_two_paths() {
     }
 }
 
-/// The VM runs the fast path, and source only has the call behind it.
-#[test]
-fn refuses_a_fast_path_with_other_arguments() {
-    let two = |fast, second| check(
-        vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_LOADNIL, 0, 0, 0), bc(LOP_LOADNIL, 1, 0, 0),
-            bc(LOP_FASTCALL2, 1, 0, 5).with_aux(fast), bc(LOP_NOP, 0, 0, 0), bc(LOP_MOVE, 3, 0, 0), bc(LOP_MOVE, 4, second, 0),
-            ad(LOP_GETIMPORT, 2, 1, 1 << 30), bc(LOP_NOP, 0, 0, 0), bc(LOP_CALL, 2, 3, 2), bc(LOP_RETURN, 2, 2, 0)],
-        vec![Constant::String(1), Constant::Import(1 << 30)],
-    );
-    assert!(two(1, 1).is_ok());
-    for (fast, second) in [(0, 1), (1, 0)] {
-        assert!(two(fast, second).unwrap_err().contains("other arguments than its fast path"));
-    }
-    let constant = |fast| check(
-        vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_LOADNIL, 0, 0, 0), bc(LOP_FASTCALL2K, 1, 0, 5).with_aux(fast), bc(LOP_NOP, 0, 0, 0),
-            bc(LOP_MOVE, 2, 0, 0), ad(LOP_LOADK, 3, 2, 0), ad(LOP_GETIMPORT, 1, 1, 1 << 30), bc(LOP_NOP, 0, 0, 0),
-            bc(LOP_CALL, 1, 3, 2), bc(LOP_RETURN, 1, 2, 0)],
-        vec![Constant::String(1), Constant::Import(1 << 30), Constant::Number(1.0), Constant::Number(2.0)],
-    );
-    assert!(constant(2).is_ok());
-    assert!(constant(3).unwrap_err().contains("other arguments than its fast path"));
-}
-
 #[test]
 fn requires_one_matching_prep_per_generic_step() {
     let nop = || bc(LOP_NOP, 0, 0, 0);

@@ -254,10 +254,17 @@ impl Builder<'_, '_> {
         self.work.holds.get(local.index()).copied().unwrap_or(NO_FUNCTION)
     }
 
-    /// The prototype every call through this expression runs.
+    /// What every call through this expression runs. A closure can store
+    /// another function into a variable that it shares.
+    pub(super) fn called_by(&self, callee: Id) -> FnId {
+        match self.tree.expr(callee) {
+            Expr::Local(local) if !self.tree.locals[local.index()].shared => self.held(local),
+            _ => NO_FUNCTION,
+        }
+    }
+
     pub(super) fn known(&self, callee: Id) -> Option<ProtoId> {
-        let Expr::Local(local) = self.tree.expr(callee) else { return None };
-        match self.held(local) {
+        match self.called_by(callee) {
             NO_FUNCTION | hints::EMPTY_TABLE | CLASS => None,
             function => Some(ProtoId(self.tree.functions[function.index()].proto)),
         }

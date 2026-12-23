@@ -336,21 +336,22 @@ fn a_library_call_reads_its_operands_in_place() {
 /// `FASTCALL1 r0; MOVE r3 r1; ...` copies another register than it reads.
 #[test]
 fn an_odd_fallback_is_a_plain_call() {
-    let code = |argument| {
-        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3), argument];
+    let code = |more: &[Word]| {
+        let mut code = vec![bc(LOP_FASTCALL1, 18, 0, 3 + more.len() as u8), bc(LOP_MOVE, 3, 0, 0)];
+        code.extend(more);
         code.extend(aux(ad(LOP_GETGLOBAL, 2, 0), 0));
         code.extend([bc(LOP_CALL, 2, 2, 2), bc(LOP_RETURN, 2, 2, 0)]);
         program_of(2, code, vec![Constant::String(1), Constant::String(2)])
     };
-    check(&code(bc(LOP_MOVE, 3, 0, 0)), |ir| {
+    check(&code(&[]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!((ir.op(call).builtin, ir.operands(call)[1]), (Some(18), ValueId(0)));
     })
     .unwrap();
-    check(&code(bc(LOP_NOT, 3, 0, 0)), |ir| {
+    check(&code(&[bc(LOP_MOVE, 4, 1, 0)]), |ir| {
         let call = ops(ir, LOP_CALL).next().unwrap();
         assert_eq!(ir.op(call).builtin, None);
-        assert_eq!(ops(ir, LOP_NOT).count(), 1);
+        assert_eq!(ops(ir, LOP_MOVE).count(), 2);
     })
     .unwrap();
 }
