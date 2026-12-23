@@ -131,7 +131,7 @@ impl Build {
 
     pub fn method(&self, object: Id, name: &str, args: &[Id]) -> Id {
         let (args, name) = (self.list(args), self.text(name));
-        self.add(Expr::Method { object, name, args: args.start, count: args.len as u16 })
+        self.add(Expr::Method { object, name, args: args.start, count: args.len as u16, restored: false })
     }
 
     pub fn one(&self, value: Id) -> Id {
@@ -217,7 +217,7 @@ impl Build {
         let tree = &mut self.0.borrow_mut().tree;
         for &(statement, line) in lines {
             tree.stmts.push(statement);
-            tree.stmt_lines.push(Lines::at(line));
+            tree.stmt_lines.push(Row { own: Lines::at(line), ..Row::default() });
         }
         List { start: (tree.stmts.len() - lines.len()) as u32, len: lines.len() as u32 }
     }
@@ -266,10 +266,9 @@ impl Build {
         }
         tree.functions[0].body = body;
         // As a chunk without line information comes.
-        let known = tree.expr_lines.iter().map(|lines| lines.own).chain(tree.stmt_lines.iter().copied()).any(Lines::known);
+        let known = tree.expr_lines.iter().map(|lines| lines.own).chain(tree.stmt_lines.iter().map(|row| row.own)).any(Lines::known);
         if !known && tree.arms.iter().all(|arm| arm.line == 0) {
             tree.expr_lines.clear();
-            tree.stmt_lines.clear();
         }
         tree.reached();
     }

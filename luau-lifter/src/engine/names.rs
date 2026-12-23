@@ -678,6 +678,7 @@ impl Values for Namer<'_> {
                 _ => Is::Table,
             },
             Expr::VarArg => Is::Rest,
+            Expr::Vector(_) => Is::Vector,
             Expr::Unary { op: Unary::Length, value } => Is::Length(value),
             Expr::Binary { op, left, right } => Is::Binary(op, left, right),
             Expr::And(list) => Is::And(*self.tree.list(list).last().expect("two operands or more")),

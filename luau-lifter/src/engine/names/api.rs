@@ -225,7 +225,7 @@ fn buffer_arguments(member: Word) -> &'static [Word] {
 /// What a method with several results gives.
 pub(super) fn method_results(method: Word) -> &'static [Word] {
     match method {
-        w::ToOrientation | w::ToEulerAnglesYXZ | w::ToEulerAnglesXYZ | w::ToEulerAngles => &[w::rx, w::ry, w::rz],
+        w::ToOrientation | w::ToEulerAnglesYXZ | w::ToEulerAnglesXYZ | w::ToEulerAngles | w::toEulerAnglesYXZ | w::toEulerAnglesXYZ => &[w::rx, w::ry, w::rz],
         w::ToHSV => &[w::hue, w::saturation, w::value],
         w::ToAxisAngle => &[w::axis, w::angle],
         w::GetComponents | w::components => {

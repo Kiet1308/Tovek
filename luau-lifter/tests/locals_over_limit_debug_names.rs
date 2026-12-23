@@ -89,3 +89,12 @@ fn a_function_called_where_it_is_made_goes_with_its_block() {
     assert_eq!(source.matches(" -- inferred equivalent call").count(), 210, "{source}");
     assert!(source.contains("\tfn(fn2)\n\tfn(fn2(v, 208)) -- inferred equivalent call\nend\n"), "{source}");
 }
+
+/// Two variables one after the other had one register, below a call of 62
+/// arguments and beside 191 parameters. Both in scope to the end would need one
+/// register more than Luau has. Built with `-O1 -g2`.
+#[test]
+fn variables_leave_room_for_the_registers_of_a_call() {
+    let source = decompile(include_bytes!("fixtures/registers_over_limit.luaubc"));
+    assert!(source.contains("\tdo\n\t\tlocal x = t[1]\n"), "{source}");
+}

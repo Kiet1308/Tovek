@@ -231,3 +231,98 @@ def compare_ast(source, output, *, token_pair_budget=4_000_000):
             "exact_name_recovery_lower_bound": exact / len(left_names) if left_names else None,
             "bindings": aligned,
             "type_syntax_equal": left_types == right_types}
+
+
+def outline(root):
+    """(tokens, variable names) of a syntax tree, style normalized: one token
+    for each node with its place in its parent and its operator, constant or
+    field name. A variable is `("binding", place, number)`."""
+    tree, names, _ = canonicalize(root, statement_style=True, compound_style=True)
+    out = []
+
+    def visit(value, place):
+        if isinstance(value, list):
+            for item in value:
+                visit(item, place)
+            return
+        kind = value["type"]
+        if kind == "AstExprLocal":
+            return visit(value["local"], place)
+        if kind == "Binding":
+            out.append(("binding", place, value["id"]))
+            return
+        inner = {key: item for key, item in sorted(value.items()) if key != "type"}
+        out.append((kind, place, *(json.dumps(item) for item in inner.values() if not isinstance(item, (dict, list)))))
+        for key, item in inner.items():
+            if isinstance(item, dict) or isinstance(item, list) and all(isinstance(part, dict) for part in item):
+                visit(item, key)
+            elif isinstance(item, list):  # the texts of an interpolated string
+                out.append((key, json.dumps(item)))
+        if kind in ("AstStatBlock", "AstExprCall", "AstExprTable"):
+            out.append(("end", kind))
+
+    visit(tree, "")
+    return out, names
+
+
+def common_subsequence(a, b):
+    """The index pairs of a longest common subsequence. Bit j of a row (a big
+    integer) is 0 where the subsequence grows with b[j] (Hyyro 2004): 100,000
+    against 100,000 tokens takes seconds. Every `step`-th row is kept, and the
+    walk back computes the rows between again."""
+    wanted, places = set(a), collections.defaultdict(lambda: bytearray(len(b) // 8 + 1))
+    for j, token in enumerate(b):
+        if token in wanted:
+            places[token][j >> 3] |= 1 << (j & 7)
+    masks = {token: int.from_bytes(bits, "little") for token, bits in places.items()}
+    full, step = (1 << len(b)) - 1, max(1, int(len(a) ** 0.5))
+
+    def rows(start, row):
+        for token in a[start:start + step]:
+            hit = row & masks.get(token, 0)
+            row = ((row + hit) | (row - hit)) & full
+            yield row
+
+    marks = [full]
+    for start in range(0, len(a), step):
+        for row in rows(start, marks[-1]):
+            pass
+        marks.append(row)
+    pairs, j = [], len(b)
+    for block in reversed(range(len(marks) - 1)):
+        kept = [marks[block], *rows(block * step, marks[block])]
+        i = len(kept) - 1
+        while i and j:
+            if kept[i] >> (j - 1) & 1:
+                j -= 1
+            elif not kept[i - 1] >> (j - 1) & 1:
+                i -= 1
+            else:
+                i, j = i - 1, j - 1
+                pairs.append((block * step + i, j))
+    return pairs[::-1]
+
+
+def likeness(source, output):
+    """How alike two syntax trees are, each 0..1:
+    * `struct`: the share of tokens both have in the same order. A variable
+      counts where it stands for the same variable all along.
+    * `names`: F1 of equal names. Each variable of the output is paired with
+      the source variable it shares most places with, one to one. None for a
+      source without variables.
+    * `paired`: the share of source variables that found a partner."""
+    (a, a_names), (b, b_names) = outline(source), outline(output)
+    plain = lambda tokens: [token[:2] if token[0] == "binding" else token for token in tokens]
+    matched = [(a[i], b[j]) for i, j in common_subsequence(plain(a), plain(b))]
+    uses = collections.Counter((x[2], y[2]) for x, y in matched if x[0] == "binding")
+    partner, taken = {}, set()
+    for (i, j), _ in sorted(uses.items(), key=lambda item: (-item[1], item[0])):
+        if i not in partner and j not in taken:
+            partner[i] = j
+            taken.add(j)
+    same = sum(x[0] != "binding" or partner.get(x[2]) == y[2] for x, y in matched)
+    declared = [sum(name != "_" for name in names.values()) for names in (a_names, b_names)]
+    equal = sum(a_names[i].lower() == b_names[j].lower() != "_" for i, j in partner.items())
+    return dict(struct=2 * same / (len(a) + len(b)),
+                names=2 * equal / sum(declared) if declared[0] else None,
+                paired=len(partner) / len(a_names) if a_names else None)

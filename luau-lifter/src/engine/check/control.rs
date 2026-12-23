@@ -293,6 +293,8 @@ impl Checker<'_, '_> {
     fn close_scope(&mut self) {
         let Frame { scope, base, line, far, since, .. } = self.work.frames.pop().expect("a scope");
         self.forget(scope);
+        // Nothing behind it reads what was in there.
+        self.row.broken = true;
         let top = self.top();
         *top = Frame { base, line, far, since, ..*top };
     }
@@ -357,6 +359,7 @@ impl Checker<'_, '_> {
         }
         self.stand_at(at);
         self.cover(at);
+        self.begin_row(OpId(block.ops.start));
         let last = OpId(block.ops.end - 1);
         for op in block.ops.range() {
             let id = OpId(op as u32);
@@ -364,18 +367,16 @@ impl Checker<'_, '_> {
                 self.at = id;
                 self.begin(id)?;
             }
-            let says = match self.plan.acts[op] {
-                Act::Nothing | Act::Place | Act::Forward => false,
-                // One without a variable stands where it is read.
-                Act::Literal(literal) | Act::Entry(literal) => self.plan.literals.get(literal.index()).is_none_or(|literal| {
-                    self.plan.variable[self.ir.op(literal.table).writes.start as usize].known()
-                }),
-                _ => true,
-            };
-            if says {
-                self.at = id;
-                self.may_stand(id)?;
-                self.statement(id)?;
+            match self.plan.acts[op] {
+                Act::Nothing | Act::Forward => {}
+                Act::Place => self.gather(id),
+                act => {
+                    if let Act::Literal(_) | Act::Entry(_) = act {
+                        self.gather(id);
+                    }
+                    (self.at, self.here) = (id, id);
+                    self.statement(id)?;
+                }
             }
             if self.shares {
                 self.passes(id)?;
@@ -385,6 +386,7 @@ impl Checker<'_, '_> {
                 self.end_scopes();
             }
         }
+        self.here = last;
         let next = self.end(at, last)?;
         self.at = self.at.max(last);
         self.end_scopes();
@@ -440,7 +442,7 @@ impl Checker<'_, '_> {
 
     /// No statement can stand in the condition of a loop. That of a `repeat`
     /// can have some above it in its block, if nothing jumps to the condition.
-    fn may_stand(&mut self, op: OpId) -> Proof {
+    pub(super) fn may_stand(&mut self, op: OpId) -> Proof {
         match self.work.rounds.last() {
             Some(
                 &Round { stage: Stage::Test | Stage::Tested, .. } | &Round { stage: Stage::Until, continued: true, .. },
@@ -544,7 +546,7 @@ impl Checker<'_, '_> {
         }
         self.next_loop += 1;
         self.depth = 0;
-        self.run(header)?;
+        self.perform(header)?;
         let exit = self.onward(lasting.latch.0 + 1);
         self.go(EdgeId(out), exit, ValueId::NONE)?;
         self.open_loop(lasting)?;
@@ -610,7 +612,7 @@ impl Checker<'_, '_> {
                 self.may_stand(last)?;
                 self.closed_cells(last)?;
                 self.depth = 0;
-                self.run(last)?;
+                self.perform(last)?;
                 self.goes_to(NONE);
                 self.top().over = true;
                 Ok(at + 1)
