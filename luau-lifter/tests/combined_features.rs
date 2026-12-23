@@ -192,3 +192,12 @@ fn an_empty_arm_leads_to_the_return_behind_it() {
     let source = output(include_bytes!("fixtures/combined_empty_arms_before_a_return.luaubc"));
     assert!(source.contains("\tif value and not low and not high then\n\t\tif first then\n"), "{source}");
 }
+
+/// -O2 -g0. `v = second() if v then return v end`: the test stored the value,
+/// so the `return` reads the variable and calls nothing again.
+#[test]
+fn a_return_reads_what_its_test_stored() {
+    let source = output(include_bytes!("fixtures/combined_return_of_a_kept_choice.luaubc"));
+    assert_eq!(source.matches("second()").count(), 1, "{source}");
+    assert!(source.contains("\t\t\tif v then\n\t\t\t\treturn v\n"), "{source}");
+}

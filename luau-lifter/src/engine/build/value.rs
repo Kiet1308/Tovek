@@ -43,7 +43,11 @@ impl Builder<'_, '_> {
         match self.tree.expr(id) {
             leaf @ (Expr::Nil | Expr::True | Expr::False | Expr::Number(_) | Expr::Integer(_) | Expr::String(_)
             | Expr::Vector(_) | Expr::Local(_) | Expr::Global(_)) => self.tree.leaf(leaf),
-            _ => id,
+            // Written again it would run again.
+            _ => {
+                self.fail(self.op, "an expression that is written twice");
+                id
+            }
         }
     }
 

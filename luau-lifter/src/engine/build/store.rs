@@ -420,9 +420,14 @@ impl Builder<'_, '_> {
             return List::EMPTY;
         };
         let base = self.work.list.len();
+        // The test may have stored what it chose.
+        let stored = if test.known() { self.kept(test).map(|kept| kept.0) } else { None };
         for &read in self.plan.operands(ir.op(id)) {
             let mut value = read;
             for &edge in way[..steps].iter().rev() {
+                if Some(value) == stored {
+                    break;
+                }
                 if matches!(ir.value(value).definition, Definition::Join { block, .. } if block == ir.edges[edge.index()].target) {
                     value = ir.input(value, edge);
                 }
