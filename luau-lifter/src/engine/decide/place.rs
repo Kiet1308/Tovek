@@ -142,7 +142,9 @@ impl Walk<'_, '_> {
                 return None;
             }
             let asked = Asked { maker, end, reader, value, from };
-            return self.reads_well(&asked, waits).then_some(false);
+            // Whether a value says what it is takes the longest to find out.
+            let named = ir.op(maker).closure.known();
+            return (self.reads_well(&asked, waits) && (named || !self.has_name(value))).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
@@ -300,8 +302,7 @@ impl Walk<'_, '_> {
             return self.named_by_reader(maker, reader);
         }
         // `return (f())` makes the reader stop.
-        if self.has_name(value)
-            || self.takes_parentheses(maker, reader)
+        if self.takes_parentheses(maker, reader)
             || ir.op(reader).code == LOP_RETURN && self.gives_many(From::Op(maker))
         {
             return false;
