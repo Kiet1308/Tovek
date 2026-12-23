@@ -66,10 +66,10 @@ fn a_statement_that_goes_on_below_says_it_above() {
             "helper(3, function(){SITE}\n\tf()\n\thelper(2){SITE}\nend)\n\nrun(function()\n\tf()\n\thelper(2){SITE}\nend)"
         )
     );
-    let entries = |b: &Build| b.record(&["a", "b", "c", "d", "e"].map(|name| (name, b.restored("helper", &[]))));
+    let entries = |b: &Build| b.record(&["a", "b", "c", "d", "e", "f", "g", "h"].map(|name| (name, b.restored("helper", &[]))));
     let hugged = program(|b| vec![b.run(b.restored("helper", &[b.number(4.0), entries(b)]))]);
     assert!(hugged.starts_with(&format!("helper(4, {{{SITE}\n\ta = helper(),{SITE}\n")), "{hugged}");
-    assert_eq!(hugged.matches(SITE).count(), 6);
+    assert_eq!(hugged.matches(SITE).count(), 9);
     // In front of the comment, which would hide it.
     let bracket = program(|b| {
         let called = b.or(&[b.global("f"), b.global("g")]);
@@ -86,10 +86,11 @@ fn a_call_in_a_string_says_it_at_the_end() {
         let string = |b: &Build| b.one(b.method(b.string("a%*"), "format", &[b.one(b.restored("helper", &[]))]));
         let one = || b.number(1.0);
         let call = b.one(b.restored("helper", &[]));
-        let entries = [("a", string(b)), ("b", one()), ("c", call), ("d", one()), ("e", one())];
+        let more = ["d", "e", "f", "g", "h"].map(|name| (name, one()));
+        let entries = [&[("a", string(b)), ("b", one()), ("c", call)], &more[..]].concat();
         vec![b.assign(&[b.global("x")], &[b.record(&entries)])]
     });
-    let expected = "x = {\n\ta = `a{helper()}`,SITE\n\tb = 1,\n\tc = helper(),SITE\n\td = 1,\n\te = 1,\n}";
+    let expected = "x = {\n\ta = `a{helper()}`,SITE\n\tb = 1,\n\tc = helper(),SITE\n\td = 1,\n\te = 1,\n\tf = 1,\n\tg = 1,\n\th = 1,\n}";
     assert_eq!(lines, expected.replace("SITE", SITE));
     let text = program(|b| {
         let call = b.one(b.restored("helper", &[]));

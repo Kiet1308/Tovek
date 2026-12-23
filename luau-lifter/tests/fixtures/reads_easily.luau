@@ -101,4 +101,13 @@ function M.shown(label, state)
 	label.BackgroundTransparency = if state:GetAttribute("Highlight") then state:GetAttribute("Shade") else 1
 end
 
+function M.region(regions, at)
+	for _, region in regions do
+		if region.base <= at and at < region.base + region.size then
+			return region
+		end
+	end
+	return if at < regions[1].base or regions[#regions].base <= at then nil else regions[1]
+end
+
 return M

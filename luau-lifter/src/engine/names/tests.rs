@@ -335,6 +335,20 @@ fn a_tween_needs_its_service() {
     check("local a = Effects:Create(x, y, z) print(a)", "result");
 }
 
+/// What a function calls itself with: a part of what it has, or a step further.
+#[test]
+fn a_parameter_a_function_passes_on_to_itself() {
+    check_all(&[
+        ("local function f(a, b) if a.left and b ~= 0 then f(a.left, b - 1) end end f()", "f node depth"),
+        ("local function f(a) for _, b in a.children do f(b) end end f()", "f node _ child"),
+        ("local function f(a) return a == 0 and 1 or f(a - 1) * 2 end f()", "f n"),
+        ("local function f(a, b) print(a[b]) f(a, b + 1) end f()", "f list index"),
+        // The way up, and what a caller knows better.
+        ("local function f(a) return a:IsA(\"Tool\") or f(a.Parent) end f()", "f tool"),
+        ("local function f(a) f(a.next) end f(x.Entry)", "f entry"),
+    ]);
+}
+
 #[test]
 fn several_results() {
     check_all(&[
@@ -442,6 +456,14 @@ fn tables_are_named_by_what_is_in_them() {
         ("local a = { Red = x.RedGradient, Blue = x.BlueGradient } print(a)", "gradients"),
         ("local a = { Red = x.RedGradient, Blue = x.Blue } print(a)", "v"),
         ("local a = {} for b in x do a[1] = b.Enabled a[2] = b.Enabled end print(a)", "list k"),
+        // Only read, or only passed on: what is written there is all of it.
+        ("local a = { Speed = 5, Color = Color3.new(1, 0, 0) } print(a.Speed)", "config"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.play(y, a)", "options"),
+        ("local a = { Speed = 5, Kind = Enum.Font.Arial } x.merge(a, y)", "v"),
+        ("local a = { Speed = 5, Kind = y.Kind } x.play(y, a)", "v"),
+        ("local a = { x = 1, y = f() } React.createElement(\"Frame\", a)", "props"),
+        // Where it goes in is no thing, and what is looked for in it is one.
+        ("local function f(a, b) table.insert(x.Parts, a, b) return table.find(x.Parts, b) end f()", "f index part"),
         // What is taken out says what was put in.
         ("local a = { 1, 2 } for _, b in a do x:FindFirstChild(b) end", "childNames _ childName"),
         ("local a = f() local b = a[1] x.Icon = b print(b)", "icons icon"),
@@ -694,6 +716,23 @@ fn guesses_never_hide_each_other() {
     check("do local a = x.Part print(a) end local b = y.Part print(b)", "part part");
     check("local a, b, c = M.Color, N.Color, O.Color print(a, b, c)", "Color color color2");
     check("local a, b, c = f() print(a, b, c) do local d = g() print(d) end local e = h() print(e)", "v v2 v3 result result");
+}
+
+/// A function that never reads the variable around it has its own names.
+#[test]
+fn a_function_starts_its_names_anew() {
+    check("local a = x.Part local function f() local b = y.Part print(b) end print(f, a)", "part f part");
+    check("local a = x.Part local function f(b) print(b:IsA(\"BasePart\")) end print(f, a)", "part f part");
+    // It reads that before, or behind, or in a function of its own.
+    for source in [
+        "local a = x.Part local function f() print(a) local b = y.Part print(b) end print(f)",
+        "local a = x.Part local function f() do local b = y.Part print(b) end print(a) end print(f)",
+        "local a = x.Part local function f() g(function() print(a) end) local b = y.Part print(b) end print(f)",
+    ] {
+        check(source, "part f part2");
+    }
+    // The name of a function means the function everywhere.
+    check("local function clone(a) print(a) end local function f() local b = x:Clone() print(b) end print(f)", "clone p f clone2");
 }
 
 #[test]

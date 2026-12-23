@@ -17,7 +17,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, Values},
     pool::{COUNTED, GENERATED, Pool, Sparse, Word},
-    uses::{Declared, Home},
+    uses::{self, Declared, Home},
     vocabulary as w, words,
 };
 use crate::engine::tree::{FnId, Id, Local, NONE, Text};
@@ -262,16 +262,23 @@ impl Speller<'_, '_> {
             return false;
         }
         if name.holder != 0 {
-            let uses = self.namer.census.uses(Local(name.holder - 1));
-            let hidden = uses
-                .get(uses.partition_point(|used| used.at < binding.visible))
-                .is_none_or(|used| used.at > binding.end);
-            // The object a method makes is `self` where nothing reads its own.
             let holder = self.namer.binding(Local(name.holder - 1));
+            let uses = self.namer.census.uses(Local(name.holder - 1));
+            let unused = |from, to| uses.get(uses.partition_point(|used| used.at < from)).is_none_or(|used| used.at > to);
+            // The object a method makes is `self` where nothing reads its own.
             let idle = uses.is_empty()
                 && holder.home == Home::Parameter(0)
                 && self.namer.on.receivers[holder.function as usize] == Receiver::Method;
-            if !(recorded || idle) || !hidden {
+            // A function that never reads the variable around it may have one of
+            // its own. The name of a function always means that.
+            let within = &self.namer.census.functions[binding.function as usize];
+            let own = || {
+                !self.unique
+                    && holder.function != binding.function
+                    && !holder.has(uses::FUNCTION)
+                    && unused(within.visible, within.end)
+            };
+            if !((recorded || idle) && unused(binding.visible, binding.end) || own()) {
                 return false;
             }
         }

@@ -206,6 +206,15 @@ fn arguments_keep_their_lines() {
             vec![(b.run(b.parts(b.on(1, call), &[(0, 1), (1, line)])).0, 1)]
         })
     };
+    // One short entry is not worth three lines, whatever the source had.
+    let entries = |names: &[&str]| {
+        value(|b| {
+            let entry = |(at, name): (usize, &&str)| Item { key: Key::Name(b.text(name)), value: b.global("x"), line: 2 + at as u32 };
+            b.on(1, b.items(&names.iter().enumerate().map(entry).collect::<Vec<_>>()))
+        })
+    };
+    assert_eq!(entries(&["a"]), "{ a = x }");
+    assert_eq!(entries(&["a", "b"]), "{\n\ta = x,\n\tb = x,\n}");
     // The next one starts beside the bracket of this one, which leaves the
     // table in it the line it has.
     let beside = value(|b| {
@@ -235,7 +244,8 @@ fn arguments_keep_their_lines() {
     });
     assert_eq!(function, "f(x, function()\n\tg()\nend)");
     assert_eq!(after_function(3), "f(function()\n\tg()\nend, x)");
-    assert!(after_function(4).starts_with("f(\n\tfunction()\n"));
+    // As `setmetatable({ ... }, Class)`, though it had a line of its own.
+    assert_eq!(after_function(4), after_function(3));
 }
 
 /// `object:Method()` where the object was made on a line above.

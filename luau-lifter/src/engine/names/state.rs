@@ -4,14 +4,14 @@
 //! a search found. A table is named by what is put into it.
 
 use super::{
-    Agreed, Best, Namer,
+    Agreed, Best, Namer, SETTLED,
     learned::HOW_MADE,
     own::{self, Is, Values},
     pool::{CAPITALIZED, GENERATED, Own, Pool, Word},
     uses::{self, BREAKS, DECLARED, Home, Kind, LOOP, NEGATED, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, Local, NONE, Stmt, Unary};
+use crate::engine::tree::{Binary, Expr, FnId, Id, Item, Key, List, Local, NONE, Stmt, Unary};
 
 /// Only the same source of time can tell how long something took.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -493,7 +493,14 @@ impl Namer<'_> {
                 } else if is(right) {
                     Some(binary(op, false, left))
                 } else {
-                    None
+                    // `x + a + b`
+                    let mut first = left;
+                    while let Expr::Binary { op: Binary::Add | Binary::Sub, left, .. } = self.bare(first)
+                        && matches!(op, Binary::Add | Binary::Sub)
+                    {
+                        first = left;
+                    }
+                    (first != left && is(first)).then_some(Step::Add(left))
                 }
             }
             Expr::Unary { op: Unary::Minus, value } if is(value) => Some(Step::Same),
@@ -608,7 +615,7 @@ impl Namer<'_> {
                         self.local(value).is_some_and(|value| matches!(self.name(value).0, w::dt | w::deltaTime))
                             || matches!(self.callee(value), Some((w::task | w::NOTHING, w::wait)))
                     });
-                best.offer(if frames { w::elapsed } else { w::sum }, if zeros != 0 { 61 } else { 40 });
+                best.offer(if frames { w::elapsed } else { w::sum }, if zeros != 0 { 61 } else { SETTLED - 1 });
             }
         }
         if joins != 0 && only(joins + strings) {
@@ -948,13 +955,26 @@ impl Namer<'_> {
         {
             best.offer(w::SELF, 59);
         }
-        // A record that changes.
-        if !functions
-            && items.len() > 1
-            && binding.has(any(&[Kind::FieldSet]))
-            && items.iter().all(|item| matches!(item.key, Key::Name(_)))
-        {
-            best.offer(w::state, 26);
+        // A record that changes, one that is only read, and one that is only
+        // passed on. The last two hold what is written there.
+        if !functions && items.len() > 1 && items.iter().all(|item| matches!(item.key, Key::Name(_))) {
+            let only = |kind: Kind| !binding.has_other_than(any(&[Kind::Set, kind])) && binding.has(any(&[kind]));
+            if binding.has(any(&[Kind::FieldSet])) {
+                best.offer(w::state, 26);
+            } else if only(Kind::Field) && items.iter().all(|item| self.is_fixed(item.value, 0)) {
+                best.offer(w::config, 25);
+            } else if only(Kind::Argument)
+                && uses.iter().filter(|used| used.kind == Kind::Argument).all(|used| {
+                    // What comes first is what the call is about.
+                    (used.slot != 0 || self.arguments(used.node).len() == 1)
+                        && self.callee(used.node).is_none_or(|(library, name)| {
+                            !words::builtin(if library == w::NOTHING { name } else { library })
+                        })
+                })
+                && items.iter().all(|item| self.is_fixed(item.value, 0))
+            {
+                best.offer(w::options, 24);
+            }
         }
         // `{ __mode = "k" }` is a metatable and no class.
         if (functions || empty) && self.is_class(local) || empty && binding.has(any(&[Kind::Receiver])) {
@@ -971,6 +991,23 @@ impl Namer<'_> {
             best.offer(w::assetIds, 35);
         }
         self.filled(local, items, best);
+    }
+
+    /// Whether a value is all there is of it: `0.5`, `Enum.Font.Arial`,
+    /// `Color3.new(1, 0, 0)`, `{ 1, 2 }`.
+    fn is_fixed(&self, value: Id, depth: u32) -> bool {
+        let fixed = |value: Id| depth < 4 && self.is_fixed(value, depth + 1);
+        match self.bare(value) {
+            Expr::Vector(_) | Expr::Nil => true,
+            Expr::Unary { value, .. } | Expr::Field { base: value, .. } => fixed(value),
+            Expr::Global(name) => self.source.bytes(name).first().is_some_and(u8::is_ascii_uppercase) || self.source.bytes(name) == b"math",
+            Expr::Binary { left, right, .. } => fixed(left) && fixed(right),
+            Expr::Call { callee, args, count, .. } => {
+                fixed(callee) && self.tree.list(List { start: args, len: count.into() }).iter().all(|&value| fixed(value))
+            }
+            Expr::Table { items } => self.tree.items[items.range()].iter().all(|item| fixed(item.value)),
+            _ => self.is_constant(value),
+        }
     }
 
     /// `return { Penalty = class }`.
@@ -1165,7 +1202,9 @@ impl Namer<'_> {
                     let Expr::Index { key, .. } = self.tree.expr(used.node) else { continue };
                     let counts = match self.bare(key) {
                         Expr::Number(_) => true,
-                        Expr::Local(key) => matches!(self.binding(key).home, Home::Counter(_)),
+                        Expr::Local(key) => {
+                            matches!(self.binding(key).home, Home::Counter(_)) || self.name(key).0 == w::index
+                        }
                         // `list[at + 1]`
                         Expr::Binary { op, .. } => op > Binary::Concat,
                         _ => false,

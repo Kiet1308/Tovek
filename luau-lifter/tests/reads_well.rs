@@ -36,7 +36,7 @@ fn one_thing_has_one_name() {
 #[test]
 fn tables_look_as_they_are_written() {
     let source = text(include_bytes!("fixtures/reads_well.luaubc"));
-    has(&source, ".name = name\n\tv3.size = size\n");
+    has(&source, "\tv.name = name\n\tv.size = size\n");
     has(&source, "= { 0.5, 1, 2 }\n");
 }
 
