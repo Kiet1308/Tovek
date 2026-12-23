@@ -440,7 +440,7 @@ pub(in crate::engine) fn decide(
         }
     }
     work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
-    limits::scopes(ir, &work.operands, &work.variables, &work.ranges, &mut plan)?;
+    limits::scopes(ir, style, &work.operands, &work.variables, &work.ranges, &mut plan)?;
     plan.make_flags();
     Ok(plan)
 }
