@@ -39,7 +39,8 @@ every script compiled with full debug info, to the engine of V2; that one is gon
   sums, last values and lists have names of their own.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
-- Folded vectors stand where they are used instead of in a `createVector` at the top.
+- In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
+  `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one
   object where the bytecode does, and tables of the same size, so `==` and `pairs` agree.
 - The decompiler on the website is 1.8 MB, from 6.6 MB.

@@ -8,7 +8,7 @@ Tovek V3 has one engine for every function. The Beta gave about a tenth of the f
 - Functions that no code creates any more, because the compiler dropped the branch around them, are printed too.
 - More parameters are called `self`, or after the field they are stored in. Counters, sums, last values and lists have names of their own.
 - The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no parentheses around them any more.
-- A folded vector stands where it is used, not in a `createVector` at the top of the script.
+- In bytecode that is not Roblox's, a folded vector stands where it is used, not in a `createVector` at the top of the script.
 - Compiled again at the levels of its input, the output makes a new function or one object where the script did, and tables of the same size. So `==` between functions and the order of `pairs` agree.
 - Calls that the VM had rewritten while the script ran (`CMPPROTO`) come out as the calls they were.
 
