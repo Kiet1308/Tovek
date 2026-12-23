@@ -731,11 +731,9 @@ impl<'a> Ir<'a> {
     pub fn copies_operand(&self, id: OpId, index: usize) -> bool {
         let op = self.op(id);
         match op.code {
-            // The fast path of a library call reads a variable in place.
-            LOP_CALL if op.builtin.is_some() && index != 0 => {
-                let base = self.word(id).a;
-                usize::from(self.value(self.operands(id)[index]).reg.0) == usize::from(base) + index
-            }
+            // The fast path of a library call with so few arguments reads a
+            // variable in place, also where this code has a copy of it.
+            LOP_CALL if op.builtin.is_some() && op.reads.len() <= 4 && !op.consumes.known() => index == 0,
             LOP_CALL | LOP_CONCAT => true,
             LOP_NAMECALL | LOP_SETLIST => index != 0,
             LOP_RETURN => op.reads.len() > 1 || op.consumes.known(),
