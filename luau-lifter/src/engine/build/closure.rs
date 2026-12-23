@@ -140,10 +140,6 @@ impl Builder<'_, '_> {
         let found = match callee {
             Callee::Made(pc) if call.member.is_some() => self.member(self.function, pc, call.helper),
             Callee::Made(pc) => self.made(self.function, pc),
-            Callee::Own => {
-                let own = functions[self.function.index()];
-                self.made(own.parent, Pc(own.pc))
-            }
             Callee::Outer { home, pc } => {
                 let mut around = self.function;
                 loop {

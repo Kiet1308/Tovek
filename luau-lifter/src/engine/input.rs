@@ -1,11 +1,12 @@
-//! Only this module can admit a decoded chunk into the recovery pipeline.
+//! The way in: a script is read here, and refused if Luau could not have
+//! written it. No later stage looks for that again.
 
 mod graph;
 
 use super::{
     Limits, budget,
-    lab::stages::{Stage, timed},
     program::{Facts, facts},
+    stages::{Stage, timed},
 };
 use crate::{
     DecompileDiagnostic, DecompileFailure,

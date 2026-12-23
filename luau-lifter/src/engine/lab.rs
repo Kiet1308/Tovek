@@ -11,7 +11,6 @@ mod check;
 mod flow;
 mod names;
 mod ssa;
-pub(super) mod stages;
 mod values;
 
 struct Job<'a> {
