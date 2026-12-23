@@ -5,6 +5,7 @@
 
 use super::{variables::Variables, *};
 use crate::op_code::OpCode::*;
+use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// The variables Luau has room for.
 const ROOM: usize = 200;
@@ -15,6 +16,7 @@ const REGISTERS: usize = 255;
 /// to do with it.
 #[derive(Clone, Copy, Debug)]
 struct Life {
+    var: VarId,
     range: u32,
     start: OpId,
     end: OpId,
@@ -26,6 +28,7 @@ struct Life {
 /// `size`: how many registers its bytecode uses.
 pub(super) fn scopes(
     ir: &Ir<'_>,
+    style: Style,
     size: u8,
     operands: &Operands,
     variables: &Variables,
@@ -49,30 +52,79 @@ pub(super) fn scopes(
     lives.retain(|_| kept.next() == Some(true));
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
-    let mut held = vec![0usize; ranges.ranges.len()];
-    let mut by_range = lives.clone();
-    by_range.sort_by_key(|life| life.range);
-    let mut most = 0;
-    for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
-        plan.scopes.clear();
-        let over = crowded(&lives, ranges, &plan.scopes, &mut held);
-        if over + flags <= room {
-            return Ok(());
-        }
-        for own in by_range.chunk_by(|a, b| a.range == b.range) {
-            stretches(own, longest, &mut plan.scopes);
-        }
-        plan.scopes.sort_unstable_by_key(|scope| (scope.first, std::cmp::Reverse(scope.last)));
-        most = crowded(&lives, ranges, &plan.scopes, &mut held) + flags;
-        if most <= room {
-            return Ok(());
-        }
+    let mut most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
+    if most > room && style != Style::Readable {
+        share(&mut lives, operands, ranges.ranges.len(), plan);
+        most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
     }
     // Not all of them need a register: Luau works constants out.
-    if most <= ROOM {
+    if most <= room.max(ROOM) {
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
+}
+
+/// Find the blocks that are needed, shorter ones first, for no more than `room`
+/// variables at once. Gives how many there still are.
+fn fit(lives: &[Life], ranges: &Ranges, room: usize, plan: &mut Plan) -> usize {
+    let mut held = vec![0usize; ranges.ranges.len()];
+    let mut by_range = lives.to_vec();
+    by_range.sort_by_key(|life| life.range);
+    plan.scopes.clear();
+    let mut most = crowded(lives, ranges, &plan.scopes, &mut held);
+    for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
+        if most <= room {
+            break;
+        }
+        plan.scopes.clear();
+        for own in by_range.chunk_by(|a, b| a.range == b.range) {
+            stretches(own, longest, &mut plan.scopes);
+        }
+        plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
+        most = crowded(lives, ranges, &plan.scopes, &mut held);
+    }
+    most
+}
+
+/// No blocks part `b = f(a)`, `c = f(b)`, ...: there a variable takes over one
+/// that is read for the last time in its own statement or above. Closures may
+/// look at theirs later.
+fn share(lives: &mut Vec<Life>, operands: &Operands, ranges: usize, plan: &mut Plan) {
+    let mut held = vec![false; plan.vars.len()];
+    for (value, &var) in plan.variable.iter().enumerate().filter(|(_, var)| var.known()) {
+        held[var.index()] |= operands.captured[value] || plan.vars[var.index()].shared;
+    }
+    let mut own: Vec<VarId> = (0..plan.vars.len() as u32).map(VarId).collect();
+    // The lives that go on, with where the last variable in each began; by
+    // range those that can be taken over, the one that ends first on top.
+    let mut kept: Vec<(Life, OpId)> = Vec::with_capacity(lives.len());
+    let mut free = vec![BinaryHeap::new(); ranges];
+    for &life in &*lives {
+        let at = life.var.index();
+        let stored = matches!(plan.vars[at].home, Home::At(op) if plan.acts[op.index()] == Act::Store);
+        if held[at] || !stored {
+            kept.push((life, life.start));
+            continue;
+        }
+        let free = &mut free[life.range as usize];
+        let before = free.peek().map_or(kept.len(), |&Reverse((_, before))| before);
+        let before = match kept.get_mut(before) {
+            // Two results of one call are two variables.
+            Some((taken, since)) if taken.end <= life.start && *since < life.start => {
+                free.pop();
+                own[at] = taken.var;
+                (taken.end, *since) = (life.end, life.start);
+                before
+            }
+            _ => {
+                kept.push((life, life.start));
+                kept.len() - 1
+            }
+        };
+        free.push(Reverse((life.end, before)));
+    }
+    plan.variable.iter_mut().filter(|var| var.known()).for_each(|var| *var = own[var.index()]);
+    *lives = kept.into_iter().map(|(life, _)| life).collect();
 }
 
 /// Calls whose one result only has a name become calls for nothing. By
@@ -134,20 +186,25 @@ fn crowded(lives: &[Life], ranges: &Ranges, scopes: &[Scope], held: &mut [usize]
 /// others begin before it ends.
 fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
     let end = own.iter().map(|life| life.end).max().unwrap_or(OpId(0));
-    let mut at = 0;
-    while at < own.len() {
-        let first = &own[at];
-        let (mut last, mut next) = (first.end, at + 1);
-        let short = |life: &Life| {
-            let from = own.partition_point(|other| other.start <= life.start);
-            own.partition_point(|other| other.start <= life.end) - from < longest
-        };
-        let mut fits = first.movable && short(first);
-        while fits && let Some(life) = own.get(next).filter(|life| life.start <= last) {
-            fits = short(life);
-            last = last.max(life.end);
-            next += 1;
+    // Those behind that begin before all above them have ended go along into
+    // the block. For each: the first that does not, and where the block ends;
+    // and how many from there on live too long.
+    let mut along = vec![(0, OpId(0)); own.len()];
+    let mut long = vec![0; own.len() + 1];
+    for (at, life) in own.iter().enumerate().rev() {
+        let begun = |op: OpId| own.partition_point(|other| other.start <= op);
+        long[at] = long[at + 1] + usize::from(begun(life.end) - begun(life.start) >= longest);
+        let (mut next, mut last) = (at + 1, life.end);
+        while own.get(next).is_some_and(|life| life.start <= last) {
+            last = last.max(along[next].1);
+            next = along[next].0;
         }
+        along[at] = (next, last);
+    }
+    let mut at = 0;
+    while let Some(first) = own.get(at) {
+        let (next, last) = along[at];
+        let fits = first.movable && long[at] == long[next];
         // What stands last in its block ends with it anyway.
         if fits && last < end {
             scopes.push(Scope { first: first.start, last });
@@ -239,7 +296,7 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
                 (variables.range(at), op, ir.ops.get(op.index()).is_some_and(|op| op.form != Form::Step))
             }
         };
-        lives.push(Life { range, start, end: start, movable });
+        lives.push(Life { var: VarId(at as u32), range, start, end: start, movable });
     }
     let mut touch = |var: VarId, op: OpId| {
         if let Some(life) = lives.get_mut(var.index()) {
@@ -277,4 +334,47 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
         }
     }
     lives
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn life(var: u32, start: u32, end: u32) -> Life {
+        Life { var: VarId(var), range: 0, start: OpId(start), end: OpId(end), movable: true }
+    }
+
+    #[test]
+    fn a_block_holds_all_that_begins_before_it_ends() {
+        let mut scopes = Vec::new();
+        let own = [life(0, 1, 90), life(1, 2, 5), life(2, 4, 8), life(3, 9, 9), life(4, 20, 30), life(5, 30, 40)];
+        stretches(&own, 4, &mut scopes);
+        let scopes: Vec<_> = scopes.iter().map(|scope| (scope.first.0, scope.last.0)).collect();
+        assert_eq!(scopes, [(2, 8), (9, 9), (20, 40)]);
+    }
+
+    #[test]
+    fn a_variable_takes_over_one_that_its_own_statement_reads_last() {
+        let vars = [(0, 5), (5, 9), (5, 9), (9, 12)];
+        let mut plan = Plan {
+            variable: (0..4).map(VarId).collect(),
+            vars: (vars.iter().zip(0..))
+                .map(|(&(start, _), reg)| Var {
+                    home: Home::At(OpId(start)),
+                    reg: Reg(reg),
+                    range: RangeId::NONE,
+                    shared: false,
+                    invented: false,
+                })
+                .collect(),
+            acts: vec![Act::Store; 20],
+            ..Plan::default()
+        };
+        let operands = Operands { captured: vec![false; 4], ..Operands::default() };
+        let mut lives: Vec<_> = vars.iter().zip(0..).map(|(&(start, end), var)| life(var, start, end)).collect();
+        share(&mut lives, &operands, 1, &mut plan);
+        // Two results of one call stay two variables.
+        assert_eq!(plan.variable, [0, 0, 2, 0].map(VarId));
+        assert_eq!(lives.iter().map(|life| (life.start.0, life.end.0)).collect::<Vec<_>>(), [(0, 12), (5, 9)]);
+    }
 }
