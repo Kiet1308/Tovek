@@ -764,6 +764,8 @@ impl Builder<'_, '_> {
     }
 
     fn close_for(&mut self, header: OpId, start: usize, values: List) {
+        // What goes round has the line of the header.
+        self.seen = Lines::default();
         let mut span = self.lines(header);
         let inside = self.span_from(start);
         // Its `end` has a line of its own, unless all is on that of the header.
