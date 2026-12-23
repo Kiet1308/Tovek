@@ -578,22 +578,44 @@ impl Builder<'_, '_> {
         if whole { Ok(()) } else { Err(self.pc.fault("a constructor call taken apart")) }
     }
 
-    /// Nothing but its own stores and its call sees what CONSTRUCT makes: it may
-    /// be the object already.
+    /// Nothing but stores of its own names and its call sees what CONSTRUCT
+    /// makes: it may be the object already.
     pub(super) fn constructed(&mut self) -> Result<(), Fault> {
         if !self.program.proto(self.ir.proto()).ops.has(LOP_CONSTRUCT) {
             return Ok(());
         }
         let ir = &self.ir;
         let code = |op: OpId| Word::from(ir.word(op)).code;
+        let string = |constant: Option<&Constant>| match constant {
+            Some(&Constant::String(name)) => Some(name),
+            _ => None,
+        };
+        let names = |table: OpId, name: usize| {
+            let named = |key: usize| string(ir.constants.get(key)) == Some(name);
+            match ir.constant(table) {
+                Some(Constant::Table(keys)) => keys.iter().any(|&key| named(key)),
+                Some(Constant::TableWithConstants(pairs)) => pairs.iter().any(|pair| named(pair.0)),
+                _ => false,
+            }
+        };
         for (at, op) in ir.ops.iter().enumerate() {
-            let called = |index| op.code == LOP_CALL && index == 1 && code(OpId(at as u32 - 1)) == LOP_FINCONSTRUCT;
-            let filled = |index| op.code == LOP_SETTABLEKS && index == 0;
+            let id = OpId(at as u32);
+            let called = |index| op.code == LOP_CALL && index == 1 && code(OpId(id.0 - 1)) == LOP_FINCONSTRUCT;
+            let filled = |index, table| {
+                let key = match op.code {
+                    LOP_SETTABLEKS => Some(id),
+                    // Without optimizations a constant key has a register.
+                    LOP_SETTABLE => ir.maker(ir.operands(id)[1]).filter(|&key| ir.op(key).code == LOP_LOADK),
+                    _ => None,
+                };
+                index == 0 && key.and_then(|key| string(ir.constant(key))).is_some_and(|name| names(table, name))
+            };
             let apart = ir.reads[op.reads.range()].iter().enumerate().any(|(index, &value)| {
-                ir.maker(value).is_some_and(|maker| code(maker) == LOP_CONSTRUCT) && !called(index) && !filled(index)
+                let made = ir.maker(value).filter(|&maker| code(maker) == LOP_CONSTRUCT);
+                made.is_some_and(|table| !called(index) && !filled(index, table))
             });
             let joined = op.code == LOP_DUPTABLE && !op.writes.is_empty() && ir.values[op.writes.start as usize].joined != 0;
-            if apart || joined && code(OpId(at as u32)) == LOP_CONSTRUCT {
+            if apart || joined && code(id) == LOP_CONSTRUCT {
                 return Err(op.pc.fault("a constructor call taken apart"));
             }
         }

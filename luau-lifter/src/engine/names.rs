@@ -648,7 +648,12 @@ impl<'t> Namer<'t> {
                 self.stored(local, &mut best);
                 why = Reason::Value;
             }
-            Home::Parameter(index) => self.parameter(local, usize::from(index), &mut best),
+            Home::Parameter(index) => {
+                self.parameter(local, usize::from(index), &mut best);
+                if let Some(name) = self.class_of(local).and_then(words::camel) {
+                    best.offer(name, 60);
+                }
+            }
             // What it counts is seldom said better by what it is used for.
             Home::Counter(_) => return Some((Own { name: "i".into(), rank: 40, noun: true }, why)),
             Home::Each(statement, index) => self.element(local, statement, index, &mut best),
@@ -778,6 +783,10 @@ impl<'t> Values<'t> for Namer<'t> {
 
     fn called(&self, variable: Id) -> Option<(&str, u8)> {
         self.local(variable).map(|local| self.name(local)).filter(|&(_, rank)| rank != 0)
+    }
+
+    fn is_class(&self, callee: Id) -> bool {
+        self.is_real_class(callee)
     }
 
     fn behind(&self, variable: Id) -> Option<Id> {

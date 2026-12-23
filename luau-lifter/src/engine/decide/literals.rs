@@ -21,7 +21,7 @@ use crate::{
     op_code::OpCode::*,
 };
 
-pub(super) const TABLES: Ops = Ops::of(&[LOP_NEWTABLE, LOP_DUPTABLE]);
+pub(super) const TABLES: Ops = Ops::of(&[LOP_NEWTABLE, LOP_DUPTABLE, LOP_CONSTRUCT]);
 
 /// More of them never come from a constructor of names alone.
 const TEMPLATE: usize = 32;

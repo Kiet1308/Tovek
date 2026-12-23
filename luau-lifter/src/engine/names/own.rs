@@ -75,6 +75,11 @@ pub(in crate::engine) trait Values<'a> {
 
     /// The one value a variable ever holds.
     fn behind(&self, variable: Self::Value) -> Option<Self::Value>;
+
+    /// Whether calling something makes an object of a class of Luau.
+    fn is_class(&self, _callee: Self::Value) -> bool {
+        false
+    }
 }
 
 /// A name a value gives itself.
@@ -345,6 +350,9 @@ fn call<'a, S: Values<'a>>(of: &S, value: S::Value, callee: S::Value, count: usi
     let first = of.argument(value, 0);
     let inner = |value: Option<S::Value>| at(of, value?, depth + 1);
     let what = of.is(callee);
+    if of.is_class(callee) {
+        return constructed(of, callee);
+    }
     let known = member(of, callee);
     if known == Some(("", "require")) && count == 1 {
         return made(module(of, first?), 70).or_else(|| own("module", 50));
