@@ -7,8 +7,8 @@
 use super::*;
 use crate::builtins;
 
-pub(super) fn refused(message: String) -> Refused {
-    Refused { code: "unspellable", message }
+pub(super) fn refused(message: String) -> Box<Refused> {
+    Box::new(Refused { code: "unspellable", message })
 }
 
 /// Whether the parts of a constant that are numbers can be written.
