@@ -568,10 +568,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn is_left_over(&self, id: ProtoId) -> bool {
         let unread = self.site(id).and_then(|made| {
             let home = self.raw(made.home)?;
-            let op = home.ir.op(home.ir.by_pc[made.pc.index()]);
+            // Code nothing leads to makes none.
+            let op = Some(home.ir.op(home.ir.by_pc[made.pc.index()])).filter(|op| op.closure.known())?;
             let value = ValueId(op.writes.start);
             let Value { reads, joined, .. } = *home.ir.value(value);
-            Some(op.closure.known() && reads == 0 && joined == 0 && home.captured(value) == Taken::Never)
+            Some(reads == 0 && joined == 0 && home.captured(value) == Taken::Never)
         });
         let Some(side) = self.raw(id).filter(|_| unread == Some(true)) else { return false };
         let steps = (0..side.ir.ops.len() as u32).map(|op| match side.ir.op(OpId(op)) {
