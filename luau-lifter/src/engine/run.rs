@@ -370,7 +370,7 @@ fn spelling(program: &Program, settings: &Settings, tree: &Tree, names: &names::
         && !names.of.iter().any(|&name| tree.text(&program.chunk.string_table, name) == b"math");
     let game = vectors && program.key == 203 && program.is_library(b"Vector3");
     let vector = if game { print::Constructor::Vector3 } else { print::Constructor::Create };
-    let mut spelling = print::Spelling::new(math, vector, true, tree.fractions.iter().copied());
+    let mut spelling = print::Spelling::new(math, vector, true, &tree.fractions);
     spelling.compact = settings.compact;
     spelling
 }

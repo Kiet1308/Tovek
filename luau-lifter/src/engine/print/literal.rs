@@ -293,10 +293,8 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         }
         return whole(out, number.abs() as u64);
     }
-    // Of a few digits, which is what most have: the only decimal as short that
-    // reads as the number.
-    let millionths = (number.abs() * 1e6 + 0.5) as u64;
-    if (1000..1_000_000_000_000).contains(&millionths) && millionths as f64 / 1e6 == number.abs() {
+    // The only decimal as short that reads as the number.
+    if let Some(millionths) = millionths(number).filter(|&millionths| millionths >= 1000) {
         if number < 0.0 {
             out.push(b'-');
         }
@@ -324,6 +322,14 @@ fn decimal(out: &mut Vec<u8>, number: f64) {
         text.strip_suffix(".0").unwrap_or(text)
     };
     out.extend_from_slice(text.as_bytes());
+}
+
+/// How many millionths the magnitude of a number is, if that is all there is of
+/// it: most have few digits. A division gives the number next to the decimal,
+/// as reading that does.
+pub(super) fn millionths(number: f64) -> Option<u64> {
+    let millionths = (number.abs() * 1e6 + 0.5) as u64;
+    (millionths < 1_000_000_000_000 && millionths as f64 / 1e6 == number.abs()).then_some(millionths)
 }
 
 /// The digits of a number. Most are small: four digits are made always, and
