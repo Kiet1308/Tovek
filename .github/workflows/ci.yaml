@@ -256,6 +256,8 @@ jobs:
           round_trip --keep "$RUNNER_TEMP/semantic-roundtrip"
           round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-v14" --bytecode-version 14 \
             --debug-level 0 --debug-level 1 --debug-level 2
+          round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-classes" --bytecode-version 100 \
+            --fixtures docs/failure_fixtures/classes --debug-level 0 --debug-level 1 --debug-level 2
 
       - name: Gate per-file output size
         run: |
