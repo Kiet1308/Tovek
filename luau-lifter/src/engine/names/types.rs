@@ -3,10 +3,13 @@
 //! and recorded hints prove nothing, and an unknown value leaves the function
 //! without a type: a wrong one misleads and fails strict checks.
 
+use std::borrow::Cow;
+
 use super::{
     Namer,
-    own::text,
+    pool::Word,
     uses::{Home, Place},
+    vocabulary as w,
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
@@ -55,7 +58,7 @@ pub(super) fn annotations(namer: &Namer<'_>) -> Annotations {
         .census
         .globals
         .iter()
-        .any(|&(name, _)| matches!(namer.tree.text(namer.strings, name), b"getfenv" | b"setfenv"));
+        .any(|&(name, _)| matches!(namer.source.bytes(name), b"getfenv" | b"setfenv"));
     let mut defined: Vec<_> = namer.census.defined.iter().map(|&(name, _)| name).collect();
     defined.sort_unstable();
     let trusted = |name| !environment && defined.binary_search(&name).is_err();
@@ -92,44 +95,27 @@ fn parameter(tag: u8, chunk: &Chunk<'_>) -> Option<String> {
             if !super::words::legal(name) {
                 return None;
             }
-            text(name)
+            std::str::from_utf8(name).ok()?
         }
         _ => return None,
     };
     Some(name.to_owned() + if tag & LBC_TYPE_OPTIONAL_BIT != 0 { "?" } else { "" })
 }
 
-/// What a recorded type calls a parameter nothing else names.
-pub(in crate::engine) fn type_hint(tag: u8, names: &[(u8, &[u8])]) -> Option<String> {
-    Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
-        LBC_TYPE_BOOLEAN => "flag".to_owned(),
-        LBC_TYPE_VECTOR => "vector3".to_owned(),
-        LBC_TYPE_BUFFER => "buf".to_owned(),
-        LBC_TYPE_THREAD => "thread".to_owned(),
-        LBC_TYPE_FUNCTION => "callback".to_owned(),
-        tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
-            let (_, name) = names.iter().find(|(at, _)| *at == tag - LBC_TYPE_TAGGED_USERDATA_BASE)?;
-            match text(name) {
-                "Color3" => "color".to_owned(),
-                "UDim2" | "UDim" => "udim".to_owned(),
-                "NumberRange" => "range".to_owned(),
-                name => super::words::camel(name)?,
-            }
-        }
-        _ => return None,
-    })
-}
-
 fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option<String> {
+    let function = &namer.census.functions[id.index()];
+    // Falling off the end gives none.
+    if function.falls {
+        return None;
+    }
     let returns = namer.census.returns(id);
     let count = returns.first()?.1.len as usize;
     // `table.sort(list, function(a, b) return a < b end)`: who reads it sees.
-    let evident = matches!(namer.census.functions[id.index()].place, Place::Argument(..))
+    let evident = matches!(function.place, Place::Argument(..))
         && namer.tree.functions[id.index()].body.len == 1;
-    // Every way out gives as many; falling off the end gives none.
+    // Every way out gives as many.
     if count == 0
         || evident
-        || namer.census.functions[id.index()].falls
         || returns.iter().any(|(_, values)| values.len as usize != count)
     {
         return None;
@@ -137,7 +123,7 @@ fn result(namer: &Namer<'_>, id: FnId, trusted: &dyn Fn(Text) -> bool) -> Option
     let mut types = vec![0; count];
     for (_, values) in returns {
         for (known, &value) in types.iter_mut().zip(namer.tree.list(*values)) {
-            *known |= proven(namer.tree, namer.strings, value, trusted, 0)?;
+            *known |= proven(namer.tree, namer.source.strings, value, trusted, 0)?;
         }
     }
     let written: Vec<String> = types
@@ -273,7 +259,7 @@ fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
         | (
             b"BrickColor",
             b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue" | b"Gray" | b"DarkGray" | b"Yellow",
-        ) => of(text(table)),
+        ) => of(std::str::from_utf8(table).ok()?),
         _ => None,
     }
 }
@@ -293,11 +279,38 @@ impl Namer<'_> {
         parameter(self.tag(local)?, self.chunk)
     }
 
-    /// What its recorded type calls a variable nothing else names.
-    pub(super) fn type_word(&self, local: Local) -> Option<String> {
-        match self.tree.locals[local.index()].hint {
-            0 => type_hint(self.tag(local)?, &self.chunk.userdata_type_names),
-            hint => Some(self.text(Text(hint - 1)).to_owned()),
-        }
+    /// Whether the bytecode says what a variable is.
+    pub(super) fn is_typed(&mut self, local: Local) -> bool {
+        self.type_word(local).is_some() || self.annotation(local).is_some()
     }
+
+    /// What its recorded type calls a variable nothing else names.
+    pub(super) fn type_word(&mut self, local: Local) -> Option<Word> {
+        if let Some(hint) = self.tree.locals[local.index()].hint.checked_sub(1) {
+            return Some(self.text(Text(hint)));
+        }
+        let name = type_hint(self.tag(local)?, &self.chunk.userdata_type_names)?;
+        Some(self.pool.word(&name))
+    }
+}
+
+/// What a recorded type calls a variable nothing else names.
+pub(in crate::engine) fn type_hint(tag: u8, names: &[(u8, &[u8])]) -> Option<Cow<'static, str>> {
+    Some(match tag & !LBC_TYPE_OPTIONAL_BIT {
+        LBC_TYPE_BOOLEAN => "flag".into(),
+        LBC_TYPE_VECTOR => "vector3".into(),
+        LBC_TYPE_BUFFER => "buf".into(),
+        LBC_TYPE_THREAD => "thread".into(),
+        LBC_TYPE_FUNCTION => "callback".into(),
+        tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
+            let (_, name) = names.iter().find(|(at, _)| *at == tag - LBC_TYPE_TAGGED_USERDATA_BASE)?;
+            match std::str::from_utf8(name).ok()? {
+                "Color3" => "color".into(),
+                "UDim2" | "UDim" => "udim".into(),
+                "NumberRange" => "range".into(),
+                name => super::words::camel(name)?.into(),
+            }
+        }
+        _ => return None,
+    })
 }

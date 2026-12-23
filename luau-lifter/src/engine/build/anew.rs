@@ -62,7 +62,7 @@ pub(super) fn keep(program: &Program, tree: &mut Tree, top: usize, holds: &[FnId
     }
     let made = |tree: &Tree, function: &Function| {
         let home = ProtoId(tree.functions[function.parent.index()].proto);
-        program.function(home).instructions.get(function.pc as usize).map(|&word| program::opcode(word))
+        program.function(home).instructions.get(function.pc as usize).map(|word| word.code)
     };
     // By function: whether Luau makes one object of it as the output stands.
     let mut one = vec![true; tree.functions.len()];
