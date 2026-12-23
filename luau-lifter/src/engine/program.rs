@@ -328,6 +328,12 @@ impl<'a> Program<'a> {
         &self.jumps[self.proto(id).jumps.range()]
     }
 
+    /// Whether the compiler recorded the variables of a function. The VM keeps
+    /// none of one it rewrote.
+    pub fn is_exact(&self, id: ProtoId) -> bool {
+        self.exact && self.guarded.binary_search_by_key(&id.index(), |call| call.caller).is_err()
+    }
+
     /// A string by its number in a constant or a name, which count from 1.
     pub fn string(&self, index: usize) -> Option<&'a [u8]> {
         self.chunk.string_table.get(index.checked_sub(1)?).copied()

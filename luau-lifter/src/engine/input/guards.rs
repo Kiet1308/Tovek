@@ -18,7 +18,7 @@
 
 use crate::{
     deserializer::{chunk::Chunk, constant::Constant, function::Function},
-    engine::program::is_trampoline,
+    engine::{program::is_trampoline, ssa::operands::clobbered},
     instruction::Word,
     op_code::OpCode::{self, *},
 };
@@ -54,6 +54,8 @@ struct Caller {
     plain: Vec<Word>,
     /// Registers that closures share.
     shared: [bool; REGISTERS],
+    /// Where something jumps, and from where.
+    lands: Vec<(usize, usize)>,
 }
 
 /// How much work all proofs of a chunk may take, about a word each.
@@ -124,7 +126,6 @@ fn target(code: &[Word], pc: usize) -> Option<usize> {
 impl Caller {
     fn read(chunk: &Chunk<'_>, id: usize, function: &Function<'_>) -> Result<Self, String> {
         let code = &function.instructions;
-        // Where something jumps, and from where.
         let jumps = (0..code.len()).filter(|&from| jumps(code[from]));
         let mut lands: Vec<(usize, usize)> = jumps.filter_map(|from| Some((target(code, from)?, from))).collect();
         lands.sort_unstable();
@@ -139,7 +140,7 @@ impl Caller {
         for capture in code.iter().filter(|word| word.code == LOP_CAPTURE && word.a == 1) {
             shared[usize::from(capture.b)] = true;
         }
-        Ok(Self { id, guards, plain, shared })
+        Ok(Self { id, guards, plain, shared, lands })
     }
 }
 
@@ -286,15 +287,14 @@ struct Act<'a> {
 struct State<'a> {
     /// The registers of the function, behind them its extra arguments.
     ours: Vec<Value<'a>>,
-    /// The registers of the caller.
+    /// The registers of the caller, and what they would hold without the copy.
     theirs: Vec<Value<'a>>,
+    kept: Vec<Value<'a>>,
     /// The open list of each side: its first register, and all of the last call
     /// or the extra arguments.
     open: [Option<(u8, bool)>; 2],
     /// Registers of both sides that closures share.
     shared: Vec<(u8, u8)>,
-    /// Registers of the caller the copy wrote.
-    wrote: Vec<bool>,
     /// The next number for a value.
     next: u32,
 }
@@ -309,7 +309,17 @@ impl<'a> State<'a> {
 
     /// Give the values numbers in the order of the registers, so that states
     /// that know the same are the same. `other`: keep only what both know.
-    fn meet(&self, other: &Self) -> Self {
+    fn meet(&self, other: &Self) -> Option<Self> {
+        if self.open != other.open {
+            return None;
+        }
+        // On some way a closure shares it.
+        let mut shared = [&self.shared[..], &other.shared].concat();
+        shared.sort_unstable();
+        shared.dedup();
+        if shared.windows(2).any(|pair| pair[0].0 == pair[1].0) {
+            return None;
+        }
         let mut numbers: FxHashMap<(Value<'a>, Value<'a>), u32> = FxHashMap::default();
         let mut both = |(&a, &b): (&Value<'a>, &Value<'a>)| {
             if a == b && a.is_known() {
@@ -320,9 +330,9 @@ impl<'a> State<'a> {
         };
         let ours = self.ours.iter().zip(&other.ours).map(&mut both).collect();
         let theirs = self.theirs.iter().zip(&other.theirs).map(&mut both).collect();
-        let wrote = self.wrote.iter().zip(&other.wrote).map(|(&a, &b)| a | b).collect();
+        let kept = self.kept.iter().zip(&other.kept).map(&mut both).collect();
         let next = numbers.len() as u32;
-        Self { ours, theirs, open: self.open, shared: self.shared.clone(), wrote, next }
+        Some(Self { ours, theirs, kept, open: self.open, shared, next })
     }
 }
 
@@ -368,30 +378,13 @@ impl<'c, 'a> Proof<'c, 'a> {
             caller: &self.chunk.functions[copy.caller.id],
             ours: plain.map_or(&function.instructions, |at| &self.callers[at].plain),
             theirs: copy.code,
-            behind: ways_on(&copy.caller.plain, copy.guard.behind(copy.code)),
-            after: &copy.caller.plain,
             shared: &copy.caller.shared,
             base: copy.code[copy.guard.call].a,
+            lands: &copy.caller.lands,
             guard: copy.guard,
         };
         sides.agree(&mut self.left).is_some()
     }
-}
-
-/// A word and those its jumps lead to: where one stands, the VM may have gone
-/// on to the next.
-fn ways_on(code: &[Word], from: usize) -> Vec<usize> {
-    let mut all = vec![from];
-    while all.len() < 32
-        && let Some(&last) = all.last()
-        && let Some(&word) = code.get(last)
-        && matches!(word.code, LOP_JUMP | LOP_JUMPX | LOP_NOP)
-    {
-        let next = if word.code == LOP_NOP { Some(last + 1) } else { target(code, last) };
-        let Some(next) = next.filter(|next| !all.contains(next)) else { break };
-        all.push(next);
-    }
-    all
 }
 
 /// Where both sides go on, and what is known there.
@@ -408,14 +401,11 @@ struct Sides<'c, 'a> {
     caller: &'c Function<'a>,
     ours: &'c [Word],
     theirs: &'c [Word],
-    /// Where the copy may go on to.
-    behind: Vec<usize>,
-    /// The caller without copies.
-    after: &'c [Word],
     /// Registers of the caller that closures share: any call may store there.
     shared: &'c [bool; REGISTERS],
     /// The register of the function that is called.
     base: u8,
+    lands: &'c [(usize, usize)],
     guard: &'c Guard,
 }
 
@@ -426,11 +416,7 @@ impl<'a> Sides<'_, 'a> {
         let mut waiting = vec![((0, self.guard.pc + 2), self.start()?)];
         while let Some((at, state)) = waiting.pop() {
             for (to, state) in self.run(at, state, left)? {
-                let met = match seen.get(&to) {
-                    Some(before) if before.open != state.open || before.shared != state.shared => return None,
-                    Some(before) => before.meet(&state),
-                    None => state.meet(&state),
-                };
+                let met = seen.get(&to).unwrap_or(&state).meet(&state)?;
                 if seen.get(&to) != Some(&met) {
                     seen.insert(to, met.clone());
                     waiting.push((to, met));
@@ -446,7 +432,12 @@ impl<'a> Sides<'_, 'a> {
         let given = usize::from(call.b) - 1;
         let first = usize::from(call.a) + 1;
         let parameters = usize::from(self.function.num_parameters);
-        let theirs: Vec<Value<'a>> = (0..REGISTERS as u32).map(Value::Some).collect();
+        let mut theirs: Vec<Value<'a>> = (0..REGISTERS as u32).map(Value::Some).collect();
+        for reg in first..first + given {
+            if let Some(value) = self.loaded(reg) {
+                *theirs.get_mut(reg)? = value;
+            }
+        }
         let mut ours: Vec<Value<'a>> = (REGISTERS as u32..2 * REGISTERS as u32).map(Value::Some).collect();
         for (at, slot) in ours[..parameters].iter_mut().enumerate() {
             *slot = if at < given { *theirs.get(first + at)? } else { Value::Nil };
@@ -454,7 +445,33 @@ impl<'a> Sides<'_, 'a> {
         if self.function.is_vararg && given > parameters {
             ours.extend_from_slice(theirs.get(first + parameters..first + given)?);
         }
-        Some(State { ours, theirs, open: [None; 2], shared: Vec::new(), wrote: vec![false; REGISTERS], next: 2 * REGISTERS as u32 })
+        let kept = theirs[..usize::from(self.base)].to_vec();
+        Some(State { ours, theirs, kept, open: [None; 2], shared: Vec::new(), next: 2 * REGISTERS as u32 })
+    }
+
+    /// The constant an argument is, if it is loaded above the guard: the VM
+    /// works with it in the copy.
+    fn loaded(&self, reg: usize) -> Option<Value<'a>> {
+        let above = |pc: usize| {
+            let (first, count) = clobbered(self.theirs[pc]);
+            let call = matches!(self.theirs[pc].code, LOP_CALL | LOP_CALLFB) && usize::from(first) <= reg;
+            call || (usize::from(first)..usize::from(first) + usize::from(count)).contains(&reg)
+        };
+        let load = (0..self.guard.start).rev().find(|&pc| above(pc))?;
+        let word = self.theirs[load];
+        let constant = |at: usize| Value::of(self.chunk, self.caller.constants.get(at));
+        let value = match word.code {
+            LOP_LOADNIL => Value::Nil,
+            LOP_LOADB if word.c == 0 => Value::Boolean(word.b != 0),
+            LOP_LOADN => Value::Number(f64::from(word.d()).to_bits()),
+            LOP_LOADK => constant(word.d() as usize)?,
+            LOP_LOADKX => constant(word.aux as usize)?,
+            _ => return None,
+        };
+        // Every way to the guard goes through the load.
+        let lands = &self.lands[self.lands.partition_point(|&(to, _)| to <= load)..];
+        let mut lands = lands.iter().take_while(|&&(to, _)| to <= self.guard.start);
+        lands.all(|&(_, from)| (load..self.guard.start).contains(&from)).then_some(value)
     }
 
     /// Do operation by operation on both sides, up to one that goes on at
@@ -491,55 +508,49 @@ impl<'a> Sides<'_, 'a> {
 
     /// Run what only moves values, loads constants or goes on somewhere else.
     fn quiet(&self, ours: bool, mut pc: usize, state: &mut State<'a>, left: &mut usize) -> Option<usize> {
-        let (code, function) = if ours { (self.ours, self.function) } else { (self.theirs, self.caller) };
-        loop {
+        while ours || self.in_copy(pc) {
             *left = left.checked_sub(1)?;
-            if !ours && !self.in_copy(pc) {
-                return Some(pc);
+            match self.quiet_word(ours, pc, state)? {
+                Some(next) => pc = next,
+                None => break,
             }
-            let word = *code.get(pc)?;
-            let of = |state: &State<'a>, reg: u8| if ours { state.ours[usize::from(reg)] } else { state.theirs[usize::from(reg)] };
-            let value = match word.code {
-                LOP_NOP | LOP_COVERAGE => {
-                    pc += 1;
-                    continue;
-                }
-                LOP_PREPVARARGS if ours => {
-                    pc += 1;
-                    continue;
-                }
-                LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK => {
-                    pc = target(code, pc)?;
-                    continue;
-                }
-                LOP_GETVARARGS if ours => {
-                    let first = usize::from(word.a);
-                    let given = |state: &State<'a>, at: usize| state.ours.get(REGISTERS + at).copied();
-                    if word.b == 0 {
-                        state.open[0] = Some((word.a, false));
-                    }
-                    for at in 0..usize::from(word.b.saturating_sub(1)) {
-                        *state.ours[..REGISTERS].get_mut(first + at)? = given(state, at).unwrap_or(Value::Nil);
-                    }
-                    pc += 1;
-                    continue;
-                }
-                LOP_MOVE => of(state, word.b),
-                LOP_LOADNIL => Value::Nil,
-                LOP_LOADB => Value::Boolean(word.b != 0),
-                LOP_LOADN => Value::Number(f64::from(word.d()).to_bits()),
-                LOP_LOADK => Value::of(self.chunk, function.constants.get(word.d() as usize))?,
-                LOP_LOADKX => Value::of(self.chunk, function.constants.get(word.aux as usize))?,
-                _ => return Some(pc),
-            };
-            if ours {
-                state.ours[usize::from(word.a)] = value;
-            } else {
-                state.theirs[usize::from(word.a)] = value;
-                state.wrote[usize::from(word.a)] = true;
-            }
-            pc = if word.code == LOP_LOADB { target(code, pc)? } else { pc + 1 + usize::from(word.code.has_aux()) };
         }
+        Some(pc)
+    }
+
+    /// The word behind such an operation, none if it is another one.
+    fn quiet_word(&self, ours: bool, pc: usize, state: &mut State<'a>) -> Option<Option<usize>> {
+        let (code, function) = if ours { (self.ours, self.function) } else { (self.theirs, self.caller) };
+        let word = *code.get(pc)?;
+        let value = match word.code {
+            LOP_NOP | LOP_COVERAGE => return Some(Some(pc + 1)),
+            LOP_PREPVARARGS if ours => return Some(Some(pc + 1)),
+            LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK => return Some(Some(target(code, pc)?)),
+            LOP_GETVARARGS if ours => {
+                if word.b == 0 {
+                    state.open[0] = Some((word.a, false));
+                }
+                for at in 0..usize::from(word.b.saturating_sub(1)) {
+                    let given = state.ours.get(REGISTERS + at).copied();
+                    *state.ours[..REGISTERS].get_mut(usize::from(word.a) + at)? = given.unwrap_or(Value::Nil);
+                }
+                return Some(Some(pc + 1));
+            }
+            LOP_MOVE if ours => state.ours[usize::from(word.b)],
+            LOP_MOVE => state.theirs[usize::from(word.b)],
+            LOP_LOADNIL => Value::Nil,
+            LOP_LOADB => Value::Boolean(word.b != 0),
+            LOP_LOADN => Value::Number(f64::from(word.d()).to_bits()),
+            LOP_LOADK => Value::of(self.chunk, function.constants.get(word.d() as usize))?,
+            LOP_LOADKX => Value::of(self.chunk, function.constants.get(word.aux as usize))?,
+            _ => return Some(None),
+        };
+        if ours {
+            state.ours[usize::from(word.a)] = value;
+        } else {
+            state.theirs[usize::from(word.a)] = value;
+        }
+        Some(Some(if word.code == LOP_LOADB { target(code, pc)? } else { pc + 1 + usize::from(word.code.has_aux()) }))
     }
 
     /// Whether two operations are one, on the same values.
@@ -597,7 +608,11 @@ impl<'a> Sides<'_, 'a> {
             state.theirs[usize::from(their)] = value;
         }
         for reg in (0..usize::from(self.base)).filter(|&reg| self.shared[reg]) {
-            state.theirs[reg] = state.fresh();
+            if state.theirs[reg] != state.kept[reg] {
+                return None;
+            }
+            state.kept[reg] = state.fresh();
+            state.theirs[reg] = state.kept[reg];
         }
         let object = (act.code == LOP_NAMECALL).then(|| match act.reads[0] {
             Operand::Reg(reg) => state.ours[usize::from(reg)],
@@ -608,16 +623,15 @@ impl<'a> Sides<'_, 'a> {
         }
         for at in there.frees..REGISTERS {
             state.theirs[at] = state.fresh();
-            state.wrote[at] = true;
         }
-        state.open = [None; 2];
         for (at, (&our, &their)) in act.writes.iter().zip(&there.writes).enumerate() {
             let value = object.filter(|_| at == 1).unwrap_or_else(|| state.fresh());
             state.ours[usize::from(our)] = value;
             state.theirs[usize::from(their)] = value;
-            state.wrote[usize::from(their)] = true;
         }
-        state.open = [act.gives.map(|reg| (reg, true)), there.gives.map(|reg| (reg, true))];
+        if act.takes || act.gives.is_some() {
+            state.open = [act.gives.map(|reg| (reg, true)), there.gives.map(|reg| (reg, true))];
+        }
         for (&our, &their) in act.shares.iter().zip(&there.shares) {
             if state.ours[usize::from(our)] != state.theirs[usize::from(their)] {
                 return None;
@@ -697,31 +711,43 @@ impl<'a> Sides<'_, 'a> {
 
     /// Whether the caller goes on as behind the call, once the function has
     /// returned: every register it still reads holds what the call would leave.
+    /// What only moves values there may have been written once more for the copy.
     fn leaves(&self, word: Word, their: usize, state: &State<'a>, left: &mut usize) -> bool {
-        // A jump to a RETURN may be that RETURN.
-        let back = |&at: &usize| self.after.get(at).is_some_and(|&there| there.code == LOP_RETURN && there == self.theirs[their]);
-        if word.b == 0 || !self.behind.contains(&their) && !self.behind.last().is_some_and(back) || !state.shared.is_empty() {
+        if word.b == 0 || !state.shared.is_empty() {
             return false;
         }
         let (base, given) = (usize::from(self.base), usize::from(word.b) - 1);
         let taken = usize::from(self.theirs[self.guard.call].c) - 1;
-        let right = |reg: usize| match reg.checked_sub(base) {
-            None => !state.wrote[reg],
-            Some(at) if at >= taken => false,
-            Some(at) if at < given => {
-                state.ours[..REGISTERS].get(usize::from(word.a) + at).is_some_and(|&value| value == state.theirs[reg])
+        // As if the call had run.
+        let mut called = state.clone();
+        for reg in 0..REGISTERS {
+            called.theirs[reg] = match reg.checked_sub(base) {
+                None => state.kept[reg],
+                Some(at) if at < taken.min(given) => state.ours[usize::from(word.a) + at],
+                Some(at) if at < taken => Value::Nil,
+                _ => called.fresh(),
+            };
+        }
+        let mut pc = self.guard.behind(self.theirs);
+        loop {
+            // A jump to a RETURN may be that RETURN.
+            let same = |&there: &Word| there.code == LOP_RETURN && there == self.theirs[their];
+            if pc == their || self.theirs.get(pc).is_some_and(same) {
+                let wrong: Vec<bool> = called.theirs.iter().zip(&state.theirs).map(|(a, b)| a != b).collect();
+                return !(0..base).any(|reg| wrong[reg] && self.shared[reg]) && !self.reads_later(pc, wrong, left);
             }
-            Some(_) => state.theirs[reg] == Value::Nil,
-        };
-        let wrong: Vec<bool> = (0..REGISTERS).map(|reg| !right(reg)).collect();
-        !(0..base).any(|reg| wrong[reg] && self.shared[reg]) && !self.reads_later(wrong, left)
+            match self.quiet_word(false, pc, &mut called) {
+                Some(Some(next)) if *left > 0 => (pc, *left) = (next, *left - 1),
+                _ => return false,
+            }
+        }
     }
 
     /// Whether the caller reads one of these registers behind the call before
-    /// it writes it.
-    fn reads_later(&self, wrong: Vec<bool>, left: &mut usize) -> bool {
+    /// it writes it, from an operation on.
+    fn reads_later(&self, pc: usize, wrong: Vec<bool>, left: &mut usize) -> bool {
         let mut seen: FxHashMap<usize, Vec<bool>> = FxHashMap::default();
-        let mut waiting = vec![(self.behind[0], wrong)];
+        let mut waiting = vec![(pc, wrong)];
         while let Some((mut pc, mut wrong)) = waiting.pop() {
             // Where the open list ends that the next operation takes.
             let mut top = 0;
@@ -752,7 +778,7 @@ impl<'a> Sides<'_, 'a> {
     /// Where the caller goes on from an operation that reads no `wrong`
     /// register; what it writes is right again.
     fn read(&self, pc: usize, wrong: &mut [bool], top: &mut u8) -> Option<Vec<usize>> {
-        let code = self.after;
+        let code = self.theirs;
         let word = *code.get(pc)?;
         let behind = pc + 1 + usize::from(word.code.has_aux());
         let count = |count: u8| usize::from(count.saturating_sub(1));
@@ -761,7 +787,7 @@ impl<'a> Sides<'_, 'a> {
             LOP_JUMP | LOP_JUMPX | LOP_JUMPBACK => return Some(vec![target(code, pc)?]),
             LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_GETUPVAL => (0..0, span(word.a, 1)),
             LOP_MOVE => (span(word.b, 1), span(word.a, 1)),
-            LOP_SETUPVAL => (span(word.a, 1), 0..0),
+            LOP_SETUPVAL | LOP_CMPPROTO => (span(word.a, 1), 0..0),
             LOP_GETVARARGS => {
                 *top = word.a;
                 (0..0, span(word.a, count(word.b)))
@@ -786,6 +812,8 @@ impl<'a> Sides<'_, 'a> {
         wrong[write].fill(false);
         Some(match word.code {
             LOP_RETURN => Vec::new(),
+            // One around this one.
+            LOP_CMPPROTO => vec![target(code, pc)?, behind],
             LOP_LOADB => vec![target(code, pc)?],
             _ => vec![behind],
         })
@@ -821,7 +849,7 @@ impl<'a> Sides<'_, 'a> {
             shares: Vec::new(),
             ways: vec![next],
         };
-        let mut into = |act: &mut Act<'a>, code: OpCode, reads: Vec<Operand<'a>>| {
+        let into = |act: &mut Act<'a>, code: OpCode, reads: Vec<Operand<'a>>| {
             act.code = code;
             act.reads = reads;
             act.writes = vec![a];
@@ -929,6 +957,7 @@ impl<'a> Sides<'_, 'a> {
                         Word { code: LOP_CAPTURE, a: 0, b, .. } if b == a => act.reads.push(Operand::Fixed(Value::Itself)),
                         Word { code: LOP_CAPTURE, a: 0, b, .. } => act.reads.push(reg(b)),
                         Word { code: LOP_CAPTURE, a: 1, b, .. } => act.shares.push(b),
+                        Word { code: LOP_CAPTURE, b, .. } => act.detail.push(count(b.into())),
                         _ => return None,
                     }
                 }

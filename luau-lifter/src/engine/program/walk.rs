@@ -231,7 +231,7 @@ impl<'c> Walk<'c> {
         let jumps = self.facts.jumps.len();
         let mut reach = Lines::default();
         let mut ends = false;
-        if let code_lines @ [.., last] = &self.facts.lines[lines.range()] {
+        if let Some(last) = self.facts.lines[lines.range()].last() {
             reach = Lines::of(&self.facts.lines, lines.range());
             reach.include(Lines::at(function.line_defined as u32));
             ends = *last == reach.last && matches!(code[code.len() - 1], Word { code: LOP_RETURN, b: 1, .. });

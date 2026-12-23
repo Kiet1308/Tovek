@@ -216,8 +216,10 @@ impl Table {
             return 0;
         }
         // Stores to names behind a `{}` size it as well, and the code is the
-        // same if no entry is another key.
-        if hashed > hash && program.optimized && self.sized_by_names(program, ir, stores, hash) {
+        // same if no entry is another key. Statements stand below the `{}`.
+        let line = ir.line(self.op);
+        let below = line == 0 || ir.line(stores[0]) != line;
+        if hashed > hash && below && program.optimized && self.sized_by_names(program, ir, stores, (hash, array)) {
             return 0;
         }
         let mut sizes = Sizes::default();
@@ -238,16 +240,29 @@ impl Table {
         // Of the two the literal reads better, unless functions stand in it, or
         // it needs a name in brackets to be the same table.
         let bracketed = unsure && sizes.listed == 0;
-        if !sizes.other && (!data || bracketed) && !inside && sizes.hashed() <= TEMPLATE && program.optimized { 0 } else { sizes.count }
+        let named = !sizes.other && (!data || bracketed) && !inside && sizes.hashed() <= TEMPLATE;
+        if named && below && program.optimized && names(program, ir, stores) <= hash { 0 } else { sizes.count }
     }
 
-    /// Whether the names stored to account for the size alone.
-    fn sized_by_names(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], hash: usize) -> bool {
-        let mut names: Vec<usize> = stores.iter().filter_map(|&store| name(program, store_key(ir, store))).collect();
-        names.sort_unstable();
-        names.dedup();
-        names.len() > hash / 2 && names.len() <= hash
+    /// Whether the names stored to account for the size alone, and `[1] = a`,
+    /// `[2] = b` for the array.
+    fn sized_by_names(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], (hash, array): (usize, f64)) -> bool {
+        let listed = stores.iter().fold(0.0, |listed, &store| {
+            listed + f64::from(u8::from(store_key(ir, store) == StoreKey::Number(listed + 1.0)))
+        });
+        if listed != array {
+            return false;
+        }
+        (hash / 2 + 1..=hash).contains(&names(program, ir, stores))
     }
+}
+
+/// How many names something is stored to.
+fn names(program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId]) -> usize {
+    let mut names: Vec<usize> = stores.iter().filter_map(|&store| name(program, store_key(ir, store))).collect();
+    names.sort_unstable();
+    names.dedup();
+    names.len()
 }
 
 /// Whether a value is never nil, as far as its kind tells or what makes it:

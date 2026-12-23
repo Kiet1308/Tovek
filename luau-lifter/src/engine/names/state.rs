@@ -52,7 +52,7 @@ impl Namer<'_> {
         if binding.stores > 1 || only != NONE && self.is_constant(only) {
             self.changes(local, best);
         }
-        if best.rank() == 0 && binding.has(any(&[Kind::Tested])) && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) {
+        if best.rank() == 0 && !binding.has_other_than(any(&[Kind::Set, Kind::Tested])) && binding.has(any(&[Kind::Tested])) {
             // `local ok, text = load() if ok then`.
             let mut stores = self.stores(local);
             let several = |used: Use| {
