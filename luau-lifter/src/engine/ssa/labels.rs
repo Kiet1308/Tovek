@@ -224,6 +224,18 @@ impl Builder<'_, '_> {
         a == b || self.lands(a) == self.lands(b)
     }
 
+    /// Whether nothing but the close of what the last turn of a `repeat` shared
+    /// stands between its end and a place. A `break` above those variables goes
+    /// past it, and nothing older has a register from there on.
+    fn closes(&self, lasting: &Loop, target: u32) -> bool {
+        let (at, code) = self.first(lasting.end);
+        code == LOP_CLOSEUPVALS && self.same(target, at + 1) && {
+            let low = self.ir.code[at as usize].a;
+            let mut above = self.ir.code[..lasting.head as usize].iter().rev().take_while(|word| !(word.code == LOP_CLOSEUPVALS && word.a <= low));
+            !above.any(|word| word.code == LOP_CAPTURE && word.a == 1 && word.b >= low)
+        }
+    }
+
     pub(super) fn unthread(&mut self) -> Result<(), Fault> {
         let mut moved = !self.work.loops.is_empty() && self.leave_loops()?;
         if self.program.threads && self.work.jumps.len() > 1 {
@@ -275,7 +287,7 @@ impl Builder<'_, '_> {
                         if (lasting.head..=lasting.latch).contains(&target) {
                             break;
                         }
-                        if self.same(target, lasting.end) {
+                        if self.same(target, lasting.end) || self.closes(lasting, target) {
                             moved |= self.send(at, lasting.end);
                             break;
                         }

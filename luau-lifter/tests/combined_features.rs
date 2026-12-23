@@ -143,3 +143,12 @@ fn a_copy_of_a_shared_variable_stays_in_front_of_a_call() {
     let source = output(include_bytes!("fixtures/combined_copy_before_the_closure.luaubc"));
     assert!(source.contains("local v2 = v\nlocal v3 = { next(), v2, v2 }\n") && source.ends_with("print(#v3)"), "{source}");
 }
+
+/// -O1 -g0. Behind the loop only the variable of its last turn is closed, and
+/// the `break` jumps past that: it skips nothing.
+#[test]
+fn a_break_skips_no_close_of_the_last_turn() {
+    let source = output(include_bytes!("fixtures/combined_break_above_a_shared_variable.luaubc"));
+    assert!(source.starts_with("local count = 0\nrepeat\n") && source.ends_with("\nuntil count >= 3"), "{source}");
+    assert!(source.contains("\tif ready() then\n\t\tbreak\n\tend\n"), "{source}");
+}
