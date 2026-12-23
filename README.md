@@ -29,10 +29,17 @@ assets, workflow artifacts or Git LFS.
 ## What's new in V3
 
 One engine for every function. The Beta gave about a tenth of the functions, and
-every script compiled with full debug info, to the engine of V2; that one is gone.
+every script compiled with full debug info, to the engine of V2; that one is gone, and so
+is the lifter for Lua 5.1.
 
 - None of 46,491 real scripts is refused, as with the Beta. In 9,000
   of them 12,719 calls are back where the compiler had copied a function, from 12,525.
+- Calls come back in stripped scripts too: a small function that nothing uses any more is one
+  that Luau copied.
+- A short loop that `-O2` wrote out is a loop again: `for i = 0, 3 do buffer.writef32(buf, i * 4, list[i + 1]) end`.
+- Classes, private members and `export` of Luau 0.751 are printed as such.
+- Two kinds of scripts the Beta refused are read: those whose calls the VM had rewritten while
+  they ran (`CMPPROTO`), and those whose blocks somebody put in another order.
 - Functions that no code creates any more, because Luau dropped the branch around them, are
   printed too.
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
