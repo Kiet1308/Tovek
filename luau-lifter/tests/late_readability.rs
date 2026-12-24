@@ -396,7 +396,7 @@ fn nested_and_adjacent_copies_are_all_calls() {
     assert!(source.contains("local result2 = vec(nextNumber(-4, 4), nextNumber(-4, 4), nextNumber(-4, 4)) -- inferred equivalent call\n"), "{source}");
     // A copy opening with copies inside it, its own first line folded away.
     assert!(source.contains("return p + result.x + result2.z, wobble(p, 3) -- inferred equivalent call\n"), "{source}");
-    assert!(source.contains("local function nextNumber(a, b) -- 7 equivalent calls inferred from this helper
+    assert!(source.contains("local function nextNumber(min, max) -- 7 equivalent calls inferred from this helper
 "), "{source}");
 }
 
@@ -429,9 +429,9 @@ fn copies_folding_a_type_tested_default_are_calls() {
 #[test]
 fn a_select_with_truthy_arms_keeps_its_condition_and_is_a_call() {
     let source = decompile(TRUTHY_ARMS);
-    assert!(source.contains("return p + (p2 + getRandom(p3)) * 2, p - (p2 + getRandom(p3)), (p2 + getRandom(p3)) / 2 -- inferred equivalent call
+    assert!(source.contains("return p + (p2 + getRandom(max)) * 2, p - (p2 + getRandom(max)), (p2 + getRandom(max)) / 2 -- inferred equivalent call
 "), "{source}");
-    assert!(!source.contains("not p3 and 0"), "{source}");
+    assert!(!source.contains("not max and 0"), "{source}");
 }
 
 #[test]
