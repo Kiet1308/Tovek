@@ -54,7 +54,7 @@ is the lifter for Lua 5.1.
   `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one
   object where the bytecode does, and tables of the same size, so `==` and `pairs` agree.
-- The decompiler on the website is 1.8 MB, from 6.6 MB.
+- The decompiler on the website is 2.2 MB, from 6.6 MB.
 - `--engine`, `--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and do
   nothing. `--emit-binding-provenance` writes schema 2.
 
