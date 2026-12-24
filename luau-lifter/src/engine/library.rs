@@ -62,7 +62,7 @@ pub(in crate::engine) struct Table<'a> {
 const HEADS: usize = 1 << 17;
 
 /// The public libraries. The wasm builds do without them for now: they would
-/// grow by a sixth.
+/// grow by 0.7 MB.
 #[cfg(not(target_arch = "wasm32"))]
 pub(in crate::engine) const PUBLIC: Option<&[u8]> = Some(include_bytes!("library/public.table"));
 #[cfg(target_arch = "wasm32")]

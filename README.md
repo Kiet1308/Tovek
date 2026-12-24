@@ -417,10 +417,11 @@ grouped as a whole or not at all. Keys, what is stored
 as an `Id`, numbers with other digits at the end and times in seconds are not.
 
 Many scripts are, in part or as a whole, a library everybody has: Promise, React,
-Fusion, Trove. Tovek knows about 6,000 functions of such libraries by a hash of what
-they do. Where enough functions of a script are the same as in one source file of a
-library, their variables get the names the author gave them, and a line at the top
-says so and names the functions that are not the same:
+Fusion, Vide, Iris, Cmdr, TopbarPlus, Sift, Trove. Tovek knows about 12,000 functions
+of 70 such libraries, in the versions that games hold, by a hash of what they do. Where
+enough functions of a script are the same as in one source file of a library, or the
+script is one such file and nothing else, their variables get the names the author gave
+them, and a line at the top says so and names the functions that are not the same:
 
 ```lua
 -- 41 of 44 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemove

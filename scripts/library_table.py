@@ -3,11 +3,11 @@
 the one inside a lifter against the sources with --check.
 
 A manifest has the form of docs/source_corpus_v2.json. A repository is a Git
-commit, or a folder in the archive of the manifest; if `sources` lists none of
-its files, all below `production_root` are taken but tests and stories. The keys
-of the functions depend on how the engine shapes a program: after a change of
-that, or of the compiler, make the table again. Only names of variables go into
-it, never source text or comments.
+commit, or a folder in an archive: its own or that of the manifest. If `sources`
+lists none of its files, all below `production_root` are taken but tests and
+stories. The keys of the functions depend on how the engine shapes a program:
+after a change of that, or of the compiler, make the table again. Only names of
+variables go into it, never source text or comments.
 """
 import argparse
 import concurrent.futures
@@ -23,7 +23,7 @@ from public_source_roundtrip import checkout
 from roadmap_v2 import ROOT, checked, fixture_path, sha256
 
 MANIFESTS = [ROOT / "docs" / name for name in
-             ("source_corpus_v2.json", "engine-v3/source-holdout.json", "library/studio.json")]
+             ("source_corpus_v2.json", "engine-v3/source-holdout.json", "library/studio.json", "library/community.json")]
 TABLE = ROOT / "luau-lifter/src/engine/library/public.table"
 NOTICES = ROOT / "docs/library/NOTICES.md"
 # Roblox compiles constant vectors into the bytecode. The rest is the default of
@@ -40,7 +40,9 @@ def unpack(archive, vendor):
     folder = vendor / archive["sha256"][:16]
     packed = folder.with_suffix(".zip")
     if not packed.exists():
-        urllib.request.urlretrieve(archive["url"], packed)
+        request = urllib.request.Request(archive["url"], headers=archive.get("headers", {}))
+        with urllib.request.urlopen(request, timeout=180) as answer:
+            packed.write_bytes(answer.read())
     if sha256(packed) != archive["sha256"]:
         raise ValueError(f"not the pinned archive: {archive['url']}")
     if not folder.exists():
@@ -64,13 +66,16 @@ def as_roblox(source):
     return MEMBER.sub(lambda member: b"Vector3.new(" + MEMBERS[member[1]] + b")", source)
 
 
+def called(repository):
+    return " ".join(filter(None, map(repository.get, ("name", "version"))))
+
+
 def sources(manifest, vendor):
     """The library and the path of every source."""
-    if any("commit" in repository for repository in manifest["repositories"]):
-        checkout(manifest, vendor, fetch=True)
+    checkout({**manifest, "repositories": [entry for entry in manifest["repositories"] if "commit" in entry]}, vendor, fetch=True)
     for repository in manifest["repositories"]:
         pinned = "commit" in repository
-        root = vendor / repository["name"] if pinned else unpack(manifest["archive"], vendor)
+        root = vendor / repository["name"] if pinned else unpack(repository.get("archive") or manifest["archive"], vendor)
         files = [entry["file"] for entry in manifest["sources"] if entry["repo"] == repository["name"]]
         if not files:
             below = fixture_path(root, repository["production_root"]).rglob("*.lua*")
@@ -80,15 +85,16 @@ def sources(manifest, vendor):
             raise ValueError(f"no sources: {repository['name']}")
         for file in files:
             path = fixture_path(root, file)
-            named = version(root, path) if pinned else " ".join(filter(None, map(repository.get, ("name", "version"))))
+            named = version(root, path) if pinned and "version" not in repository else called(repository)
             home = ", ".join(filter(None, (repository["lineage"], repository["license"]["spdx"])))
             yield f"{named or repository['name']} ({home})", path
 
 
-def notices(manifests, vendor):
+def notices(manifests, vendor, texts):
+    """The table of all libraries, and below it what NOTICES.md has there: the text of every licence."""
     text = ("# Public libraries\n\nTovek recognises functions of these libraries by a hash of what they do and takes the names\n"
-            "of their variables from there. None of their text is in Tovek. Made by `scripts/library_table.py`.\n\n"
-            "| Library | Copyright | Licence |\n| --- | --- | --- |\n")
+            "of their variables from there. None of their text is in Tovek. `scripts/library_table.py` makes the\n"
+            "table and keeps the licence texts below it.\n\n| Library | Copyright | Licence |\n| --- | --- | --- |\n")
     for repository in (entry for manifest in manifests for entry in manifest["repositories"]):
         licence = repository["license"]
         owners = licence.get("copyright")
@@ -96,11 +102,14 @@ def notices(manifests, vendor):
             lines = fixture_path(vendor / repository["name"], licence["path"]).read_text(encoding="utf-8").splitlines()
             owners = [line.strip() for line in lines if re.match(r"\s*Copyright (?!.*\[)\S*\s*\d", line)]
         owners = owners or [f"Copyright (c) the authors of {repository['lineage']}"]
-        name = " ".join(filter(None, map(repository.get, ("name", "version"))))
+        name = called(repository)
         name = f"[{name}]({repository['url'].removesuffix('.git')})" if "url" in repository else name
+        for part in (licence["spdx"] or "").split(" AND "):
+            if part and f"\n## {part}\n" not in texts:
+                raise ValueError(f"{NOTICES.name} has no text of {part}, the licence of {name}")
         spdx = f"[{licence['spdx']}]({licence['url']})" if "url" in licence else licence["spdx"] or "none stated"
         text += f"| {name} | {'; '.join(owners)} | {spdx} |\n"
-    return text
+    return text + texts
 
 
 def main():
@@ -133,7 +142,8 @@ def main():
     if done.returncode == 0 and not args.check:
         print(f"{len(found)} sources, {args.out.stat().st_size} bytes: build the lifter again")
         if args.out == TABLE:
-            NOTICES.write_text(notices(manifests, args.vendor), encoding="utf-8", newline="\n")
+            text = NOTICES.read_text(encoding="utf-8")
+            NOTICES.write_text(notices(manifests, args.vendor, text[text.index("\n## "):]), encoding="utf-8", newline="\n")
     return done.returncode
 
 

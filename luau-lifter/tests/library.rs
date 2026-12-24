@@ -19,6 +19,48 @@ fn a_public_library_is_told_and_gives_its_names() {
     assert!(text.contains("\t\t\tnextTick = start + self.Interval * n\n"), "{text}");
 }
 
+/// A manifest of `scripts/library_table.py` has four kinds of sources. Here is a
+/// module of each, compiled like `public_library.luaubc`; all are MIT:
+/// `source/List/insert.luau` of duckarmor/Freeze 0.1.4 (copyright 2022 Benjamin
+/// Brimeyer), `Modules/Guid` of MaximumADHD/Roblox-Utils at 5926d8b (copyright
+/// 2025-present Max G.), `Dictionary/flip.lua` of freddylist/llama 1.0.0
+/// (copyright 2020 Frederik List) and `src/shallowEqual.luau` of
+/// jsdotlua/shared 17.2.1 (copyright 2020-2023 Roblox Corporation, copyright
+/// Facebook, Inc. and its affiliates).
+#[test]
+fn every_kind_of_source_gives_its_names() {
+    let kinds: [(&[u8], &str, &str); 4] = [
+        // All files below a folder of a repository.
+        (
+            include_bytes!("fixtures/library_of_a_commit.luaubc"),
+            "2 of 2 functions are the same as in freeze 0.1.4 (duckarmor/Freeze, MIT)",
+            "function insert(list, index, ...)\n",
+        ),
+        // Files that are listed one by one.
+        (
+            include_bytes!("fixtures/library_of_a_file.luaubc"),
+            "3 of 3 functions are the same as in guid 1.0.1 (MaximumADHD/Roblox-Utils, MIT)",
+            "\n\tlocal stream = value:gsub(\"-\", \"\")\n",
+        ),
+        // A folder in the archive of a manifest.
+        (
+            include_bytes!("fixtures/library_of_an_archive.luaubc"),
+            "1 of 1 functions is the same as in llama 1.0.0 (freddylist/llama, MIT)",
+            "\n\tlocal dictionaryType = type(dictionary)\n",
+        ),
+        // A package of a registry.
+        (
+            include_bytes!("fixtures/library_of_a_package.luaubc"),
+            "2 of 2 functions are the same as in shared 17.2.1 (jsdotlua/react-lua, MIT)",
+            "function shallowEqual(objA, objB)",
+        ),
+    ];
+    for (bytecode, heading, line) in kinds {
+        let text = Request::new(bytecode, 1).execute().unwrap().source;
+        assert!(text.starts_with(&format!("-- {heading} and take")) && text.contains(line), "{text}");
+    }
+}
+
 #[test]
 fn an_option_leaves_the_names_to_the_script() {
     let settings = EngineOptions::from_flag_bits(NO_LIBRARY_NAMES).unwrap();

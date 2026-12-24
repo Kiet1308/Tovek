@@ -50,7 +50,7 @@ def checkout(manifest, vendor, *, fetch, timeout=30):
         if not re.fullmatch(r"[0-9a-f]{40}", commit):
             raise ValueError("manifest commit must be a full SHA")
         if not path.exists() and fetch:
-            checked(["git", "clone", "--no-checkout", repository["url"], path], timeout=180)
+            checked(["git", "clone", "--no-checkout", "--filter=blob:none", repository["url"], path], timeout=180)
             checked(["git", "-C", path, "checkout", "--detach", commit], timeout=60)
         head, _ = checked(["git", "-C", path, "rev-parse", "HEAD"], timeout=timeout)
         if head.decode().strip() != commit:

@@ -115,12 +115,21 @@ python3 scripts/library_table.py --vendor DIR --compiler LUAU_COMPILE --lifter t
 ```
 
 `LUAU_COMPILE` is the one of `NEWEST_LUAU_COMMIT` in `ci.yaml`; the sources come from the
-manifests (`docs/source_corpus_v2.json`, `docs/engine-v3/source-holdout.json`,
-`docs/library/studio.json`) and are loaded into `DIR` once. A library more is an entry in
-a manifest: name, version, home, licence, and a Git commit or a folder in a pinned archive.
-Its licence has to be known, and only names go into the table, never text or comments.
-`docs/library/roblox.json`, the scripts Roblox itself puts into every game, is not in it.
-Every score that compares names with a public source runs with `--no-library-names`.
+manifests and are loaded into `DIR` once:
+
+* `docs/source_corpus_v2.json` and `docs/engine-v3/source-holdout.json`: the modules other
+  checks use as well.
+* `docs/library/studio.json`: packages that come with Roblox Studio.
+* `docs/library/community.json`: what else real games hold, in the versions they hold. Where
+  two versions of a library name more functions than one, both are there.
+
+That is 12,444 different functions in 2,944 files of 69 repositories. A library more is an
+entry in the last one: name, home, licence, and a Git commit or a pinned archive. Its licence
+has to be known, also that of modules it carries from others: list the files under `sources`
+to leave some out. The text of the licence goes into `docs/library/NOTICES.md`, and only names
+into the table, never text or comments. `docs/library/roblox.json`, the scripts Roblox itself
+puts into every game, is not in it. Every score that compares names with a public source runs
+with `--no-library-names`.
 
 A source is compiled once, as Roblox does it: by the newest compiler at `-O2`, with
 `Vector3.zero` and its like as constants. Built another way most functions have the same key.
