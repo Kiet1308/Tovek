@@ -332,8 +332,6 @@ fn metamethod(name: Word) -> Option<bool> {
 struct Script {
     /// By text: how functions of that name are called.
     called: Vec<u8>,
-    /// What is called with a colon on a variable.
-    on_tables: Vec<(Local, Text)>,
     /// Functions of a table called on something else, by the path to them.
     on_others: Vec<u64>,
     /// Names of functions that are called with a dot on what can be no object.
@@ -357,8 +355,8 @@ struct Script {
 const OWN: u32 = 1;
 /// A function of the table.
 const FUNCTION: u32 = 2;
-/// One that another calls on its parameter.
-const BESIDE: u32 = 4;
+/// What is called with a colon on the table, or by a function of it on its parameter.
+const CALLED: u32 = 4;
 /// A field that a method stores.
 const KEPT: u32 = 8;
 
@@ -377,14 +375,7 @@ impl Script {
         self.called.resize(namer.source.strings.len() + namer.tree.texts.len(), 0);
         for &(call, _) in &census.calls {
             match namer.tree.expr(call) {
-                Expr::Method { object, name, .. } => {
-                    self.called[name.index()] |= COLON;
-                    if namer.on.fields.any(name)
-                        && let Some(table) = namer.local(object)
-                    {
-                        self.on_tables.push((table, name));
-                    }
-                }
+                Expr::Method { name, .. } => self.called[name.index()] |= COLON,
                 Expr::Call { callee, .. } => {
                     let Expr::Field { base, name } = namer.tree.expr(callee) else { continue };
                     self.called[name.index()] |= DOT;
@@ -421,7 +412,6 @@ impl Script {
             }
         }
         self.on_others.sort_unstable();
-        self.on_tables.sort_unstable();
     }
 
     /// The variables that hold an object of a class, or a component.
@@ -542,13 +532,13 @@ impl Script {
     fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
         self.tables += 1;
         self.marks.resize(self.called.len(), 0);
-        let stored = namer.census.uses(table).iter().filter(|used| FIELDS & any(&[used.kind]) != 0).map(|used| used.name);
-        let mut known = judged.contains(&Receiver::Method)
-            || self.on_tables.binary_search_by_key(&table, |called| called.0).is_ok();
-        for name in namer.entries(namer.binding(table).only).chain(stored) {
-            if !namer.on.fields.any(name) {
+        let mut known = judged.contains(&Receiver::Method);
+        let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
+        let uses = namer.census.uses(table).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0);
+        for (name, what) in entries.chain(uses.map(|used| (used.name, if used.kind == Kind::Receiver { CALLED } else { OWN }))) {
+            if namer.on.fields.any(name) == (what == CALLED) {
                 known = true;
-                self.mark(name, OWN);
+                self.mark(name, what);
             }
         }
         if !known {
@@ -570,7 +560,7 @@ impl Script {
             for used in namer.census.uses(receiver).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0) {
                 shares |= self.is_marked(used.name, OWN);
                 if used.kind == Kind::Receiver && used.name != definition.name && self.is_marked(used.name, FUNCTION) {
-                    self.mark(used.name, BESIDE);
+                    self.mark(used.name, CALLED);
                     calls = true;
                 }
             }
@@ -582,7 +572,7 @@ impl Script {
         let mut proven = false;
         open.retain(|&(at, receiver, acts)| {
             let name = group[at].name;
-            let method = acts || self.is_marked(name, BESIDE) || self.on_tables.binary_search(&(table, name)).is_ok();
+            let method = acts || self.is_marked(name, CALLED);
             if method {
                 proven = true;
                 judged[at] = Receiver::Method;
