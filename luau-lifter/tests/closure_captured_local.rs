@@ -75,3 +75,13 @@ fn a_closure_shares_a_variable_only_on_its_way() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("\t\tthen (function()\n\t\t\tv = limit\n\t\tend)(p)\n\t\telse nil\n\ttake(v2)\n"), "{source}");
 }
+
+/// `captured_target_stored_early`: what runs behind such a target gets a name first.
+/// Where nothing runs, a swap is one statement.
+#[test]
+fn a_captured_target_waits_for_no_call() {
+    let bytecode = include_bytes!("fixtures/captured_target_stored_early.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\t\tlocal difference = i - fn(v)\n\t\t\tp, v = v, difference\n"), "{source}");
+    assert!(source.contains("\tp, p2, p3 = p2, p3, p\n\tfn()\n\tp2, p = p, p2\n"), "{source}");
+}

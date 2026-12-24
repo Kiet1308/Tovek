@@ -384,6 +384,37 @@ impl Plan {
     pub fn literal(&self, id: LiteralId) -> &[OpId] {
         &self.entries[self.literals[id.index()].entries.range()]
     }
+
+    /// `a, b = b, f()`: Luau stores a local as soon as its value is there, so `f`
+    /// may see it in `a` already. It waits for the values behind if one of them
+    /// names the local. If nothing runs in them nobody can tell.
+    pub fn stores_early(&self, ir: &Ir<'_>, stores: &[OpId], at: usize) -> bool {
+        let writes = ir.op(stores[at]).writes;
+        let var = if writes.is_empty() { VarId::NONE } else { self.variable[writes.start as usize] };
+        let behind = &stores[at + 1..];
+        self.vars.get(var.index()).is_some_and(|var| var.shared)
+            && behind.iter().any(|&store| self.runs(ir, store))
+            && !behind.iter().any(|&store| self.names(ir, store, var))
+    }
+
+    /// What makes the operands of an operation in place; else their variables.
+    fn parts<'x>(&'x self, ir: &'x Ir<'_>, id: OpId) -> impl Iterator<Item = Result<OpId, VarId>> + 'x {
+        ir.operands(id)[..ir.evaluated(ir.op(id))].iter().map(|&read| {
+            let maker = ir.maker(read).filter(|maker| matches!(self.acts[maker.index()], Act::Place | Act::Forward));
+            let var = self.variable[read.index()];
+            maker.ok_or(var)
+        })
+    }
+
+    /// Whether an operation, with its operands in place, does more than to read
+    /// variables and to calculate.
+    pub fn runs(&self, ir: &Ir<'_>, id: OpId) -> bool {
+        ir.op(id).effect != Effect::Pure || self.parts(ir, id).any(|part| part.is_ok_and(|part| self.runs(ir, part)))
+    }
+
+    fn names(&self, ir: &Ir<'_>, id: OpId, var: VarId) -> bool {
+        self.parts(ir, id).any(|part| part.map_or_else(|own| own == var, |part| self.names(ir, part, var)))
+    }
 }
 
 /// Storage that goes from function to function.

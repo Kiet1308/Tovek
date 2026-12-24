@@ -287,6 +287,7 @@ impl Checker<'_, '_> {
                 _ => return self.fault(store, "an assignment to nothing"),
             }
         }
+        let (mut early, before) = (Vec::new(), self.clock.read);
         if call.known() {
             let writes = ir.ops.get(call.index()).map_or(Span::default(), |op| op.writes);
             for (at, &store) in stores.iter().enumerate() {
@@ -300,17 +301,24 @@ impl Checker<'_, '_> {
             }
             self.run(call)?;
         } else {
-            for &store in stores {
+            for (index, &store) in stores.iter().enumerate() {
                 if Multiple::makes(ir, store) {
                     self.run(store)?;
-                    continue;
+                } else {
+                    let at = ir.op(store).reads.len() - 1;
+                    if self.operand(store, at)? && !ir.op(store).writes.is_empty() {
+                        // What goes to a variable is there before the next value. A
+                        // field gets it from the register when it is stored.
+                        let var = plan.variable[plan.operands(ir.op(store))[at].index()];
+                        self.notice(var, ir.operands(store)[at], store)?;
+                    }
                 }
-                let at = ir.op(store).reads.len() - 1;
-                if self.operand(store, at)? && !ir.op(store).writes.is_empty() {
-                    // What goes to a variable is there before the next value. A
-                    // field gets it from the register when it is stored.
-                    let var = plan.variable[plan.operands(ir.op(store))[at].index()];
-                    self.notice(var, ir.operands(store)[at], store)?;
+                if plan.stores_early(ir, stores, index) && self.work.vars[plan.variable[moved(store).index()].index()].declared {
+                    if !Multiple::makes(ir, store) {
+                        self.runs(store)?;
+                    }
+                    self.store(moved(store), store)?;
+                    early.push(store);
                 }
             }
         }
@@ -341,7 +349,16 @@ impl Checker<'_, '_> {
         if stores.iter().all(|&store| !ir.op(store).writes.is_empty()) {
             stores.sort_unstable();
         }
+        // Where nothing runs in between it is one moment: a variable may be read
+        // before another one is stored that the bytecode stores first.
+        let reads = self.clock.read;
+        if !call.known() && !stores.iter().any(|&store| plan.runs(ir, store)) {
+            self.clock.read = before;
+        }
         for store in stores {
+            if early.contains(&store) {
+                continue;
+            }
             if Multiple::makes(ir, store) {
                 self.store(moved(store), store)?;
                 continue;
@@ -359,6 +376,7 @@ impl Checker<'_, '_> {
             }
             self.happens(values::when(store) + 1, store)?;
         }
+        self.clock.read = self.clock.read.max(reads);
         Ok(())
     }
 }

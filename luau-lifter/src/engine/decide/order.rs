@@ -781,6 +781,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 // A field gets a variable when it is stored.
                 self.take(store, op.reads.len() - 1, !op.writes.is_empty(), &mut all, &mut { nobody })?;
             }
+            if !call.known() && self.plan.stores_early(ir, &self.plan.stores[stores.range()], at - stores.start as usize) {
+                all.event(2 * store.0 + 1);
+            }
         }
         for at in stores.range() {
             let store = self.plan.stores[at];
