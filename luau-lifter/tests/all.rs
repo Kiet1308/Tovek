@@ -76,6 +76,7 @@ mod options;
 mod reads_easily;
 mod reads_well;
 mod record_layout;
+mod recorded_types;
 mod register_of_a_dead_local;
 mod register_phi_webs;
 mod reports;

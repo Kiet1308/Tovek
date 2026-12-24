@@ -208,7 +208,7 @@ fn a_loop_that_returns_its_shared_variable_is_one_region() {
 fn arguments_of_a_copy_in_native_code_are_no_variables() {
     outputs(include_bytes!("fixtures/arguments_of_native_copies.luaubc"), |source| {
         assert!(source.contains(" = pretty and \"\\n\" .. indent(data.char, data.size, data.depth) or \"\" -- inferred equivalent call\n"), "{source}");
-        assert!(source.contains("\tlocal size = data.size\n"), "{source}");
+        assert!(source.contains("\tlocal size: number = data.size\n"), "{source}");
         assert!(!source.contains("local char") && !source.contains("local depth"), "{source}");
     });
 }
