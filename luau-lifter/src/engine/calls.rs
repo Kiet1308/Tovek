@@ -64,6 +64,8 @@ impl Recovered {
 /// Larger functions are never copied.
 const MOST_WORDS: usize = 16_384;
 const MOST_PARAMETERS: u8 = 64;
+/// With so many registers taken Luau leaves every call where it is.
+const CROWDED: u8 = 128;
 /// How many functions to compare with a place before looking for ones that do
 /// the same, and how many of those to remember.
 const SOME: usize = 8;
@@ -508,7 +510,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
                 if call.code != LOP_CALL || call.reads.is_empty() {
                     continue;
                 }
-                let held = side.read(ir.operands(op)[0], side.before(op));
+                let function = ir.operands(op)[0];
+                if ir.values[function.index()].reg.0 >= CROWDED {
+                    continue;
+                }
+                let held = side.read(function, side.before(op));
                 let helper = self.function(id, side, held.value);
                 let Some(helper) = helper else { continue };
                 let open = ir.packs.get(call.produces.index()).is_some_and(|pack| pack.demand == Demand::Open);
