@@ -79,3 +79,5 @@ Thumbs.db
 !/docs/bytecode_roundtrip/baseline_semantic_roundtrip.json
 !/docs/v2_8/public_proof_results.json
 !/docs/engine-v3/*.json
+# Crash reports of the compiler
+rustc-ice-*.txt
