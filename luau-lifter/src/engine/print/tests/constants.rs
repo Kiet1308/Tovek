@@ -108,6 +108,14 @@ fn bits(count: usize) -> impl Iterator<Item = u64> {
     })
 }
 
+impl Build {
+    fn vector(&self, parts: [f64; 4]) -> Id {
+        let at = self.0.borrow().tree.vectors.len() as u32;
+        self.0.borrow_mut().tree.vectors.push(parts);
+        self.add(Expr::Vector(at))
+    }
+}
+
 /// The text of every value, printed as one list.
 fn texts(ids: impl Fn(&Build) -> Vec<Id>, spelling: &Spelling) -> Vec<String> {
     let b = Build::default();
@@ -441,13 +449,7 @@ fn the_bits_a_library_takes_are_hexadecimal() {
 #[test]
 fn vectors_are_made_by_the_constructor_of_their_host() {
     let shown = |parts: [f64; 4], vector: Constructor, math: bool| {
-        let spelling = Spelling::new(math, vector, false, &[]);
-        let vector = |b: &Build| {
-            b.0.borrow_mut().tree.vectors.push(parts);
-            let count = b.0.borrow().tree.vectors.len() as u32;
-            b.add(Expr::Vector(count - 1))
-        };
-        texts(|b| vec![vector(b), b.binary(b.global("x"), Binary::Pow, vector(b))], &spelling).remove(0)
+        texts(|b| vec![b.vector(parts)], &Spelling::new(math, vector, false, &[])).remove(0)
     };
     use Constructor::*;
     assert_eq!(shown([0.1, 1.0, -0.0, 0.0], Create, false), "vector.create(0.1, 1, -0)");
@@ -459,4 +461,53 @@ fn vectors_are_made_by_the_constructor_of_their_host() {
     assert_eq!(shown([-1.0, -10.0, -3.0, 0.0], Vector3, false), "Vector3.new(-1, -10, -3)");
     assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10000000000, 16777216)");
     assert_eq!(shown([f64::NAN, 1.0, 2.0, 0.0], Vector3, false), "Vector3.new(-(0 / 0), 1, 2)");
+}
+
+#[test]
+fn a_vector_the_library_names_has_that_name() {
+    let vector3 = Spelling::new(false, Constructor::Vector3, false, &[]);
+    let shown = |build: &dyn Fn(&Build) -> Id| texts(|b| vec![build(b)], &vector3).remove(0);
+    for (parts, name) in [
+        ([0.0, 0.0, 0.0], "zero"),
+        ([1.0, 1.0, 1.0], "one"),
+        ([1.0, 0.0, 0.0], "xAxis"),
+        ([0.0, 1.0, 0.0], "yAxis"),
+        ([0.0, 0.0, 1.0], "zAxis"),
+    ] {
+        let [x, y, z] = parts;
+        let name = format!("Vector3.{name}");
+        assert_eq!(shown(&|b| b.vector([x, y, z, 0.0])), name);
+        assert_eq!(value(|b| b.vector([x, y, z, 0.0])), format!("vector.create({x}, {y}, {z})"));
+        assert_eq!(shown(&|b| b.vector([x, y, z, 1.0])), format!("vector.create({x}, {y}, {z}, 1)"));
+        // Where a name stands a path does, and a call.
+        assert_eq!(shown(&|b| b.field(b.vector([x, y, z, 0.0]), "X")), format!("{name}.X"));
+        assert_eq!(shown(&|b| b.method(b.vector([x, y, z, 0.0]), "Dot", &[b.global("up")])), format!("{name}:Dot(up)"));
+        assert_eq!(shown(&|b| b.call(b.global("f"), &[b.vector([x, y, z, 0.0])])), format!("f({name})"));
+        assert_eq!(shown(&|b| b.binary(b.vector([x, y, z, 0.0]), Binary::Mul, b.global("x"))), format!("{name} * x"));
+        // `-0` is another number.
+        for at in 0..3 {
+            let mut parts = [x, y, z, 0.0];
+            parts[at] = if parts[at] == 0.0 { -0.0 } else { -1.0 };
+            let [x, y, z, _] = parts;
+            assert_eq!(shown(&|b| b.vector(parts)), format!("Vector3.new({x}, {y}, {z})"));
+        }
+        // The sign of the whole one was folded into every part.
+        let negative = |b: &Build| b.vector([-x, -y, -z, 0.0]);
+        if name == "Vector3.one" {
+            assert_eq!(shown(&negative), "Vector3.new(-1, -1, -1)");
+            continue;
+        }
+        assert_eq!(shown(&negative), format!("-{name}"));
+        assert_eq!(shown(&|b| b.field(negative(b), "X")), format!("(-{name}).X"));
+        assert_eq!(shown(&|b| b.binary(b.global("x"), Binary::Sub, negative(b))), format!("x - -{name}"));
+        assert_eq!(shown(&|b| b.unary(Unary::Minus, negative(b))), format!("-(-{name})"));
+    }
+    assert_eq!(shown(&|b| b.field(b.vector([4.0, 1.0, 2.0, 0.0]), "X")), "Vector3.new(4, 1, 2).X");
+    // The name may be called, as the bracket of the constructor.
+    let b = Build::default();
+    let body = [
+        b.assign(&[b.global("x")], &[b.vector([0.0; 4])]),
+        b.run(b.call(b.or(&[b.global("f"), b.global("g")]), &[])),
+    ];
+    assert_eq!(b.spelled(&body, &vector3), "x = Vector3.zero;\n(f or g)()");
 }

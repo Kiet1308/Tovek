@@ -186,6 +186,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     pub(super) fn prefix_groups(&self, id: Id) -> bool {
         match self.tree.expr(id) {
             Expr::Local(_) | Expr::Global(_) | Expr::Field { .. } | Expr::Index { .. } => false,
+            // A call or a path: `Vector3.yAxis:Cross(side)`.
+            Expr::Vector(vector) => self.is_negated(vector),
             // A call of `format` may print as a string.
             Expr::One(value) => match self.tree.expr(value) {
                 Expr::Method { object, name, .. } => self.is_string_format(object, name),

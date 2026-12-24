@@ -7,6 +7,16 @@ use crate::engine::program::{EACH, all_bytes, is_name};
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
 
+/// The vectors that `Vector3` has names for. The compiler of a game folds a name
+/// as it does the constructor, so the bytecode says nothing of which it was.
+const NAMED: [([f64; 3], &str); 5] = [
+    ([0.0, 0.0, 0.0], "Vector3.zero"),
+    ([1.0, 1.0, 1.0], "Vector3.one"),
+    ([1.0, 0.0, 0.0], "Vector3.xAxis"),
+    ([0.0, 1.0, 0.0], "Vector3.yAxis"),
+    ([0.0, 0.0, 1.0], "Vector3.zAxis"),
+];
+
 /// Adds a word that lies in `around`. Most are short: so many bytes are copied
 /// always, and what stands behind the word falls off again. A copy that asks
 /// for the size takes three times as long, as no two in a row are alike.
@@ -264,10 +274,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             self.byte(b'-');
             parts = parts.map(|part| -part);
         }
-        self.put(match self.spelling.vector {
-            Constructor::Vector3 if count == 3 => "Vector3.new(",
-            _ => "vector.create(",
-        });
+        let vector3 = self.spelling.vector == Constructor::Vector3 && count == 3;
+        // Bit for bit: `-0` is no `0`.
+        let same = |named: &[f64; 3]| named.iter().zip(&parts).all(|(named, part)| named.to_bits() == part.to_bits());
+        if let Some((_, name)) = NAMED.iter().find(|(named, _)| vector3 && same(named)) {
+            return self.put(name);
+        }
+        self.put(if vector3 { "Vector3.new(" } else { "vector.create(" });
         for (at, &part) in parts[..count].iter().enumerate() {
             if at != 0 {
                 self.put(", ");
