@@ -318,6 +318,13 @@ impl Poll {
         }
     }
 
+    fn hear_unless(&mut self, name: Option<&str>, usage: Option<Usage>) {
+        let other = |line: &&Line| name.is_none_or(|name| !name.eq_ignore_ascii_case(line.name()));
+        if let Some(line) = usage.and_then(line).filter(other) {
+            self.count(line, line.percent);
+        }
+    }
+
     fn count(&mut self, line: &'static Line, percent: u8) {
         let name = line.name();
         let numeric = line.kinds & NUMERIC != 0;
@@ -620,14 +627,15 @@ impl Namer<'_> {
         });
         if let Some(name) = name.filter(|name| *name != w::NOTHING) {
             poll.hear(poll.kind(OF).name(self.pool, name).map(|usage| usage.next().number(index)));
+            let given = self.pool.of_giver(name).map(|given| self.pool.str(given)).and_then(|given| words::words(given).last());
             let mut last = None;
             for word in words::words(self.pool.str(name)) {
                 last = Some(word);
-                poll.hear(poll.kind(OF_WORD).lower(word).map(|usage| usage.next().number(index)));
+                poll.hear_unless(given, poll.kind(OF_WORD).lower(word).map(|usage| usage.next().number(index)));
             }
             if let Some(last) = last {
                 let usage = poll.kind(OF_LAST).lower(last);
-                poll.hear(usage.map(|usage| usage.next().number(index).mark(b'/').number(count)));
+                poll.hear_unless(given, usage.map(|usage| usage.next().number(index).mark(b'/').number(count)));
             }
         }
         let Place::Argument(call, slot) = place else { return };

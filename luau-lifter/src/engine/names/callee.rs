@@ -120,6 +120,15 @@ impl Pool {
         self.once(By::Maker, callee, |pool, callee, name| pool.made(pool.callee(callee), name).is_some())
     }
 
+    /// What a function gives that hardly takes the same: `FindPlayer(part)`,
+    /// `createButton(parent)`. In public sources one in ten of these has a parameter
+    /// called so; with a verb that does something to what it names every second.
+    pub fn of_giver(&mut self, callee: Word) -> Option<Word> {
+        let verb = self.callee(self.str(callee)).verb;
+        let takes = matches!(verb, w::add | w::register | w::resolve | w::normalize | w::clone | w::ensure | w::open | w::load | w::convert);
+        if takes { None } else { self.of_maker(callee) }
+    }
+
     /// Writes that, and says whether the verb is one of those that always give it.
     fn made(&self, callee: Callee<'_>, name: &mut String) -> Option<bool> {
         // `tryGetPlayer` gives one or none.
