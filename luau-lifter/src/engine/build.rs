@@ -860,7 +860,6 @@ impl Builder<'_, '_> {
         op.code == LOP_FORGPREP
             && self.program.optimized
             && matches!(self.work.list[base..], [first, _, last] if next(first) && self.tree.expr(last) == Expr::Nil)
-            && self.ir.maker(self.ir.operands(header)[0]).is_some_and(|maker| self.ir.op(maker).effect == Effect::Pure)
     }
 
     fn close_for(&mut self, header: OpId, start: usize, values: List) {

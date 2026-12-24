@@ -984,7 +984,9 @@ impl Shaper<'_> {
         true
     }
 
-    /// `if not x then x = e end` on one line is `x = x or e`.
+    /// `if not x then x = e end` on one line is `x = x or e`. But the code of a call
+    /// that was put back runs in `x` itself, and beside it for `x or e`: a closure
+    /// that looks meanwhile sees another value.
     fn is_default(&mut self, draft: Draft, arms: List) -> bool {
         let Arm { test, body, line } = self.arms[arms.start as usize];
         let tree = &*self.tree;
@@ -992,7 +994,9 @@ impl Shaper<'_> {
         let &[Stmt::Assign { targets, values }] = tree.block(body) else { return false };
         let (&[target], &[value]) = (tree.list(targets), tree.list(values)) else { return false };
         let store = self.closed[body.start as usize].span;
-        if !matches!(tree.expr(tested), Expr::Local(_))
+        let Expr::Local(local) = tree.expr(tested) else { return false };
+        let copied = matches!(tree.expr(value), Expr::Call { marks, .. } if marks.restored);
+        if copied && tree.locals[local.index()].captured
             || tree.expr(target) != tree.expr(tested)
             || store.known() && store.first != line
         {
