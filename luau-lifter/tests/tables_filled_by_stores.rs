@@ -70,3 +70,18 @@ fn a_list_with_a_hole_keeps_its_room() {
     assert!(source.contains("\nlocal list = { nil, nil, nil }\nlist[1] = 1\nprint(3)\nlist[3] = 3\nprint(#list)\n"), "{source}");
     assert!(source.contains("\nlocal list2 = {}\nlist2[1] = 1\nlist2[2] = 2\n"), "{source}");
 }
+
+/// `luau-compile --binary -O1 -g0 table_size_of_the_text.luau`, and `-g1`. Luau
+/// counts the stores in the order of the text: one that nothing leads to is not in
+/// the output, and one through a copy of the table is not seen. The size is written
+/// out then, or `#` finds another end beside the hole.
+#[test]
+fn a_table_keeps_the_size_that_the_text_does_not_give() {
+    for bytecode in [
+        &include_bytes!("fixtures/table_size_of_the_text_g0.luaubc")[..],
+        include_bytes!("fixtures/table_size_of_the_text_g1.luaubc"),
+    ] {
+        let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles");
+        assert_eq!(source.matches(" = { nil, nil, nil }\n").count(), 2, "{source}");
+    }
+}

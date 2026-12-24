@@ -151,6 +151,9 @@ impl Builder<'_, '_> {
                 return;
             }
             let values = if silent { List::EMPTY } else { self.list(&[expr]) };
+            if !self.work.hints.is_empty() {
+                self.note_copy(local, expr);
+            }
             if self.work.bare.is_some() {
                 self.note_table(local, expr, values);
             }
