@@ -301,7 +301,8 @@ impl<'a> Compare<'_, 'a, '_> {
         let mut returned = exits.map(|exit| self.now.returned(exit, index).map(|entry| self.resolve(entry)));
         let first = returned.next()??;
         let Entry::Same(Held { value, epoch: 0 }) = first else { return None };
-        let Value { reg, reader, joined: 0, .. } = *ir.value(value) else { return None };
+        // What meets where nothing reads it is none of the values.
+        let Value { reg, reader, joined: 0, .. } = *ir.values.get(value.index())? else { return None };
         let made = ir.op(self.start).writes.start..ir.op(end).writes.start;
         (returned.all(|other| other == Some(first))
             && self.now.arguments.iter().any(|argument| argument.raw == value)
