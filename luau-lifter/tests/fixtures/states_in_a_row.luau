@@ -51,6 +51,28 @@ local function halves(value, list)
 	return value
 end
 
+-- No arm leaves the state as it was.
+local function chosen(value)
+	local state = 41
+	while true do
+		if state < 30 then
+			if state < 12 then
+				report("last", value)
+				break
+			else
+				report("small")
+				state = 7
+			end
+		elseif value > 3 then
+			report("big")
+			state = 7
+		else
+			state = 13
+		end
+	end
+	return value
+end
+
 local function worked(value)
 	local state = 5
 	repeat
@@ -158,4 +180,4 @@ local function words(text)
 	return count
 end
 
-return loop, halves, worked, leaves, shares, named, words
+return loop, halves, chosen, worked, leaves, shares, named, words
