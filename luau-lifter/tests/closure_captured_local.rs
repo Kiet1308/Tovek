@@ -66,3 +66,12 @@ fn a_table_made_anew_in_a_closure_is_read_where_it_is_used() {
     assert!(out.contains("\n\t\tfn(getFloors())\n\n\t\tfor i = 1, #list do\n\t\t\tprint(list[i])\n"), "{out}");
     assert!(!out.contains(" = list\n"), "{out}");
 }
+
+/// `closure_in_a_chosen_arm`: the register of the variable is written in the arm
+/// where the closure is not made.
+#[test]
+fn a_closure_shares_a_variable_only_on_its_way() {
+    let bytecode = include_bytes!("fixtures/closure_in_a_chosen_arm.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tthen (function()\n\t\t\tv = limit\n\t\tend)(p)\n\t\telse nil\n\ttake(v2)\n"), "{source}");
+}

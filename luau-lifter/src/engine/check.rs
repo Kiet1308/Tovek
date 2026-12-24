@@ -110,6 +110,8 @@ pub(in crate::engine) struct Workspace {
     scope: Vec<VarId>,
     now: Vec<state::Slot>,
     cells: Vec<cells::Cell>,
+    /// The cells that open inside the expression at hand, with the blocks.
+    inner: Vec<(cells::Cell, u32)>,
     tokens: Vec<state::Token>,
     carried: Vec<(u32, u32)>,
     steps: Vec<groups::Step>,
@@ -286,7 +288,7 @@ impl Checker<'_, '_> {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
         emptied!(
-            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
+            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells, inner,
             tokens, carried, steps, labels, exits, through
         );
         if ir.joins as usize != ir.values.len() {

@@ -400,6 +400,7 @@ impl Checker<'_, '_> {
                 self.end_scopes();
             }
         }
+        self.work.inner.clear();
         let next = self.end(at, last)?;
         self.at = self.at.max(last);
         self.end_scopes();
@@ -648,6 +649,7 @@ impl Checker<'_, '_> {
                     if next >= end {
                         return self.fault(last, "a chosen value nothing can read");
                     }
+                    self.inner_cells(None);
                     self.lead(next, By::Blocks(at, next - 1), ValueId::NONE);
                     return Ok(next);
                 }
@@ -656,6 +658,7 @@ impl Checker<'_, '_> {
                 let end = self.choose(id, at)?;
                 self.choosing = ChoiceId::NONE;
                 self.at = self.ir.end(BlockId(end));
+                self.inner_cells(None);
                 self.after_choice(id, at, end)
             }
             End::Next => {
@@ -755,6 +758,7 @@ impl Checker<'_, '_> {
                 let Exit { edge, holds, .. } = self.work.exits[at];
                 let goes = kept.known() && join(self, edge);
                 if !kept.known() || goes == joined {
+                    self.inner_cells(Some(self.ir.edges[edge.index()].source.0));
                     lead(self, edge, holds, if goes { kept } else { ValueId::NONE })?;
                 }
             }
