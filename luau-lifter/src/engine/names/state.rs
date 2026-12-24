@@ -57,7 +57,7 @@ impl Namer<'_> {
         }
         if best.rank() == 0
             && binding.stores > 1
-            && let Some(name) = self.goes_on_from(local)
+            && let Some(name) = self.starts_as(local)
         {
             best.own(Some(Own { name, rank: 24, noun: false }));
         }
@@ -194,8 +194,9 @@ impl Namer<'_> {
                     _ => own::name(self, store.node),
                 }
             };
-            // What stands in for a thing that is not there.
-            if own.is_none() && self.is(store.node) == Is::Table {
+            // What stands in for a thing that is not there, and where a vector
+            // starts that is something with a name later.
+            if own.is_none() && self.is(store.node) == Is::Table || store.has(DECLARED) && self.is_zero(store.node) {
                 continue;
             }
             sources += 1;
@@ -790,11 +791,51 @@ impl Namer<'_> {
         })
     }
 
-    /// `local current = part while current do current = current.Parent end`
-    fn goes_on_from(&mut self, local: Local) -> Option<Word> {
+    /// What the value a variable starts with makes of it, whatever comes
+    /// later: `local color = part.Color if x then color = y end`, or
+    /// `local current = part while current do current = current.Parent end`.
+    fn starts_as(&mut self, local: Local) -> Option<Word> {
         let first = self.stores(local).next().filter(|first| first.has(DECLARED) && !first.has(RESULT))?;
-        let source = self.local(first.node)?;
-        self.copy_of(source, w::current)
+        if let Some(source) = self.local(first.node) {
+            return self.copy_of(source, w::current);
+        }
+        // Where it starts, and not what it is.
+        let class = match self.is(first.node) {
+            Is::Field { base, key } if own::starts(key) || key == w::Default => match self.is(base) {
+                Is::Field { key: class, .. } | Is::Global(class) if self.pool.type_like(class) => Some(base),
+                _ => return None,
+            },
+            // `Enum.NormalId.Front`
+            Is::Field { base, .. } if let Is::Field { base: library, .. } = self.is(base) => {
+                (self.global(library) == Some(w::Enum)).then_some(base)
+            }
+            _ => None,
+        };
+        let own = match class {
+            Some(class) => own::constructed(self, class),
+            None => own::name(self, first.node),
+        }?;
+        let text = self.pool.str(own.name);
+        let nothing = matches!(text, "zero" | "none" | "empty")
+            || text.strip_prefix("no").is_some_and(|rest| rest.starts_with(words::upper));
+        let unsaid = nothing || self.pool.is(own.name, CAPITALIZED) || vague(self.pool, own.name);
+        if !own.noun || own.rank <= own::MEANINGFUL || unsaid {
+            return None;
+        }
+        // Another kind of thing that goes into it later is another variable of
+        // the author in the same register, and so is one that is told in the
+        // same way to be something else.
+        let kind = self.is(first.node);
+        let another = self.census.uses(local).iter().filter(|used| used.kind == Kind::Set).any(|store| {
+            let is = self.is(store.node);
+            let made = matches!(is, Is::Call { callee, .. } if self.global(callee) == Some(w::setmetatable));
+            made || is == Is::Table
+                || class.is_none()
+                    && std::mem::discriminant(&is) == std::mem::discriminant(&kind)
+                    && own::name(self, store.node)
+                        .is_some_and(|other| other.rank > own::MEANINGFUL && other.name != own.name)
+        });
+        (!another).then_some(own.name)
     }
 
     /// `currentPart` of `part`. A map, a function and a constant are called by
@@ -805,7 +846,7 @@ impl Namer<'_> {
         let fixed = only != NONE && (matches!(self.bare(only), Expr::Function(_)) || self.is_constant(only) || self.is_huge(only));
         let name = self.name(source).0;
         let text = self.pool.str(name);
-        let of_all = text.starts_with("by") || text.contains("By") || text.starts_with("empty") || self.pool.is(name, CAPITALIZED);
+        let of_all = text.starts_with("by") || text.contains("By") || text == "zero" || text.starts_with("empty") || self.pool.is(name, CAPITALIZED);
         (!fixed && !of_all && name != w::dict).then(|| self.pool.joined(when, noun))
     }
 

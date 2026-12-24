@@ -73,7 +73,7 @@ fn a_list_nothing_gets_to_is_no_place_for_a_call() {
 fn a_function_a_closure_replaces_can_give_more() {
     let bytecode = include_bytes!("fixtures/function_stored_by_a_closure.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
-    assert!(source.contains("print((fn()))") && source.contains("return { (fn()) }"), "{source}");
+    assert!(source.contains("print((get()))") && source.contains("return { (get()) }"), "{source}");
 }
 
 /// Copied into place, a table is in a variable that a closure has before its
