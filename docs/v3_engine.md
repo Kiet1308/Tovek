@@ -77,7 +77,12 @@ In `build`, on the finished statements:
   unless the script does anything else with that table.
 * **Loops written out** (`shape/alike.rs`). `-O2` writes a short loop as its passes, one
   behind the other. Passes that are the same but for numbers a counter can make, bit for
-  bit, are a loop again.
+  bit, are a loop again. So is a value that each pass goes on with (`shape/steps.rs`):
+  `0 + a[1] + a[2] + a[3]`.
+* **Recorded types** (`types.rs`). Native code records the types of its variables: what the
+  source said, and what the compiler works out by itself. The first is written where the
+  value does not tell it, `local size: vector = p.size`; the second is wrong for some
+  fields and is left out.
 
 ## The data
 
