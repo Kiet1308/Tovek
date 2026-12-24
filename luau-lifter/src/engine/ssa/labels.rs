@@ -56,6 +56,9 @@ pub(super) struct Waiting {
     /// and where a `break` would go.
     test: u32,
     exit: u32,
+    /// The end of the innermost `for` that makes what it gives: a variable from
+    /// outside has a register below its own.
+    bound: u32,
     stood: Stood,
 }
 
@@ -355,7 +358,7 @@ impl Builder<'_, '_> {
                     // Behind a loop it was sent to on purpose.
                     if code != LOP_JUMP && !self.ends_loop(target) {
                         let given = self.given(landed.0);
-                        waiting.push(Waiting { pc, at: at as u32, given, test: NOWHERE, exit: NOWHERE, stood: Stood::No });
+                        waiting.push(Waiting { pc, at: at as u32, given, test: NOWHERE, exit: NOWHERE, bound: NOWHERE, stood: Stood::No });
                     }
                 } else {
                     over.push(Over { pc, target });
@@ -434,7 +437,14 @@ impl Builder<'_, '_> {
             waiting.truncate(left);
             if (end as usize) < self.ir.code.len() {
                 let exit = around.last().map_or(NOWHERE, |lasting| lasting.end);
-                waiting.push(Waiting { pc, at: at as u32, given, test: passing, exit, stood });
+                let of = self.ir.code[pc as usize];
+                let makes = |lasting: &&Loop| {
+                    let step = self.ir.code[lasting.latch as usize];
+                    matches!(step.code, LOP_FORNLOOP | LOP_FORGLOOP) && step.a <= of.a
+                };
+                let made = if of.b > 1 { around.iter().rev().find(makes) } else { None };
+                let bound = made.map_or(NOWHERE, |lasting| lasting.end);
+                waiting.push(Waiting { pc, at: at as u32, given, test: passing, exit, bound, stood });
             }
         }
         (self.work.over, self.work.waiting, self.work.around) = (over, waiting, around);
@@ -515,7 +525,7 @@ impl Builder<'_, '_> {
     /// `last` in the list, the next one that gives the same and that nothing
     /// between them passes.
     fn stood_for_jump(&self, waiting: &Waiting, last: usize) -> Stood {
-        let Waiting { pc, at, given, test, exit, stood } = *waiting;
+        let Waiting { pc, at, given, test, exit, bound, stood } = *waiting;
         // With a label at it, it was a `return` before jumps were sent on. And
         // at the end of the outermost block nothing is left to skip.
         if stood == Stood::No || test == NOWHERE {
@@ -528,11 +538,8 @@ impl Builder<'_, '_> {
         let end = pc + 1;
         let (at, to) = (at as usize, self.work.jumps[last].pc);
         // What a `for` makes ends with it, and no jump takes it along.
-        if exit != NOWHERE && exit <= to && word(pc).b > 1 {
-            let step = [exit - 2, exit - 1].map(word).into_iter().find(|step| matches!(step.code, LOP_FORNLOOP | LOP_FORGLOOP));
-            if step.is_some_and(|step| step.a <= word(pc).a) {
-                return Stood::No;
-            }
+        if bound <= to {
+            return Stood::No;
         }
         let before = self.above(pc);
         let copied = self.region(before).is_some();
