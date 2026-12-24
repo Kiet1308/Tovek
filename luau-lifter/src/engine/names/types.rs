@@ -96,13 +96,14 @@ impl Globals {
 
 /// Only types the bytecode keeps whole: of a table or a function it knows no
 /// more than that.
-fn parameter<'t>(tag: u8, chunk: &'t Chunk<'_>) -> Option<(&'t str, bool)> {
+pub(in crate::engine) fn recorded<'t>(tag: u8, chunk: &'t Chunk<'_>, game: bool) -> Option<(&'t str, bool)> {
     let name = match tag & !LBC_TYPE_OPTIONAL_BIT {
         LBC_TYPE_NIL => return Some(("nil", false)),
         LBC_TYPE_BOOLEAN => "boolean",
         LBC_TYPE_NUMBER => "number",
         LBC_TYPE_STRING => "string",
-        LBC_TYPE_VECTOR => "Vector3",
+        LBC_TYPE_VECTOR if game => "Vector3",
+        LBC_TYPE_VECTOR => "vector",
         LBC_TYPE_BUFFER => "buffer",
         LBC_TYPE_THREAD => "thread",
         tag @ LBC_TYPE_TAGGED_USERDATA_BASE..LBC_TYPE_TAGGED_USERDATA_END => {
@@ -311,7 +312,7 @@ impl<'w> Namer<'w> {
 
     /// The type that is written behind a parameter.
     pub(super) fn annotation(&self, local: Local) -> Option<(&'w str, bool)> {
-        parameter(self.tag(local)?, self.chunk)
+        recorded(self.tag(local)?, self.chunk, self.game)
     }
 
     /// Whether the bytecode says what a variable is.

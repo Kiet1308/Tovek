@@ -94,7 +94,8 @@ pub(in crate::engine) struct Proto {
     /// The last of them is known to be that of its `end`: one that falls off
     /// its end returns there.
     pub ends: bool,
-    /// Types are recorded for its variables.
+    /// Types are recorded for its variables, or for those that functions in it
+    /// share with it.
     pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
@@ -441,6 +442,11 @@ impl<'a> Program<'a> {
             work.recycle(*ir);
         }
         held
+    }
+
+    /// Whether the game compiled it.
+    pub fn is_game(&self) -> bool {
+        self.key == 203
     }
 
     /// Whether an import (the word behind GETIMPORT) or a global is a standard

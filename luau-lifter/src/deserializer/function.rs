@@ -27,13 +27,11 @@ pub const LBC_TYPE_NIL: u8 = 0;
 pub const LBC_TYPE_BOOLEAN: u8 = 1;
 pub const LBC_TYPE_NUMBER: u8 = 2;
 pub const LBC_TYPE_STRING: u8 = 3;
-#[cfg(test)]
 pub const LBC_TYPE_TABLE: u8 = 4;
 pub const LBC_TYPE_FUNCTION: u8 = 5;
 pub const LBC_TYPE_THREAD: u8 = 6;
 pub const LBC_TYPE_VECTOR: u8 = 8;
 pub const LBC_TYPE_BUFFER: u8 = 9;
-#[cfg(test)]
 pub const LBC_TYPE_ANY: u8 = 15;
 pub const LBC_TYPE_TAGGED_USERDATA_BASE: u8 = 64;
 pub const LBC_TYPE_TAGGED_USERDATA_END: u8 = 64 + 32;
