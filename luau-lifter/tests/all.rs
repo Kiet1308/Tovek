@@ -2,6 +2,7 @@
 
 mod argument_read_after_its_copy;
 mod arithmetic_result_fold;
+mod arms_ending_in_returns;
 mod branch_constructor_initialized;
 mod builtin_past_constant_limit;
 mod builtin_profiles;
