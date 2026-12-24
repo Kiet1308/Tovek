@@ -226,8 +226,13 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     pub(super) fn number(&mut self, number: f64, place: Place) {
         if place != Place::Mask && is_whole(number) {
-            // What stands behind `assetId = ` is no amount either.
-            let amount = is_round(number)
+            let amount = match self.at.amounts {
+                Amounts::Each => is_round(number),
+                Amounts::All => number.abs() >= 1e4,
+                Amounts::None => false,
+            };
+            // What stands behind `assetId = ` is none either.
+            let amount = amount
                 && place != Place::Key
                 && ![b"Id = ", b"ID = "].iter().any(|name| self.out.ends_with(*name));
             return if amount { thousands(&mut self.out, number) } else { decimal(&mut self.out, number) };
@@ -313,6 +318,27 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 fn is_round(number: f64) -> bool {
     let (size, whole) = (number.abs(), number.abs() as u64);
     (1e5..1e15).contains(&size) && whole % if (1.3e9..=2.2e9).contains(&size) { 1_000_000 } else { 1000 } == 0
+}
+
+/// Which numbers have their thousands grouped.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Amounts {
+    /// Those that are round by themselves.
+    #[default]
+    Each,
+    All,
+    None,
+}
+
+impl Amounts {
+    /// Of a list of numbers: all if one is round, or none if one as large is not.
+    pub fn of(numbers: impl Iterator<Item = f64> + Clone) -> Self {
+        match () {
+            _ if numbers.clone().any(|number| number.abs() >= 1e5 && !is_round(number)) => Self::None,
+            _ if numbers.clone().any(is_round) => Self::All,
+            _ => Self::Each,
+        }
+    }
 }
 
 /// `2_500_000`.

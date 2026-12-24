@@ -380,7 +380,8 @@ fractions (`1 / 30`) stay as they are. Short decimals, fractions in a vector and
 as they are, and such numbers are no longer hoisted into named constants
 (`WAIT_INTERVAL`).
 
-Whole thousands from 100,000 on are grouped, `Price = 2_500_000`. Keys, what is stored
+Whole thousands from 100,000 on are grouped, `Price = 2_500_000`. A list of numbers is
+grouped as a whole or not at all. Keys, what is stored
 as an `Id`, numbers with other digits at the end and times in seconds are not.
 
 Many scripts are, in part or as a whole, a library everybody has: Promise, React,

@@ -23,6 +23,7 @@ use value::Sign;
 
 use super::{names::Names, tree::*};
 use lines::{Source, Start};
+use literal::Amounts;
 use spelling::Place;
 use std::{cell::Cell, ops::Range};
 
@@ -93,6 +94,7 @@ struct State {
     wide: usize,
     /// What follows the value being printed.
     next: Next,
+    amounts: Amounts,
     /// In a table the source has on one line, with all it holds.
     on_line: bool,
     site: Site,

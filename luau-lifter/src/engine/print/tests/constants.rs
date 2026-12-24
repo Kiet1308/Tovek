@@ -172,6 +172,24 @@ fn numbers_read_back_to_the_same_bits() {
     assert_eq!(shown, ["0i", "5i", "-42i", "9007199254740993i", "9223372036854775807i", "0x8000000000000000i"]);
 }
 
+/// A list reads as one thing: with one exact number in it none is an amount.
+#[test]
+fn a_list_of_numbers_is_grouped_as_a_whole() {
+    let of = |b: &Build, values: &[Id]| b.items(&values.iter().map(|&value| Item { key: Key::Next, value, line: 0 }).collect::<Vec<_>>());
+    let list = |numbers: &[f64]| value(|b| of(b, &numbers.iter().map(|&number| b.number(number)).collect::<Vec<_>>()));
+    for (numbers, text) in [
+        (&[35000.0, 61250.0, 140000.0, 218750.0][..], "{ 35000, 61250, 140000, 218750 }"),
+        (&[2500.0, 12500.0, 50000.0, 100000.0], "{ 2500, 12_500, 50_000, 100_000 }"),
+        (&[1000.0, 50000.0], "{ 1000, 50000 }"),
+        (&[0.5, 100000.0, -20000.0], "{ 0.5, 100_000, -20_000 }"),
+    ] {
+        assert_eq!(list(numbers), text);
+    }
+    // One in the other is a list of its own.
+    let nested = value(|b| of(b, &[of(b, &[b.number(123456.0), b.number(1e6)]), b.number(1e5)]));
+    assert_eq!(nested, "{\n\t{ 123456, 1000000 },\n\t100_000,\n}");
+}
+
 #[test]
 fn amounts_of_thousands_are_grouped() {
     let shown = |number: f64| value(|b| b.number(number));
