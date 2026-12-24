@@ -71,13 +71,16 @@ impl Last {
                 at = around[at as usize];
             }
         }
-        for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
+        // What each block tells at its end.
+        let mut left = vec![0; ir.blocks.len()];
+        let mut events = this.events.iter().peekable();
+        for (at, block) in ir.blocks.iter().enumerate() {
             let here = JOIN | at as u32;
             let mut last = None;
-            for &edge in ir.entries(BlockId(at as u32)) {
-                let source = ir.edges[edge.index()].source;
-                let from = if source.index() < at {
-                    this.at(ir, At { block: source, upto: ir.block(source).ops.end })
+            for &edge in if block.live { ir.entries(BlockId(at as u32)) } else { &[] } {
+                let source = ir.edges[edge.index()].source.index();
+                let from = if source < at {
+                    left[source]
                 } else if again[at] {
                     here
                 } else {
@@ -86,6 +89,10 @@ impl Last {
                 last = Some(if last.is_none_or(|last| last == from) { from } else { here });
             }
             this.entered[at] = last.unwrap_or(0);
+            left[at] = this.entered[at];
+            while let Some(&(_, tells)) = events.next_if(|event| event.0 < block.ops.end) {
+                left[at] = tells;
+            }
         }
         this
     }

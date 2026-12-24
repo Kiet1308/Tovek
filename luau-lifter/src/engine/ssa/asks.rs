@@ -115,14 +115,15 @@ impl Builder<'_, '_> {
     fn answer(&self, &Suspect { test, before }: &Suspect, search: &mut Search) -> Asks {
         let Some(op) = self.ir.ops.get(test.index()) else { return Asks::Nothing };
         let given = &Cell::new(false);
-        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, given, search));
-        let constants: Vec<Option<Known>> = constants.collect();
         // A call may have been put back in its place.
         let first = match self.ir.operands(test).first() {
             Some(&first) if JUMPS.has(op.code) || op.code == LOP_FORNPREP => first,
             _ => return Asks::Nothing,
         };
-        let asks = match (op.code, &constants[..]) {
+        let mut constants = [None; 3];
+        let operands = self.ir.operands(test).iter().zip(&mut constants);
+        operands.for_each(|(&value, constant)| *constant = self.constant(value, given, search));
+        let asks = match (op.code, &constants[..self.ir.operands(test).len()]) {
             (LOP_FORNPREP, &[Some(Known::Number(first)), Some(Known::Number(limit)), Some(Known::Number(step))]) => {
                 step > 0.0 && first > limit || step < 0.0 && first < limit
             }
@@ -155,7 +156,17 @@ impl Builder<'_, '_> {
 
     /// The constant a value is, wherever it comes from. `given`: it may be one
     /// that the function was given.
-    fn constant(&self, value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
+    fn constant(&self, mut value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
+        // Most come from one place.
+        loop {
+            match self.ir.value(value).definition {
+                _ if self.is_exposed(value) => return None,
+                Definition::Parameter => return None,
+                Definition::Join { .. } => break,
+                Definition::Result(op) if self.ir.op(op).code == LOP_MOVE => value = self.ir.operands(op)[0],
+                Definition::Result(op) => return self.loaded(op, given),
+            }
+        }
         let sources = self.sources(value, false, given, &mut search.left)?;
         if let [constant] = sources.constants[..] { Some(constant) } else { None }
     }
