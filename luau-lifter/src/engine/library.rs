@@ -384,10 +384,11 @@ pub(in crate::engine) fn recognize(
     table: Table<'_>,
     work: &mut Workspace,
 ) {
-    // Most scripts end here: what they call their functions is in no library.
+    // Most scripts end here or a few lines below: what they call their functions
+    // is in no library, or these are other ones.
     let known = |&at: &usize| tree.functions[at].name != 0 && table.knows(head(tree, strings, at).1);
     let known: Vec<usize> = (0..tree.functions.len()).filter(known).collect();
-    if known.len() < 2 {
+    if known.is_empty() {
         return;
     }
     work.begin(tree, strings);
