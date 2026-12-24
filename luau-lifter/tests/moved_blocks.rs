@@ -45,3 +45,10 @@ fn what_reads_the_variable_of_a_loop_stands_in_it() {
     let inner = "\t\treport(i <= i % size)\n\t\treturn low + size\n\tend\nuntil turns >= 1 or not (total <= low)";
     assert!(source.ends_with(inner), "{source}");
 }
+
+/// Every jump to that `return` is one already.
+#[test]
+fn a_return_that_nothing_falls_into_is_not_skipped() {
+    let source = output(include_bytes!("fixtures/moved_return_behind_loop.luaubc"));
+    assert!(source.ends_with("\t\tif i == 2 then\n\t\t\treturn i\n\t\tend\n\n\t\treport(i)\n\tend\nend"), "{source}");
+}

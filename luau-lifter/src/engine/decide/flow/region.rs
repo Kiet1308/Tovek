@@ -60,11 +60,9 @@ impl Flow<'_, '_> {
             return Ok(());
         }
         let work = &mut *self.work;
-        refill(&mut work.alive, count as usize + 1, count);
-        for at in (0..count as usize).rev() {
-            work.alive[at] = if self.ir.blocks[at].live { at as u32 } else { work.alive[at + 1] };
-        }
         work.flat.clear();
+        work.said.clear();
+        self.find_alive(count);
         while let Err(fault) = self.walk(count) {
             if !std::mem::take(&mut self.work.again) {
                 return Err(fault);
@@ -74,11 +72,21 @@ impl Flow<'_, '_> {
             self.plan.tails.clear();
             self.plan.ends.fill(End::Next);
             self.ranges.ranges.clear();
+            self.find_alive(count);
         }
         if !self.plan.tails.is_empty() {
             self.order();
         }
         Ok(())
+    }
+
+    fn find_alive(&mut self, count: u32) {
+        let work = &mut *self.work;
+        refill(&mut work.alive, count as usize + 1, count);
+        for at in (0..count).rev() {
+            let alive = self.ir.blocks[at as usize].live && !work.said.contains(&at);
+            work.alive[at as usize] = if alive { at } else { work.alive[at as usize + 1] };
+        }
     }
 
     fn walk(&mut self, count: u32) -> Result<(), Fault> {
@@ -109,6 +117,13 @@ impl Flow<'_, '_> {
                 top.range = self.enter(top);
             }
             if !self.work.skipped.is_empty() && at < top.end && self.skips_from(at) {
+                // Each jump to a `return` is one already, and nothing falls into it.
+                if !self.work.reached[at as usize] && self.ir.lands(BlockId(at)) >= END {
+                    self.work.said.push(at);
+                    self.work.again = true;
+                    return Err(self.fault(at, "a jump past what nothing gets to"));
+                }
+                self.work.reached[at as usize] = true;
                 continue;
             }
             if at < top.end {
@@ -160,13 +175,14 @@ impl Flow<'_, '_> {
         true
     }
 
-    /// Tails by where they begin, outer ones first.
+    /// Tails by where they begin, outer ones first. `if found then break end` skips
+    /// nothing: it is behind all that ends there.
     fn order(&mut self) {
         let tails = &mut self.plan.tails;
         let mut order: Vec<u32> = (0..tails.len() as u32).collect();
         order.sort_by_key(|&at| {
             let tail = tails[at as usize];
-            (tail.body, std::cmp::Reverse(tail.join), tail.tail)
+            (tail.body, std::cmp::Reverse(tail.join), matches!(tail.how, How::Flag(_)), tail.tail)
         });
         let sorted: Vec<Tail> = order.iter().map(|&at| tails[at as usize]).collect();
         let place = |id: TailId| TailId(order.iter().position(|&at| at == id.0).expect("one of them") as u32);
