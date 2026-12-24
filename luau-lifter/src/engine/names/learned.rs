@@ -9,6 +9,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, Values},
     pool::{self, GENERATED, Pool, Word, mixed},
+    roles::MIXED,
     uses::{DECLARED, Home, Kind, Place, RESULT, THROUGH, Use, any},
     vocabulary as w, words,
 };
@@ -545,6 +546,11 @@ impl Namer<'_> {
                 }
             }
             _ => {}
+        }
+        // What may be one thing or another has the fields of one of them.
+        let Named { name, rank, .. } = self.on.named[local.index()];
+        if (name, rank) == (w::value, MIXED) {
+            return;
         }
         for &used in self.census.uses(local) {
             match (used.kind, self.done(used)) {

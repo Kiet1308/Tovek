@@ -153,7 +153,8 @@ vocabulary! {
     endTime, progress, Promise, promise, named, instances, andThen, useBinding, useMemo, useCallback, out, amplitude, period, overshoot, Elapsed, findWhere, findIndex,
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
-    playSound, assetIds, title, caption, suffix, prefix, price, visible, handler,
+    playSound, assetIds, title, caption, suffix, prefix, price, visible, handler, userdata, ColorSequence,
+    NumberSequence,
     vector2, vector3, udim, done, changed, black, white, yellow, length, dict, functions, proxy, invokeServer, bits, difference, ratio, product, response, entry, maxDistance, counts,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }

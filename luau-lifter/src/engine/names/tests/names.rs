@@ -110,3 +110,33 @@ fn a_recorded_type_is_as_good_as_a_word_for_the_kind() {
     let source = "function f(a, b) return a:sub(1, #b) == b end";
     check_typed(source, &[LBC_TYPE_STRING, LBC_TYPE_STRING], "text prefix");
 }
+
+/// What is done with a thing in one arm of a test says nothing of the others.
+#[test]
+fn a_parameter_of_several_kinds_has_the_name_of_none() {
+    let either = "function f(a) if typeof(a) == \"CFrame\" then y.CFrame = a:Inverse() \
+        elseif typeof(a) == \"Instance\" and a:IsA(\"BasePart\") then a.CanCollide = z y:Destroy(a.CFrame) end end";
+    check_all(&[
+        (either, "value"),
+        ("function f(a) if typeof(a) == \"CFrame\" then y:PivotTo(a) elseif typeof(a) == \"Vector3\" then y(a.X) end end", "value"),
+        // One kind alone names it.
+        ("function f(a) if typeof(a) == \"CFrame\" then y:PivotTo(a) end end", "cframe"),
+        ("function f(a) if typeof(a) == \"Instance\" and a:IsA(\"BasePart\") then y(a) end end", "part"),
+        ("function f(a) if type(a) == \"userdata\" and typeof(a) == \"CFrame\" then y:PivotTo(a) end end", "cframe"),
+        // The type is asked for once.
+        ("function f(a) local b = typeof(a) if b == \"CFrame\" then y:PivotTo(a) elseif b == \"Vector3\" then y(a.X) end end", "value typeName"),
+        ("function f(a) local b = typeof(a) if b == \"CFrame\" then y:PivotTo(a) end end", "cframe typeName"),
+        // Both are sequences.
+        (
+            "function f(a) if typeof(a) == \"ColorSequence\" then y(a.Keypoints) elseif typeof(a) == \"NumberSequence\" then z(a) end end",
+            "sequence",
+        ),
+        ("function f(a) if type(a) == \"function\" then a() elseif type(a) == \"table\" then a.run() end end", "callback"),
+        // What the function or its callers call it.
+        ("function f(a) y.goal = a if typeof(a) == \"CFrame\" then y:PivotTo(a) elseif typeof(a) == \"Vector3\" then y:MoveTo(a) end end", "goal"),
+        (
+            "local function f(a) if typeof(a) == \"CFrame\" then y:PivotTo(a) elseif typeof(a) == \"Vector3\" then y(a.X) end end f(x.Origin)",
+            "f origin",
+        ),
+    ]);
+}

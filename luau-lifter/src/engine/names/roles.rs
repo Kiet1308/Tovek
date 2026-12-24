@@ -29,6 +29,7 @@ fn tested_type(name: Word) -> u8 {
         w::Instance => INSTANCE,
         w::function => FUNCTION,
         w::table => TABLE,
+        w::ColorSequence | w::NumberSequence => SEQUENCE,
         _ => 32,
     }
 }
@@ -37,6 +38,7 @@ const NUMBER: u8 = 2;
 const INSTANCE: u8 = 4;
 const FUNCTION: u8 = 8;
 const TABLE: u8 = 16;
+const SEQUENCE: u8 = 64;
 
 /// What a field says of the thing that has it.
 fn field(name: Word) -> u32 {
@@ -122,6 +124,10 @@ struct Shape {
     /// The first different fields; no rule counts further.
     different: Fields,
     types: u8,
+    /// The type it is asked for first, and whether it is for another one too:
+    /// `CFrame` and `Vector3` are one bit and two kinds.
+    asked: Option<Text>,
+    mixed: bool,
     defaults: u8,
     instance: bool,
     string: bool,
@@ -162,6 +168,15 @@ impl Shape {
 
     fn has(&self, fields: u32) -> bool {
         self.fields & fields == fields
+    }
+
+    #[cold]
+    fn test(&mut self, name: Word, text: Text) {
+        self.types |= tested_type(name);
+        // What is asked first of anything the host makes is no kind.
+        if !matches!(name, w::nil | w::userdata) {
+            self.mixed |= *self.asked.get_or_insert(text) != text;
+        }
     }
 
     fn any(&self, fields: u32) -> bool {
@@ -264,6 +279,9 @@ const SILENT: uses::Kinds = any(&[
 const RECKONING: uses::Kinds =
     any(&[Kind::Operand, Kind::Update, Kind::Added, Kind::Limit, Kind::Argument]);
 
+/// The rank of `value` for a parameter that may be one thing or another.
+pub(super) const MIXED: u8 = 34;
+
 /// What calls a function with each thing in a collection.
 fn goes_over(function: Word) -> bool {
     matches!(
@@ -336,6 +354,7 @@ impl Namer<'_> {
     fn told_by_uses(&mut self, local: Local, best: &mut Best) {
         let binding = self.binding(local);
         let parameter = binding.home.is_parameter();
+        let told = best.own;
         let more = parameter && binding.has_other_than(RECKONING);
         let mut shape = Shape { titled: true, axes: true, more, ..Shape::default() };
         let mut said = Said::default();
@@ -432,7 +451,7 @@ impl Namer<'_> {
                 Kind::Length => shape.measured = true,
                 // `in next, x` goes over the second.
                 Kind::Iterated => shape.iterated |= used.slot < 2,
-                Kind::TypeTest => shape.types |= tested_type(self.text(used.name)),
+                Kind::TypeTest => shape.test(self.text(used.name), used.name),
                 Kind::Receiver => {
                     let first = self.arguments(used.node).first().copied();
                     let name = self.text(used.name);
@@ -517,7 +536,13 @@ impl Namer<'_> {
                 _ => {}
             }
         }
+        // What one arm does with it is not what it is in the others.
+        let mixed = parameter && shape.mixed;
+        if mixed {
+            best.own = told;
+        }
         if let Some(owner) = owners.on()
+            && !mixed
             && !shape.object
             && !self.holds_table(local)
         {
@@ -538,8 +563,10 @@ impl Namer<'_> {
         {
             best.offer(name, 62);
         }
-        self.classes(local, &classes, best);
-        if parent && said.stored == Agreed::Unseen && said.vague == Agreed::Unseen {
+        if !mixed {
+            self.classes(local, &classes, best);
+        }
+        if parent && !mixed && said.stored == Agreed::Unseen && said.vague == Agreed::Unseen {
             // What a thing is the parent of says little of a variable that
             // holds it.
             best.offer(w::parent, if parameter { 48 } else { 21 });
@@ -574,7 +601,7 @@ impl Namer<'_> {
         // A name of something is no Instance, whatever else is said of it.
         if let Some(word) = argument.on()
             && !shape.of_instance()
-            && shape.types.count_ones() < 2
+            && !shape.mixed
             // What has fields may be unpacked too, but is no list; but for the
             // `n` of `table.pack`. One that is asked for its type is of more kinds.
             && !(word == w::buf && shape.probed)
@@ -592,7 +619,9 @@ impl Namer<'_> {
                 },
             );
         }
-        fields(&shape, best);
+        if !mixed {
+            fields(&shape, best);
+        }
         if parameter {
             self.kind(local, &shape, best);
         } else {
@@ -614,6 +643,27 @@ impl Namer<'_> {
             // What a call answers is no kind of thing.
             let answer = matches!(self.bare(binding.only), Expr::Call { .. } | Expr::Method { .. });
             best.offer(if answer { w::result } else { w::kind }, 19);
+        }
+    }
+
+    /// `local kind = typeof(x)`, and what `kind` is compared with. One that is
+    /// only compared once may still be anything else.
+    #[cold]
+    fn tested_later(&mut self, used: Use, shape: &mut Shape) {
+        let (order, bindings) = (&self.census.order, &self.census.bindings);
+        // It is declared behind its value.
+        let next = order.partition_point(|local| bindings[local.index()].visible <= used.at);
+        let Some(&kind) = order.get(next).filter(|kind| bindings[kind.index()].only == used.node) else { return };
+        let known = shape.types;
+        for test in self.census.uses(kind).iter().filter(|test| test.kind == Kind::Operand) {
+            if let Expr::Binary { op: Binary::Equal | Binary::NotEqual, left, right } = self.tree.expr(test.node)
+                && let Expr::String(name) = self.bare(if test.slot == 0 { right } else { left })
+            {
+                shape.test(self.text(name), name);
+            }
+        }
+        if !shape.mixed {
+            shape.types = known;
         }
     }
 
@@ -667,7 +717,10 @@ impl Namer<'_> {
             Expr::Call { count, .. } => {
                 let Some((library, name)) = known else { return w::NOTHING };
                 let global = library == w::NOTHING;
-                shape.probed |= global && matches!(name, w::r#typeof | w::r#type);
+                if global && matches!(name, w::r#typeof | w::r#type) {
+                    shape.probed = true;
+                    self.tested_later(used, shape);
+                }
                 if count == 1
                     && !global
                     && let Some(set) = self.pool.of_setter(name)
@@ -797,15 +850,21 @@ impl Namer<'_> {
             self.number(local, shape, best);
         }
         let typed = shape.types & (STRING | NUMBER);
-        if shape.types.count_ones() > 1 {
-            let callable = shape.called && shape.types & !(FUNCTION | TABLE) == 0 && !shape.instance;
-            return best.offer(if callable { w::callback } else { w::value }, 34);
+        if shape.mixed {
+            let word = if shape.called && shape.types & !(FUNCTION | TABLE) == 0 && !shape.instance {
+                w::callback
+            } else if shape.types == SEQUENCE {
+                w::sequence
+            } else {
+                w::value
+            };
+            return best.offer(word, MIXED);
         }
         if shape.any(CHARACTER) || shape.has(USER_ID | DISPLAY_NAME) {
             return best.offer(w::player, 44);
         }
         if shape.probed && shape.types == 0 {
-            return best.offer(w::value, 34);
+            return best.offer(w::value, MIXED);
         }
         if shape.instance {
             if typed == 0 {
