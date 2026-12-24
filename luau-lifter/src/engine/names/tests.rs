@@ -1,6 +1,7 @@
 //! Each test is a small program and the names its variables get, in the order
 //! they are declared in it.
 
+mod names;
 mod parse;
 
 use std::time::{Duration, Instant};

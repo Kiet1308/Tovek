@@ -480,7 +480,8 @@ impl<'w> Namer<'w> {
     /// The module the script is.
     fn script(&mut self) -> Option<Word> {
         *self.script.get_or_insert_with(|| {
-            self.file.and_then(script_module_hint).map(|script| self.pool.word(&script))
+            let script = self.file.and_then(script_module_hint)?;
+            Some(self.pool.word(&words::capitalized(&script)))
         })
     }
 
@@ -504,23 +505,29 @@ impl<'w> Namer<'w> {
                 self.on.recorded.push((local, text));
             }
         }
-        if let Some(module) = self.module()
+        if let Some((module, made)) = self.module()
             && self.on.named[module.index()].rank == 0
         {
-            let script = self.script();
+            // A function is spelled as its file is, `useTheme`.
+            let script = match made {
+                Made::Function => self.file.and_then(script_module_hint).map(|script| self.pool.word(&script)),
+                _ => self.script(),
+            };
             let is_function = |script: &Word| {
                 self.on.named.iter().any(|named| named.rank == FUNCTION && named.name == *script)
             };
-            let own = match script.filter(|script| !is_function(script)) {
-                Some(name) => Own::new(name, 100),
-                None => Own::new(w::Module, 35),
-            };
-            self.set(module, own, Reason::Module);
+            match script.filter(|script| !is_function(script)) {
+                Some(name) => self.set(module, Own::new(name, 100), Reason::Module),
+                None if made == Made::Table => self.set(module, Own::new(w::Module, 35), Reason::Module),
+                None => {}
+            }
         }
     }
 
-    /// The table the script returns, if it is a variable of the script itself.
-    fn module(&mut self) -> Option<Local> {
+    /// The variable of the script itself that it returns, and what is in it: a
+    /// table or a function the script makes, or what a call gave it and it
+    /// writes its functions into.
+    fn module(&mut self) -> Option<(Local, Made)> {
         let main = self.tree.functions.first()?;
         let Stmt::Return(values) = self.tree.stmts[main.body.last()?] else { return None };
         let &[mut value] = self.tree.list(values) else { return None };
@@ -530,13 +537,27 @@ impl<'w> Namer<'w> {
         }
         let local = self.local(value)?;
         let binding = self.binding(local);
-        let made = binding.only != NONE
-            && match self.tree.expr(binding.only) {
-                Expr::Table { .. } => true,
-                Expr::Call { .. } => matches!(self.callee(binding.only), Some((w::NOTHING, w::setmetatable | w::newproxy))),
-                _ => false,
-            };
-        (made && binding.home == Home::Local { top: true }).then_some(local)
+        if binding.only == NONE || binding.home != (Home::Local { top: true }) {
+            return None;
+        }
+        let made = match self.tree.expr(binding.only) {
+            Expr::Table { .. } => Made::Table,
+            Expr::Function(_) => Made::Function,
+            Expr::Call { .. } | Expr::Method { .. } => match self.callee(binding.only) {
+                Some((w::NOTHING, w::setmetatable | w::newproxy)) => Made::Table,
+                // It has the name of what it loads.
+                _ if own::loads(self, binding.only) => return None,
+                _ => {
+                    let within = |place| matches!(place, Place::Field(base, _) if self.local(base) == Some(local));
+                    if !self.census.functions.iter().any(|made| within(made.place)) {
+                        return None;
+                    }
+                    Made::Filled
+                }
+            },
+            _ => return None,
+        };
+        Some((local, made))
     }
 
     /// Gives every variable the best its evidence says.
@@ -674,6 +695,15 @@ impl<'w> Namer<'w> {
         }
         best.0.map(|own| (own, why))
     }
+}
+
+/// What [`Namer::module`] is.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Table,
+    Function,
+    /// `Component.new(...)`, a class or an object of one.
+    Filled,
 }
 
 /// The best evidence so far. What comes first wins among equals.
