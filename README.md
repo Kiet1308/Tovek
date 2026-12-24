@@ -44,10 +44,21 @@ is the lifter for Lua 5.1.
   test the code answers itself is left out; if it did anything, a comment says what.
 - Functions that no code creates any more, because Luau dropped the branch around them, are
   printed too.
+- The scripts of a folder name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
+  if only `Turret.lua` of the game has that method (`--no-game-names`).
+- Functions that are the same as in a public library, such as Promise, React or Trove, take the
+  names their author gave them, and a line at the top says so (`--no-library-names`).
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
   sums, last values and lists have names of their own.
 - A variable whose type the bytecode recorded for native code says it where nothing else does:
   `local size: vector = p.size`.
+- A function says the types of its parameters and results where its code leaves only one:
+  `function Turret:FindPlayer(p): Player?`.
+- Constants read as somebody writes them: `Price = 2_500_000`, `Chance = 1 / 4500`, `Vector3.zero`.
+- Scripts are read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64, with
+  the key each one tells, from bytecode version 3 on.
+- A folder run reads and writes files beside the decompiling, on threads of their own. No source is
+  left in part by a full disk or by Ctrl+C on Windows.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
@@ -137,7 +148,9 @@ for scope, methodology and remaining regressions.
 - **Names.** A variable is called after what the bytecode recorded, what its value
   calls itself (`game:GetService("Players")` is `Players`, `script.Door:Clone()` a `doorClone`), what is
   done with it (a counter is `count`, a sum `sum`, a table of texts `texts`), or what calls
-  say of each other. Where nothing tells, it stays `v` or `p` with a number.
+  say of each other. A function of a public library has the names of its author, and an object
+  of a game that of the script with its methods. Where nothing tells, it stays `v` or `p` with a
+  number.
 - **Calls come back.** Luau `-O2` copies small functions into the code that calls them,
   works out what it can of constant arguments and writes out short loops. Tovek compares
   such code with the functions of the script, operation by operation, and puts the call
@@ -152,7 +165,7 @@ for scope, methodology and remaining regressions.
   masks, wherever they are the same constant bit for bit. 64-bit integers keep their `i`.
   A folded vector is `Vector3.new(x, y, z)` in bytecode from Roblox, `vector.create(x, y, z)`
   elsewhere.
-- **Bytecode versions 4 to 14**, with the fast calls, call feedback and `FASTPCALL` of
+- **Bytecode versions 3 to 14**, with the fast calls, call feedback and `FASTPCALL` of
   Roblox. A call that the VM had rewritten while the script ran (`CMPPROTO`) is the call it was.
 - **Classes** of Luau, which are still behind a flag there (`DebugLuauUserDefinedClasses`, bytecode
   version 100): `class Dog extends Animal` with its fields, methods and private members, and
@@ -246,8 +259,13 @@ where `object:AimAt(point)` calls a method that only `Turret.lua` has, it is wri
 with other code, and the end of the run says how many did. `--no-game-names` turns it off,
 for a folder with the scripts of several games, say.
 
-`--threads N` says how many threads decompile. Files are read and written by threads of
-their own, since they mostly wait.
+`-t N` (`--threads N`) says how many threads decompile, all logical CPUs if it is left out.
+Files are read and written by threads of their own, since they mostly wait; `-t 1` has them
+too. The sources are the same for any number.
+
+A source is written whole or not at all, also on a full disk. On Windows, Ctrl+C ends a run
+between two files. A run that is killed, or stopped with Ctrl+C on Linux or macOS, may leave a
+few new files in part. The next run writes them again.
 
 On Windows most of that waiting is for Microsoft Defender. It looks at every script the
 first time somebody reads it, and at every source that is written: 1,458 scripts that were

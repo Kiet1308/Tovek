@@ -37,7 +37,11 @@ not the one closest to what the author may have written.
 Before all that, `src/saved.rs` finds the bytecode in a file and the key that fits it,
 for the command line alone: a `Request` is read with the key it has, or refused.
 
-`run.rs` drives them. A plan that fails its check is made again in a tighter and
+`src/folder.rs` runs a whole folder: it reads every file once, on threads that only read and
+write, puts scripts with the same bytecode together, and hands sources to those threads again.
+What was tried in vain there is in [performance/dead_ends.md](performance/dead_ends.md).
+
+`run.rs` drives the stages. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,
 the script is refused. `request.rs` and `report.rs` are what a caller sees: options,
 limits, statistics and the sidecars. `schedule.rs` spreads files and the functions
@@ -161,6 +165,9 @@ Ask what the rule needs to know, and put it into the first stage that knows it.
 * *This is usually called ...* `names/own.rs` if the value says so itself,
   `names/roles.rs` or `names/state.rs` if its use does; `names/api.rs` if only one
   class of Roblox has the member. `names/kinds.rs` says what a word cannot be.
+* *This can only be a number*, and the output shall say so: `names/types.rs`. What Luau and
+  Roblox document of their functions is in `names/host.rs`, a row only if it holds in every case.
+* *This constant is written so*, bit for bit the same: `print/spelling.rs`.
 * *This line should break there.* `print/`.
 
 If a new rule lets the plan say more, `check` has to understand it as well, by
