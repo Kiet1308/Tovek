@@ -108,3 +108,8 @@ mod tests {
         }
     }
 }
+
+/// See [`crate::forget_storage`].
+pub(crate) fn forget_storage() {
+    request::forget_storage();
+}

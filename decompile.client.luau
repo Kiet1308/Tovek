@@ -10,7 +10,9 @@
 -- forwarded to `decompile_bytecode_with_script_name`) so the output is named
 -- after the in-game script path — e.g. UI module require() paths resolve nicely.
 
-local SERVER_URL = "http://localhost:3000/decompile"
+-- Not "localhost": Windows tries ::1 first, where the server does not listen,
+-- and many HTTP functions wait two seconds for that, on every connection.
+local SERVER_URL = "http://127.0.0.1:3000/decompile"
 
 -- Resolve the executor's HTTP request function (names differ per executor).
 local httpRequest = request or http_request or (syn and syn.request) or (http and http.request)

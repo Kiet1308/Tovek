@@ -22,6 +22,11 @@ thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(
 /// and with many threads it would add up.
 const KEPT_WORDS: usize = 16 << 10;
 
+/// See [`crate::forget_storage`].
+pub(super) fn forget_storage() {
+    WORK.set(None);
+}
+
 fn give_back(work: Box<Workspace>, words: usize) {
     if words <= KEPT_WORDS {
         WORK.set(Some(work));

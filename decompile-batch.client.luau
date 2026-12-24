@@ -8,7 +8,8 @@
 -- each paying base64 encode/decode. This client instead:
 --   1. pre-walks every LocalScript/ModuleScript/Script up front,
 --   2. reads each one's bytecode and ships them ALL in ONE request per CHUNK_SIZE
---      via POST /decompile/batch (the server decompiles them in parallel),
+--      via POST /decompile/batch (the server decompiles them in parallel); the
+--      next chunk is read and sent while the server works on the last ones,
 --   3. caches the results by Instance, then installs getgenv().decompile to answer
 --      from the cache (no HTTP during the SynSaveInstance pass),
 --   4. falls back to a single POST for any cache miss (so it can never do worse
@@ -19,13 +20,17 @@
 -- that contain NUL/high bytes; if your dump comes back garbled, set USE_RAW =
 -- false to use the base64-in-JSON batch instead (still one round-trip per chunk).
 
-local BASE_URL = "http://localhost:3000"
+-- Not "localhost": Windows tries ::1 first, where the server does not listen,
+-- and many HTTP functions wait two seconds for that, on every connection.
+local BASE_URL = "http://127.0.0.1:3000"
 local BATCH_URL = BASE_URL .. "/decompile/batch"
 local RAW_URL = BASE_URL .. "/decompile/raw"
 local SINGLE_URL = BASE_URL .. "/decompile"
 
 local KEY = 203 -- Roblox client bytecode decode key.
 local CHUNK_SIZE = 250 -- scripts per HTTP request (bounds body size + memory).
+local CHUNK_BYTES = 32 * 1024 * 1024 -- of bytecode; the server takes 64 MiB per request.
+local MAX_IN_FLIGHT = 4 -- as many requests as the server works on at once.
 local USE_RAW = true -- false → base64-in-JSON batch (safe if raw bodies get mangled).
 
 -- Resolve the executor's HTTP request function (names differ per executor).
@@ -84,16 +89,13 @@ local function collectScripts()
     return list
 end
 
--- 2) Read bytecode for each script (pcall-guarded; skip empty/nil/protected).
-local function readEntries(scripts)
-    local entries = {}
-    for _, inst in ipairs(scripts) do
-        local ok, bc = pcall(getscriptbytecode, inst)
-        if ok and type(bc) == "string" and #bc > 0 then
-            entries[#entries + 1] = { instance = inst, name = inst:GetFullName(), bytecode = bc }
-        end
+-- 2) Read the bytecode of a script; nil for an empty or protected one.
+local function readEntry(inst)
+    local ok, bc = pcall(getscriptbytecode, inst)
+    if ok and type(bc) == "string" and #bc > 0 then
+        return { instance = inst, name = inst:GetFullName(), bytecode = bc }
     end
-    return entries
+    return nil
 end
 
 -- 3a) Build a binary MDB1 batch body (raw bytecode, no base64).
@@ -197,13 +199,40 @@ end
 
 -- Pre-walk, read, and decompile every script in chunked batches.
 local cache = {}
-local entries = readEntries(collectScripts())
-for i = 1, #entries, CHUNK_SIZE do
-    local chunk = {}
-    for j = i, math.min(i + CHUNK_SIZE - 1, #entries) do
-        chunk[#chunk + 1] = entries[j]
+local inFlight = 0
+
+local function send(chunk)
+    while inFlight >= MAX_IN_FLIGHT do
+        task.wait()
     end
-    sendChunk(chunk, cache)
+    inFlight += 1
+    task.spawn(function()
+        -- A chunk that fails is left to the single requests.
+        local ok, err = pcall(sendChunk, chunk, cache)
+        if not ok then
+            warn("[decompile-batch] chunk failed: " .. tostring(err))
+        end
+        inFlight -= 1
+    end)
+end
+
+local chunk, bytes = {}, 0
+for _, inst in ipairs(collectScripts()) do
+    local entry = readEntry(inst)
+    if entry then
+        if #chunk > 0 and (#chunk >= CHUNK_SIZE or bytes + #entry.bytecode > CHUNK_BYTES) then
+            send(chunk)
+            chunk, bytes = {}, 0
+        end
+        chunk[#chunk + 1] = entry
+        bytes += #entry.bytecode
+    end
+end
+if #chunk > 0 then
+    send(chunk)
+end
+while inFlight > 0 do
+    task.wait()
 end
 
 -- The hook SynSaveInstance calls per script: answer from cache, else single POST.

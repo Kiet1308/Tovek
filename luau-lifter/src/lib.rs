@@ -122,6 +122,12 @@ pub fn with_decompile_stack<T: Send + 'static>(work: impl FnOnce() -> T + Send +
     thread.join().unwrap_or_else(|panic| std::panic::resume_unwind(panic))
 }
 
+/// Give back what this thread keeps for its next script, for a program that
+/// waits for one.
+pub fn forget_storage() {
+    engine::forget_storage();
+}
+
 /// Schedule by input bytes, returning results in the original input order.
 #[doc(hidden)]
 pub fn par_by_size<R: Send>(sizes: &[usize], work: impl Fn(usize) -> R + Sync) -> Vec<R> {
