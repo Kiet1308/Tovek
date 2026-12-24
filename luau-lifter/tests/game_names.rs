@@ -18,6 +18,8 @@ const HEAT: &[u8] = include_bytes!("fixtures/game/Heat.luaubc");
 /// called as a method of Roblox.
 const WINCH: &[u8] = include_bytes!("fixtures/game/Winch.luaubc");
 const CRANE: &[u8] = include_bytes!("fixtures/game/Crane.luaubc");
+/// Warms a turret, and keeps something that is named late.
+const DEPOT: &[u8] = include_bytes!("fixtures/game/Depot.luaubc");
 
 const GAME: [(&str, &[u8]); 5] = [
     ("Defence/Turret.lua", TURRET),
@@ -67,6 +69,14 @@ fn only_one_class_with_a_name_of_its_own_says_anything() {
     // The class itself.
     let own = together(&[("Turret.lua", TURRET), ("Turret.lua", BATTERY)]);
     assert_eq!(own[1], alone(BATTERY, 1, Some("Turret.lua")).unwrap());
+}
+
+#[test]
+fn what_no_script_tells_is_called_as_in_a_script_alone() {
+    let source = together(&[("Depot.lua", DEPOT), ("Turret.lua", TURRET)]).swap_remove(0);
+    let own = alone(DEPOT, 1, Some("Depot.lua")).unwrap();
+    assert!(own.contains("Maid = maid\n") && own.contains("object:Overheat("), "{own}");
+    assert_eq!(source, own.replace("object", "turret"));
 }
 
 #[test]

@@ -202,12 +202,10 @@ fn guessed<'w>(
     namer.facts();
     links::meet(&mut namer);
     namer.decide();
-    if let Some(others) = input.others
-        && game::objects(&mut namer, others)
-    {
-        namer.decide_again();
-    }
     let before = namer.on.now;
+    if let Some(others) = input.others {
+        game::objects(&mut namer, others);
+    }
     links::follow(&mut namer);
     namer.decide_again();
     // The calls say the same again where nothing has another name.

@@ -137,9 +137,9 @@ impl Game {
 }
 
 /// Calls objects without a good name what the script is called that has their
-/// methods. Whether any got a name.
-pub(super) fn objects(namer: &mut Namer<'_>, game: &Game) -> bool {
-    let before = namer.on.now;
+/// methods. What follows from their names comes with that of all others: before
+/// it, many are still called `object`.
+pub(super) fn objects(namer: &mut Namer<'_>, game: &Game) {
     let vague = |name| matches!(name, w::object | w::instance | w::item | w::value | w::data | w::result | w::entry);
     for at in 0..namer.on.open.len() {
         let local = namer.on.open[at];
@@ -184,5 +184,4 @@ pub(super) fn objects(namer: &mut Namer<'_>, game: &Game) -> bool {
             namer.rename(local, Named { name, rank: MEANINGFUL, noun: true, why: Reason::Elsewhere });
         }
     }
-    namer.on.now != before
 }
