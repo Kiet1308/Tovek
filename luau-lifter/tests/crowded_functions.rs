@@ -3,7 +3,7 @@
 //! blocks of its own, and each has to end where a statement does.
 //!
 //! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls`
-//! with `-g0`, `crowded_loops` with `-O1 -g0`.
+//! with `-g0`, `crowded_loops` and `crowded_blocks` with `-O1 -g0`.
 
 fn decompile(bytecode: &[u8]) -> String {
     luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles")
@@ -53,4 +53,18 @@ fn blocks_in_and_around_loops_without_a_header() {
     assert!(source.contains("\t\t\t)\n\t\tend\n\tuntil result == 3\n"), "{source}");
     assert!(source.contains("\n\tlocal count = 0\n\tlocal result = callback()\n\n\trepeat\n\t\tcount += 1\n\n\t\tdo\n"), "{source}");
     assert_eq!(source.matches("do\n").count(), 6, "{source}");
+}
+
+/// `local a1, _, _, ..., a100 = f()` takes the room of 100 variables, two of which
+/// are read. No blocks of one length are enough for the first function: it needs
+/// two in a third. In the second the sum is over with a loop that never goes round,
+/// and so with code that never runs.
+#[test]
+fn blocks_inside_of_blocks_and_behind_a_loop_that_never_goes_round() {
+    let source = decompile(include_bytes!("fixtures/crowded_blocks.luaubc"));
+    assert_eq!(source.matches("\n\t\tdo\n").count(), 2, "{source}");
+    assert!(source.contains("\n\t\tend\n\n\t\tcallback(v, v2)\n\tend\n\n\tdo\n"), "{source}");
+    let (above, below) = source.split_once("\n\tdo\n\t\tlocal v = 0\n\t\tfor i = 1, callback() do\n").expect("a block for the sum");
+    assert!(above.ends_with("local function fn2(callback)"), "{source}");
+    assert!(below.contains("\n\t\t\treturn\n\t\tend\n\tend\n\n\tdo\n"), "{source}");
 }

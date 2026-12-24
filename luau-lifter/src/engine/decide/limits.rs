@@ -71,14 +71,17 @@ pub(super) fn scopes(
     let flags = plan.tails.len();
     let size = usize::from(size);
     let room = ROOM.min(REGISTERS - size.min(REGISTERS));
-    plan.full = plan.vars.len() + flags + LOOP > room;
-    if plan.vars.len() + flags <= room {
+    // Each name for nothing is one for a value.
+    let most = plan.vars.len() + if ir.values.len() + flags > room { nameless(ir, ranges, plan).count() } else { 0 };
+    plan.full = most + flags + LOOP > room;
+    if most + flags <= room {
         return Ok(());
     }
     let mut lives = lives(ir, operands, variables, ranges, plan);
     // A name nothing reads takes room others need.
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
     lives.retain(|_| kept.next() == Some(true));
+    lives.extend(nameless(ir, ranges, plan));
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
     let cuts: Vec<Cut> = plan.tails.iter().filter_map(|tail| Cut::of(ir, ranges, tail)).collect();
@@ -94,6 +97,26 @@ pub(super) fn scopes(
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
+}
+
+/// The `_` of `local a, _, b = f()`, of the parameters and of loops: they are in
+/// scope as long as the others of their block.
+fn nameless<'a>(ir: &'a Ir<'_>, ranges: &'a Ranges, plan: &'a Plan) -> impl Iterator<Item = Life> + 'a {
+    let life = |range, start, movable| Life { var: VarId::NONE, range, start, end: start, movable };
+    let parameters = plan.variable[..usize::from(ir.parameters)].iter().filter(|var| !var.known());
+    let results = ir.ops.iter().enumerate().flat_map(move |(at, op)| {
+        let of = &plan.variable[op.writes.range()];
+        let looped = matches!(op.form, Form::For { .. });
+        let last = match plan.acts[at] {
+            _ if looped => of.len(),
+            Act::Store => of.iter().rposition(|var| var.known()).map_or(0, |last| last + 1),
+            Act::Statement if !matches!(op.code, LOP_CALL | LOP_NAMECALL) => of.len().min(1),
+            _ => 0,
+        };
+        let range = ranges.of.get(op.block.index() + usize::from(looped)).copied().unwrap_or(0);
+        of[..last].iter().filter(|var| !var.known()).map(move |_| life(range, OpId(at as u32), !looped))
+    });
+    parameters.map(move |_| life(0, OpId(0), false)).chain(results)
 }
 
 /// A statement that needs more registers above the variables than Luau has
@@ -160,16 +183,26 @@ fn fit(lives: &[Life], needs: &[Need], cuts: &[Cut], ranges: &Ranges, flags: usi
     by_range.sort_by_key(|life| life.range);
     plan.scopes.clear();
     let mut most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
-    for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
-        if most <= ROOM {
-            break;
-        }
+    if most <= ROOM {
+        return most;
+    }
+    // If none of a length are enough, short ones stand inside longer ones.
+    for inside in [false, true] {
         plan.scopes.clear();
-        for own in by_range.chunk_by(|a, b| a.range == b.range) {
-            stretches(own, cuts, longest, &mut plan.scopes);
+        for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
+            if !inside {
+                plan.scopes.clear();
+            }
+            for own in by_range.chunk_by(|a, b| a.range == b.range) {
+                stretches(own, cuts, longest, &mut plan.scopes);
+            }
+            plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
+            plan.scopes.dedup();
+            most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
+            if most <= ROOM {
+                return most;
+            }
         }
-        plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
-        most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
     }
     most
 }
@@ -188,6 +221,10 @@ fn share(lives: &mut Vec<Life>, operands: &Operands, ranges: usize, plan: &mut P
     let mut kept: Vec<(Life, OpId)> = Vec::with_capacity(lives.len());
     let mut free = vec![BinaryHeap::new(); ranges];
     for &life in &*lives {
+        if !life.var.known() {
+            kept.push((life, life.start));
+            continue;
+        }
         let at = life.var.index();
         let stored = matches!(plan.vars[at].home, Home::At(op) if plan.acts[op.index()] == Act::Store);
         if held[at] || !stored {
@@ -269,7 +306,7 @@ fn crowded(lives: &[Life], needs: &[Need], ranges: &Ranges, scopes: &[Scope], he
             close(held, &mut open, at);
             most = most.max(count(held, range) + more);
         }
-        if !life.var.known() {
+        if !life.start.known() {
             break;
         }
         close(held, &mut open, life.start);

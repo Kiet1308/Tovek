@@ -467,11 +467,11 @@ impl Builder<'_, '_> {
             self.act(op);
             // What the last operation does to control is said below, in its scope.
             if at == self.next_close && at + 1 != block.ops.end {
-                self.close_scopes();
+                self.close_scopes(at + 1);
             }
         }
         self.end(id, self.op);
-        self.close_scopes();
+        self.close_scopes(block.ops.end);
     }
 
     /// The scopes and lone declarations that stand above the statement at `op`.
@@ -511,9 +511,10 @@ impl Builder<'_, '_> {
         });
     }
 
-    fn close_scopes(&mut self) {
+    /// Those that end above an operation.
+    fn close_scopes(&mut self, behind: u32) {
         while let Some(&Open::Scope { last, start }) = self.work.open.last()
-            && last <= self.op
+            && last.0 < behind
         {
             self.work.open.pop();
             let span = self.span_from(start);
@@ -602,8 +603,9 @@ impl Builder<'_, '_> {
                     self.close_tail(id, body);
                 }
                 Open::Scope { .. } => {
+                    // It may end in a block that never runs, where a loop goes round.
                     let open = self.work.open.len();
-                    self.close_scopes();
+                    self.close_scopes(self.ir.block(block).ops.start);
                     if self.work.open.len() == open {
                         break;
                     }
