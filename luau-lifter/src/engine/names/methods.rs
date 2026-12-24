@@ -551,6 +551,7 @@ impl Script {
     /// called so by another one, or uses a field that the table has or something
     /// that such a method uses.
     fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
+        // `judge` has marked the functions of this table.
         let mut known = judged.contains(&Receiver::Method);
         let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
         let uses = namer.census.uses(table).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0);
