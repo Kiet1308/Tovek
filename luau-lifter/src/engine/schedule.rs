@@ -54,9 +54,9 @@ pub(crate) fn alone() {
     ALONE.store(true, Ordering::Relaxed);
 }
 
-/// So many words are worth one more thread: it takes about as long to wake one
-/// as to plan a thousand.
-const WORDS_FOR_A_THREAD: usize = 4096;
+/// So many words are worth one more thread. Planning them takes about 0.1 ms,
+/// some times as long as waking one.
+const WORDS_FOR_A_THREAD: usize = 1024;
 
 fn fits(order: &[usize], sizes: &[usize], workers: usize, budget: usize) -> bool {
     // Check only the largest possible simultaneous set. Once it fits,
