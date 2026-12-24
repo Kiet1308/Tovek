@@ -107,7 +107,7 @@ impl<'a> Input<'a> {
                 let folded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 guarded.extend(folded);
                 if refused.code == MISPLACED {
-                    if mend(&mut chunk, &mut guarded, Behind::Most).is_empty() {
+                    if mend(&mut chunk, &mut guarded, |_| Behind::Most).is_empty() {
                         return Err(refused);
                     }
                     misplaced = Some(refused);

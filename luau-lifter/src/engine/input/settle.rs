@@ -32,7 +32,8 @@ use crate::{
 };
 use cut::{Cut, leads};
 use facts::{Fact, compared, learned};
-use flow::{Body, Flow, Node, Regs, Use, plain};
+pub(super) use flow::Regs;
+use flow::{Body, Flow, Node, Use, plain};
 use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::OnceCell;
 

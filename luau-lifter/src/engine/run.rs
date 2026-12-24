@@ -39,6 +39,9 @@ pub(in crate::engine) struct Settings<'a> {
     pub library: Option<library::Table<'a>>,
 }
 
+/// So many orders of its blocks are tried for a script that is refused.
+const ORDERS: usize = 16;
+
 /// So many blocks one in the other are the most Luau's parser takes.
 const DEEPEST: u32 = 1000;
 
@@ -326,34 +329,39 @@ fn mended<T>(
     guarded: Vec<Guarded>,
     write: &mut impl FnMut(&Chunk, Facts, Left) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
-    if !matches!(done, Err(Stop::Refused(..))) {
-        return done;
-    }
+    let Err(Stop::Refused(first, _)) = done else { return done };
     let settled = chunk.settled;
-    for behind in [input::Behind::Most, input::Behind::Own] {
+    let mut refused = first;
+    let mut behind = vec![input::Behind::Most; chunk.functions.len()];
+    for _ in 0..ORDERS {
         let mut guarded = guarded.clone();
-        let mut before = input::mend(chunk, &mut guarded, behind);
-        if before.is_empty() {
-            continue;
-        }
-        let mended = match again(chunk, guarded, Left::default(), write) {
-            Err(Stop::Asks(asked)) => {
-                let (mut before, left) = asked.settled(chunk);
-                let done = again(chunk, Vec::new(), left, write);
-                if done.is_err() {
-                    input::exchange(chunk, &mut before);
-                    again(chunk, Vec::new(), Left::default(), write)
-                } else {
-                    done
+        let mut before = input::mend(chunk, &mut guarded, |id| behind[id]);
+        // As it was the first one is refused.
+        if refused != first || before.iter().any(|function| function.id == first.index()) {
+            let mended = match again(chunk, guarded, Left::default(), write) {
+                Err(Stop::Asks(asked)) => {
+                    let (mut before, left) = asked.settled(chunk);
+                    let done = again(chunk, Vec::new(), left, write);
+                    if done.is_err() {
+                        input::exchange(chunk, &mut before);
+                        again(chunk, Vec::new(), Left::default(), write)
+                    } else {
+                        done
+                    }
                 }
-            }
-            mended => mended,
-        };
-        if mended.is_ok() {
-            return mended;
+                mended => mended,
+            };
+            refused = match mended {
+                Err(Stop::Refused(id, _)) => id,
+                _ => return mended,
+            };
         }
         input::exchange(chunk, &mut before);
         chunk.settled = settled;
+        match behind[refused.index()].next() {
+            Some(next) => behind[refused.index()] = next,
+            None => break,
+        }
     }
     done
 }

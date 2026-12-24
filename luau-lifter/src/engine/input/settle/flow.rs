@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 /// A set of registers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Regs([u64; 4]);
+pub(in crate::engine::input) struct Regs([u64; 4]);
 
 impl Regs {
     pub fn has(&self, reg: usize) -> bool {
@@ -20,6 +20,13 @@ impl Regs {
 
     fn remove(&mut self, reg: usize) {
         self.0[reg / 64] &= !(1 << (reg % 64));
+    }
+
+    /// Those from one up to another.
+    pub fn run(from: usize, end: usize) -> Self {
+        let mut regs = Self::default();
+        (from..end.min(REGISTERS)).for_each(|reg| regs.add(reg));
+        regs
     }
 
     pub fn with(self, other: Self) -> Self {
@@ -208,11 +215,7 @@ impl<'c, 'a> Body<'c, 'a> {
                 regs.add(reg.into());
                 regs
             };
-            let run = |from: usize, end: usize| {
-                let mut regs = none;
-                (from..end.min(REGISTERS)).for_each(|reg| regs.add(reg));
-                regs
-            };
+            let run = Regs::run;
             let next = pc as u32 + 1 + u32::from(word.code.has_aux());
             let plain = Use { reads: none, writes: none, frees: none, ways: [next, NONE] };
             if gone.get(pc) == Some(&true) {
