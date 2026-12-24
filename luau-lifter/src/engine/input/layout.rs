@@ -3,9 +3,11 @@
 //! would have them: an arm behind its test, a loop in one piece with the jump
 //! back at its end, and what follows behind that. No operation changes, only
 //! where it lies, and blocks nothing leads to are gone. A loop with two
-//! entries has no such order and stays as it is.
+//! entries has no such order; a few words of it stand there twice.
 //!
 //! Asked for only once a chunk was refused.
+
+mod entries;
 
 use super::{Before, Guarded, exchange};
 use crate::{
@@ -26,12 +28,11 @@ pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guard
         let laid = Blocks::split(&function.instructions).and_then(Blocks::laid);
         let Some((instructions, from)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
         if guarded.iter().any(|call| call.caller == id) {
-            // A jump written anew counts as the word before it, which comes first.
-            let place: FxHashMap<u32, usize> = from.iter().enumerate().rev().map(|(to, &from)| (from, to)).collect();
-            guarded.retain_mut(|call| {
-                let to = if call.caller == id { place.get(&(call.pc as u32)) } else { return true };
-                to.map(|&to| call.pc = to).is_some()
-            });
+            let calls: FxHashMap<u32, Guarded> = guarded.extract_if(.., |call| call.caller == id).map(|call| (call.pc as u32, call)).collect();
+            // A jump written anew counts as the word before it, and one may stand
+            // there twice.
+            let places = from.iter().enumerate().filter(|&(to, _)| matches!(instructions[to].code, LOP_CALL | LOP_NAMECALL));
+            guarded.extend(places.filter_map(|(pc, from)| Some(Guarded { pc, ..*calls.get(from)? })));
         }
         // What is known by word is gone.
         before.push(Before { id, instructions, moved: true, left_out: function.left_out.clone(), ..Before::default() });
@@ -282,7 +283,13 @@ impl<'c> Blocks<'c> {
     pub fn laid(mut self) -> Option<(Vec<Word>, Vec<u32>)> {
         self.thread();
         self.pair()?;
-        let flow = Flow::of(&self)?;
+        let flow = match Flow::of(&self) {
+            Some(flow) => flow,
+            None => {
+                self.untangle()?;
+                Flow::of(&self)?
+            }
+        };
         self.join_ends(&flow);
         let order = Flow::of(&self)?.lay(&self)?;
         self.write(&order)
@@ -733,12 +740,23 @@ mod tests {
         assert_eq!(lay(&moved), Some(vec![test(2), body, Word::ad(LOP_JUMPBACK, 0, -3), done]));
     }
 
-    /// Control enters it at the test and in the middle of the body.
+    /// Control enters it at the first word of the body and behind it: that word
+    /// stands in front of the loop too, unless it is a lot of code either way.
     #[test]
-    fn a_loop_with_two_entries_has_no_order() {
+    fn a_loop_with_two_entries_gets_one() {
         let set = |to| Word::ad(LOP_LOADN, 1, to);
-        let test = |d| Word::ad(LOP_JUMPIF, 0, d);
-        assert_eq!(lay(&[test(1), set(1), set(2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]), None);
+        let test = |code, d| Word::ad(code, 0, d);
+        let done = Word::bc(LOP_RETURN, 0, 1, 0);
+        let entered = |first: usize, second: usize| {
+            let body = [vec![set(1); first], vec![set(2); second]].concat();
+            let back = -(body.len() as i32) - 1;
+            [vec![test(LOP_JUMPIF, first as i32)], body, vec![test(LOP_JUMPIF, back), done]].concat()
+        };
+        let once = vec![test(LOP_JUMPIF, 1), set(1), set(2), test(LOP_JUMPIFNOT, 2), set(1), Word::ad(LOP_JUMPBACK, 0, -4), done];
+        assert_eq!(lay(&entered(1, 1)), Some(once));
+        assert!(lay(&entered(1, 1000)).is_some());
+        assert!(lay(&entered(1000, 1)).is_some());
+        assert_eq!(lay(&entered(1000, 1000)), None);
     }
 
     /// What is known of a word goes along with it.
