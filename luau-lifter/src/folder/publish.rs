@@ -19,6 +19,7 @@ use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -223,41 +224,51 @@ pub(super) fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-/// Has the outputs of a folder run written by the threads for files. Making a
-/// file takes several times as long as decompiling the script.
-pub(super) struct OutputWriter<'a, 'scope> {
-    scope: &'a rayon::Scope<'scope>,
-    pending: &'scope AtomicUsize,
-    failed: &'scope Mutex<FxHashMap<PathBuf, std::io::Error>>,
+/// Has the outputs of a folder run written by eight of the threads for files:
+/// more gain nothing. Making a file takes several times as long as decompiling
+/// the script.
+pub(super) struct OutputWriter<'a> {
+    jobs: Sender<(PathBuf, Vec<u8>)>,
+    pending: &'a AtomicUsize,
 }
 
-impl OutputWriter<'_, '_> {
+impl OutputWriter<'_> {
     /// Output bytes waiting to be written; past them a worker writes its own.
     const PENDING_LIMIT: usize = 64 << 20;
 
     /// Run `work` and return its result, and the outputs that could not be
     /// written.
     pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
-        let (pending, failed) = (AtomicUsize::new(0), Mutex::default());
-        let result = FILES.in_place_scope(|scope| work(&OutputWriter { scope, pending: &pending, failed: &failed }));
-        (result, failed.into_inner().unwrap())
-    }
-
-    pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-        let &Self { pending, failed, .. } = self;
-        if pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
-            pending.fetch_sub(bytes.len(), Ordering::Relaxed);
-            return write_fresh(path, &bytes);
-        }
-        let path = path.to_path_buf();
-        self.scope.spawn(move |_| {
+        let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
+        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(FxHashMap::default()));
+        // They wait for the queue, not for tasks of the pool: that would look
+        // around for a while before it sleeps, after each output.
+        let write_all = || loop {
+            let job = queue.lock().unwrap().recv();
+            let Ok((path, bytes)) = job else { break };
             let written = write_fresh(&path, &bytes);
             pending.fetch_sub(bytes.len(), Ordering::Relaxed);
             if let Err(error) = written {
                 failed.lock().unwrap().insert(path, error);
             }
+        };
+        let result = FILES.in_place_scope(|scope| {
+            for _ in 0..8 {
+                scope.spawn(|_| write_all());
+            }
+            // Dropped after `work`: the writers end with the last job.
+            let writer = OutputWriter { jobs, pending: &pending };
+            work(&writer)
         });
-        Ok(())
+        (result, failed.into_inner().unwrap())
+    }
+
+    pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
+        if self.pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
+            self.pending.fetch_sub(bytes.len(), Ordering::Relaxed);
+            return write_fresh(path, &bytes);
+        }
+        self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
     }
 }
 
