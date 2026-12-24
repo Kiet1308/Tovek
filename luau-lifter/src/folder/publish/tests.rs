@@ -222,14 +222,11 @@ fn atomic_temp_creation_skips_a_planted_hardlink_without_following_it() {
     let temp = TestDir::new("atomic-temp-hardlink");
     let target = temp.0.join("attacker-target");
     std::fs::write(&target, b"attacker").unwrap();
-    let planted = temp
-        .0
-        .join(format!(".destination.json.{}.0.tmp", std::process::id()));
+    let planted = temp.0.join(format!(".{}.0.tmp", std::process::id()));
     std::fs::hard_link(&target, &planted).unwrap();
     let temp_id = AtomicU64::new(0);
 
-    let (created, mut file) =
-        create_atomic_temp_file(&temp.0, "destination.json", &temp_id).unwrap();
+    let (created, mut file) = create_atomic_temp_file(&temp.0, &temp_id).unwrap();
     file.write_all(b"ours").unwrap();
     file.sync_all().unwrap();
     drop(file);
@@ -246,9 +243,7 @@ fn atomic_temp_creation_skips_a_planted_symlink_without_following_it() {
     let temp = TestDir::new("atomic-temp-symlink");
     let target = temp.0.join("attacker-target");
     std::fs::write(&target, b"attacker").unwrap();
-    let planted = temp
-        .0
-        .join(format!(".destination.json.{}.0.tmp", std::process::id()));
+    let planted = temp.0.join(format!(".{}.0.tmp", std::process::id()));
     #[cfg(windows)]
     let linked = std::os::windows::fs::symlink_file(&target, &planted).is_ok();
     #[cfg(unix)]
@@ -258,8 +253,7 @@ fn atomic_temp_creation_skips_a_planted_symlink_without_following_it() {
     }
     let temp_id = AtomicU64::new(0);
 
-    let (created, mut file) =
-        create_atomic_temp_file(&temp.0, "destination.json", &temp_id).unwrap();
+    let (created, mut file) = create_atomic_temp_file(&temp.0, &temp_id).unwrap();
     file.write_all(b"ours").unwrap();
     file.sync_all().unwrap();
     drop(file);

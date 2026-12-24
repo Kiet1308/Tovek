@@ -501,8 +501,7 @@ fn atomic_write<G>(
             return before_publish();
         }
     }
-    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact");
-    let (temp_path, mut file) = create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
+    let (temp_path, mut file) = create_atomic_temp_file(parent, &ATOMIC_WRITE_TEMP_ID)?;
     let publish = || {
         file.write_all(bytes)?;
         if flush {
@@ -532,18 +531,11 @@ fn atomic_write<G>(
     published
 }
 
+/// The name does not hold the file's own, which may already be as long as a name can be.
 #[cfg(not(windows))]
-fn create_atomic_temp_file(
-    parent: &Path,
-    file_name: &str,
-    temp_id: &AtomicU64,
-) -> std::io::Result<(PathBuf, File)> {
+fn create_atomic_temp_file(parent: &Path, temp_id: &AtomicU64) -> std::io::Result<(PathBuf, File)> {
     loop {
-        let candidate = parent.join(format!(
-            ".{file_name}.{}.{}.tmp",
-            std::process::id(),
-            temp_id.fetch_add(1, Ordering::Relaxed)
-        ));
+        let candidate = parent.join(format!(".{}.{}.tmp", std::process::id(), temp_id.fetch_add(1, Ordering::Relaxed)));
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
