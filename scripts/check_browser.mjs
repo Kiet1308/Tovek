@@ -1,4 +1,4 @@
-// The browser build must print what the command line prints.
+// The browser build must print what the command line prints. It has no table of public libraries.
 //   node scripts/check_browser.mjs <luau-lifter> [tovek.wasm] [folders with *.luaubc]
 import { execFileSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
@@ -28,7 +28,7 @@ console.log(take(x.tovek_version()).text, 'warm-up', x.tovek_warm(), 'bytes');
 let bad = 0, files = folders.flatMap((folder) => readdirSync(folder).filter((f) => f.endsWith('.luaubc')).map((f) => join(folder, f)));
 for (const path of files) {
   const file = basename(path), name = `${basename(file, '.luaubc')}.lua`, bytes = readFileSync(path);
-  const native = execFileSync(cli, [path, '--script-name', name], { encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n').trimEnd();
+  const native = execFileSync(cli, [path, '--script-name', name, '--no-library-names'], { encoding: 'utf8', maxBuffer: 1 << 28 }).replace(/\r\n/g, '\n').trimEnd();
   const start = performance.now(), here = decompile(bytes, name), ms = performance.now() - start;
   const same = here.status === 0 && here.text.trimEnd() === native;
   // The form the Roblox client's scripts are saved in: a comment, then base64.
@@ -42,4 +42,9 @@ for (const [what, bytes] of [['an empty file', new Uint8Array()], ['noise', new 
   if (r.status !== 2) bad++;
   console.log(r.status === 2 ? 'refused' : 'ACCEPTED', what, '-', r.text.slice(0, 90));
 }
+// An empty program by somebody who multiplies its operations, PREPVARARGS and RETURN, with 77.
+const stored = (operation) => [...Array(256).keys()].find((byte) => (byte * 77) % 256 === operation);
+const other = decompile(new Uint8Array([3, 0, 1, 1, 0, 0, 1, 2, stored(65), 0, 0, 0, stored(22), 0, 1, 0, 0, 0, 0, 0, 0, 0, 0]), '');
+if (other.status !== 0 || other.key !== 77) bad++;
+console.log(other.status === 0 && other.key === 77 ? 'read' : 'REFUSED', 'a script with key 77', other.text);
 if (!files.length || bad) { console.error(`${bad} of ${files.length} differ`); process.exit(1); }

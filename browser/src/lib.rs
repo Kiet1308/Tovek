@@ -1,8 +1,12 @@
 //! The calls `docs/assets/v3/tovek/worker.js` makes. Every answer is one block of memory: status, key, form and length as
 //! little-endian `u32`, then the text. The page frees it with [`tovek_free`].
 
-use base64::Engine as _;
 use luau_lifter::{DecompileOptions, STRICT_NO_SYNTHETIC_CONTROL};
+
+/// What is in a file, and the key for it, as the command line tells.
+#[allow(dead_code)]
+#[path = "../../luau-lifter/src/saved.rs"]
+mod saved;
 
 const CLIENT_KEY: u8 = 203;
 const RAW: u32 = 1;
@@ -45,15 +49,6 @@ pub extern "C" fn tovek_version() -> *mut u8 {
     block(0, 0, 0, concat!(r#"{"version":""#, env!("TOVEK_VERSION"), r#"","commit":""#, env!("TOVEK_COMMIT"), r#"","abi":1}"#))
 }
 
-/// The bytecode in a saved script: base64 below `--` comment lines, as `decompile-folder` reads it.
-fn saved(text: &[u8]) -> Result<Vec<u8>, String> {
-    let mut payload = Vec::with_capacity(text.len());
-    for line in text.split(|&b| b == b'\n').filter(|line| !line.starts_with(b"--")) {
-        payload.extend(line.iter().filter(|b| !matches!(b, b' ' | b'\t' | b'\r')));
-    }
-    base64::prelude::BASE64_STANDARD.decode(payload).map_err(|error| format!("base64: {error}"))
-}
-
 fn decompile(input: &[u8], form: u32, key: u8, mut flags: u32, policy: u32, name: Option<&str>) -> (u32, u8, u32, String) {
     // A bytecode file starts with two version numbers, a text file with two characters. The first number alone does not
     // tell: 9, 10 and 13 are a tab and the ends of a line.
@@ -62,15 +57,11 @@ fn decompile(input: &[u8], form: u32, key: u8, mut flags: u32, policy: u32, name
     if policy == STRICT || (policy == 0 && form == TEXT) {
         flags |= STRICT_NO_SYNTHETIC_CONTROL;
     }
-    let decoded;
-    let bytecode = if form == TEXT {
-        match saved(input) {
-            Ok(bytes) => decoded = bytes,
-            Err(error) => return (INPUT, key, form, error),
-        }
-        &decoded[..]
-    } else {
-        input
+    let mut scratch = Vec::new();
+    let bytecode = if form == TEXT { saved::bytecode(input, saved::payload(input, &mut scratch)) } else { Ok(input.into()) };
+    let bytecode = match bytecode {
+        Ok(bytes) => bytes,
+        Err(error) => return (INPUT, key, form, error),
     };
     if bytecode.is_empty() {
         return (INPUT, key, form, "the file is empty".into());
@@ -78,25 +69,16 @@ fn decompile(input: &[u8], form: u32, key: u8, mut flags: u32, policy: u32, name
     let Some(options) = DecompileOptions::from_flag_bits(flags) else {
         return (INPUT, key, form, format!("unknown option bits {flags:#x}"));
     };
-    let run = |key| luau_lifter::try_decompile_bytecode_with_options(bytecode, key, name, options);
-    // Saved scripts come from the Roblox client, whose opcodes are encoded. As in the command line, the other key is
-    // tried only when the file cannot be read at all with the first.
-    let (first, second) = match key {
-        0 if form == TEXT => (CLIENT_KEY, Some(1)),
-        0 => (1, Some(CLIENT_KEY)),
-        key => (key, None),
-    };
-    let unread = |error: &String| error.starts_with("deserialize:");
-    let (key, result) = match run(first) {
-        Err(error) if unread(&error) && second.is_some() => match run(second.unwrap_or(first)) {
-            Err(later) if unread(&later) => (first, Err(error)),
-            other => (second.unwrap_or(first), other),
-        },
-        result => (first, result),
+    let run = |key| luau_lifter::try_decompile_bytecode_with_options(&bytecode, key, name, options);
+    // Saved scripts come from the Roblox client, whose opcodes are encoded. As in the command line, the key a script tells
+    // is tried only when it cannot be read at all with that one.
+    let (key, result) = match key {
+        0 => saved::by_key(&bytecode, if form == TEXT { CLIENT_KEY } else { 1 }, run),
+        key => (key, run(key)),
     };
     match result {
         Ok(source) => (0, key, form, source),
-        Err(error) => (if unread(&error) { INPUT } else { DECOMPILE }, key, form, error),
+        Err(error) => (if error.starts_with("deserialize:") { INPUT } else { DECOMPILE }, key, form, error),
     }
 }
 
