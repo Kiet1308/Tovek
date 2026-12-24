@@ -79,3 +79,13 @@ fn a_folder_run_keeps_the_scripts_it_reads() {
     assert!(stderr.contains("Output: "), "{stderr}");
     let _ = std::fs::remove_dir_all(folder);
 }
+
+/// The first thread decompiles there, on the stack that `build.rs` asks for.
+#[cfg(target_env = "msvc")]
+#[test]
+fn the_first_thread_has_the_stack_to_decompile_on() {
+    let program = std::fs::read(env!("CARGO_BIN_EXE_luau-lifter")).unwrap();
+    let header = u32::from_le_bytes(program[0x3c..0x40].try_into().unwrap()) as usize;
+    let reserve = &program[header + 24 + 72..][..8];
+    assert_eq!(u64::from_le_bytes(reserve.try_into().unwrap()), luau_lifter::DECOMPILE_STACK_BYTES as u64);
+}

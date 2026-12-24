@@ -9,5 +9,9 @@ fn main() {
             println!("cargo:rustc-link-arg-bins=/DELAYLOAD:{library}.dll");
         }
         println!("cargo:rustc-link-arg-bins=delayimp.lib");
+        // The first thread decompiles a single file itself: on a busy machine a
+        // second one may start later than a small script is done. Its stack is
+        // that of `DECOMPILE_STACK_BYTES` in `src/lib.rs`.
+        println!("cargo:rustc-link-arg-bins=/STACK:{}", 256 << 20);
     }
 }
