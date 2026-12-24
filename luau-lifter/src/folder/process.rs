@@ -11,6 +11,7 @@ use luau_lifter::{DecompileArtifact, EngineOptions, Request, upvalue_analysis::S
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::fmt::Write as _;
+use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::Mutex;
@@ -34,10 +35,15 @@ impl Run<'_> {
             let mut lines = lines.lock().unwrap();
             lines.write_fmt(line).expect("a String takes everything");
             if lines.len() > 4096 {
-                eprint!("{}", std::mem::take(&mut *lines));
+                print(&std::mem::take(&mut *lines));
             }
         }
     }
+}
+
+/// `text` to stderr. Nobody may be there to read it: the run goes on.
+pub(super) fn print(text: &str) {
+    let _ = std::io::stderr().write_all(text.as_bytes());
 }
 
 /// How a script went, and what was written of it.
@@ -114,7 +120,7 @@ pub(super) fn capture(run: &Run<'_>, work: &Work, scratch: &mut Vec<u8>) -> (Out
             return Ok(None);
         }
         let source = decompile(run, work, &bytecode, None)?.source + "\n";
-        write_fresh(&work.output, source.as_bytes()).map_err(|error| format!("write: {error}"))?;
+        write_fresh(&work.output_root, &work.output, source.as_bytes()).map_err(|error| format!("write: {error}"))?;
         Ok(Some(source))
     });
     match done {
@@ -298,7 +304,7 @@ fn write(run: &Run<'_>, work: &Work, bytes: &[u8]) -> std::io::Result<()> {
     if contained(run, work) {
         publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none())
     } else {
-        write_fresh(&work.output, bytes)
+        write_fresh(&work.output_root, &work.output, bytes)
     }
 }
 

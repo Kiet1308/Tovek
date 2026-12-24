@@ -187,47 +187,57 @@ pub(super) fn validate_analysis_root_for_write(analysis_root: &Path) -> Result<(
     Ok(())
 }
 
-/// Writes `bytes` to `path` without writing through a link: a symbolic or
-/// hard link left in the output tree would carry the write into another file
-/// (an input, or another output), so it is replaced by a new file. A plain
-/// file only this path names is rewritten in place, and a new path costs one
-/// call, as a plain write does. A file that already holds `bytes` is left as
-/// it is: reading it back is some thirty times cheaper than writing it.
-pub(super) fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    use std::io::{Read, Seek, Write};
-    let holds = |file: &mut std::fs::File| -> std::io::Result<bool> {
-        if file.metadata()?.len() != bytes.len() as u64 {
-            return Ok(false);
+/// Writes `bytes` to `path`, whole or not at all: a run that is stopped, or a
+/// full disk, leaves there what was there. It never writes through a link: a
+/// symbolic or hard link left in the output tree would carry the write into
+/// another file (an input, or another output), so it is replaced by a new file.
+/// A plain file that already holds `bytes` is left as it is: reading it back is
+/// some thirty times cheaper than writing it.
+pub(super) fn write_fresh(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    // Most files are new or as they were, and their folder was checked when it
+    // was made. On Windows it is held open, and that is all it takes.
+    #[cfg(not(windows))]
+    match create_whole(path, bytes) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            if holds(path, bytes) {
+                return Ok(());
+            }
         }
-        let mut written = Vec::with_capacity(bytes.len());
-        file.take(bytes.len() as u64 + 1).read_to_end(&mut written)?;
-        Ok(written == bytes)
-    };
-    let create = || std::fs::OpenOptions::new().write(true).create_new(true).open(path);
-    let mut file = match create() {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => match open_unaliased(path) {
-            Some(mut file) => {
-                if holds(&mut file)? {
-                    return Ok(());
-                }
-                file.set_len(0)?;
-                file.rewind()?;
-                file
-            }
-            None => {
-                std::fs::remove_file(path)?;
-                create()?
-            }
-        },
-        result => result?,
-    };
-    file.write_all(bytes)
+        done => return done,
+    }
+    publish_contained(root, path, bytes, true)
+}
+
+/// Whether `file` has `bytes` in it and no more.
+fn same_bytes(file: File, bytes: &[u8]) -> bool {
+    use std::io::Read as _;
+    let mut written = Vec::with_capacity(bytes.len() + 1);
+    file.metadata().is_ok_and(|metadata| metadata.len() == bytes.len() as u64)
+        && file.take(bytes.len() as u64 + 1).read_to_end(&mut written).is_ok()
+        && written == bytes
+}
+
+/// A new file with `bytes`. A full disk leaves none, but one of a run that is
+/// ended by force may be short.
+#[cfg(not(windows))]
+fn create_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    File::create_new(path)?.write_all(bytes).inspect_err(|_| _ = std::fs::remove_file(path))
+}
+
+/// Whether `path` is a plain file of its own, no link and no second name of
+/// another, that has `bytes` in it.
+#[cfg(not(windows))]
+fn holds(path: &Path, bytes: &[u8]) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.nlink() == 1)
+        && File::open(path).is_ok_and(|file| same_bytes(file, bytes))
 }
 
 /// Has the outputs of a folder run written by eight of the threads for files:
 /// more gain nothing. Making a file takes several times as long as decompiling
 /// the script.
 pub(super) struct OutputWriter<'a> {
+    root: &'a Path,
     jobs: Sender<(PathBuf, Vec<u8>)>,
     pending: &'a AtomicUsize,
 }
@@ -236,9 +246,9 @@ impl OutputWriter<'_> {
     /// Output bytes waiting to be written; past them a worker writes its own.
     const PENDING_LIMIT: usize = 64 << 20;
 
-    /// Run `work` and return its result, and the outputs that could not be
-    /// written.
-    pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
+    /// Run `work` and return its result, and the outputs below `root` that
+    /// could not be written.
+    pub(super) fn scope<R>(root: &Path, work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
         let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
         let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(FxHashMap::default()));
         // They wait for the queue, not for tasks of the pool: that would look
@@ -246,7 +256,7 @@ impl OutputWriter<'_> {
         let write_all = || loop {
             let job = queue.lock().unwrap().recv();
             let Ok((path, bytes)) = job else { break };
-            let written = write_fresh(&path, &bytes);
+            let written = write_fresh(root, &path, &bytes);
             pending.fetch_sub(bytes.len(), Ordering::Relaxed);
             if let Err(error) = written {
                 failed.lock().unwrap().insert(path, error);
@@ -257,7 +267,7 @@ impl OutputWriter<'_> {
                 scope.spawn(|_| write_all());
             }
             // Dropped after `work`: the writers end with the last job.
-            let writer = OutputWriter { jobs, pending: &pending };
+            let writer = OutputWriter { root, jobs, pending: &pending };
             work(&writer)
         });
         (result, failed.into_inner().unwrap())
@@ -266,27 +276,9 @@ impl OutputWriter<'_> {
     pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
         if self.pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
             self.pending.fetch_sub(bytes.len(), Ordering::Relaxed);
-            return write_fresh(path, &bytes);
+            return write_fresh(self.root, path, &bytes);
         }
         self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
-    }
-}
-
-/// The plain file at `path`, opened for writing without following a link,
-/// when no other name shares its contents.
-fn open_unaliased(path: &Path) -> Option<std::fs::File> {
-    #[cfg(windows)]
-    {
-        use std::os::windows::fs::OpenOptionsExt;
-        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
-        let file = std::fs::OpenOptions::new().read(true).write(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path).ok()?;
-        windows::is_unaliased_file(&file).then_some(file)
-    }
-    #[cfg(not(windows))]
-    {
-        use std::os::unix::fs::MetadataExt;
-        let metadata = std::fs::symlink_metadata(path).ok()?;
-        (metadata.is_file() && metadata.nlink() == 1).then(|| std::fs::OpenOptions::new().read(true).write(true).open(path).ok())?
     }
 }
 
@@ -496,16 +488,13 @@ fn atomic_write<G>(
     // As on Windows: a new file needs no temporary when the manifest of the
     // run, written last, vouches for it. None is created through a link.
     if !flush {
-        match File::create_new(path) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    let _ = std::fs::remove_file(path);
-                    return Err(error);
-                }
-                return before_publish();
-            }
+        match create_whole(path, bytes) {
+            Ok(()) => return before_publish(),
             Err(error) if error.kind() == ErrorKind::AlreadyExists && replace_existing => {}
             Err(error) => return Err(error),
+        }
+        if holds(path, bytes) {
+            return before_publish();
         }
     }
     let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact");

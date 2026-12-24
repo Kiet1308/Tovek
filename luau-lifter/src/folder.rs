@@ -174,7 +174,7 @@ pub fn run_with_cache(
     } else {
         work.par_iter().map_init(Vec::new, |b64, item| process(item, std::fs::read(&item.input), b64, None, writer)).collect()
     } };
-    let (mut outcomes, mut unwritten) = OutputWriter::scope(all);
+    let (mut outcomes, mut unwritten) = OutputWriter::scope(&out_root, all);
     for (item, row) in work.iter().zip(&mut outcomes) {
         if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
             row.1.outcome = Outcome::Fail(format!("write: {error}"));
@@ -320,7 +320,7 @@ pub fn run_with_cache(
     told += &format!("Output: {}\n", out_root.display());
     let threads = rayon::current_num_threads();
     told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
-    eprint!("{told}");
+    process::print(&told);
 
     i32::from(fail > 0 || inventory.manifest_issue_count > 0)
 }

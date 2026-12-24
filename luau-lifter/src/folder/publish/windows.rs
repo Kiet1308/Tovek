@@ -93,16 +93,21 @@ const OPEN_EXISTING: u32 = 3;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
+const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const FILE_STANDARD_INFO_CLASS: i32 = 1;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
+const FILE_DISPOSITION_INFO_EX_CLASS: i32 = 21;
+/// Alone: what is said of the closing of the handle is taken back.
+const FILE_DISPOSITION_FLAG_ON_CLOSE: u32 = 8;
 const ERROR_ALREADY_EXISTS: i32 = 183;
 const ERROR_FILE_EXISTS: i32 = 80;
 
@@ -249,52 +254,36 @@ pub(super) fn atomic_write<G>(
             chain.parent()
         }
     };
-    // A new file needs no temporary when the run's manifest, written last,
-    // vouches for it: there is nothing to keep whole, and FILE_CREATE
-    // neither follows a link nor opens what is there. An existing file is
-    // replaced through a temporary, never written through.
+    // A new file needs no temporary: FILE_CREATE neither follows a link nor
+    // opens what is there. An existing one is never written through.
     if !flush {
-        match nt_create_relative(
-            parent,
-            file_name,
-            GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-        ) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    let _ = delete_open_file(&file);
-                    return Err(error);
-                }
-                return before_publish();
-            }
+        match create_whole(parent, file_name, bytes, false) {
+            Ok(_) => return before_publish(),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {}
             Err(error) => return Err(error),
         }
-    }
-    let (mut temp, _) = create_temp(parent, file_name)
-        .map_err(|error| contextual("create contained temporary file", error))?;
-    if let Err(error) = temp.write_all(bytes).and_then(|()| if flush { temp.sync_all() } else { Ok(()) }) {
-        let _ = delete_open_file(&temp);
-        return Err(error);
-    }
-    let guard = match before_publish() {
-        Ok(guard) => guard,
-        Err(error) => { let _ = delete_open_file(&temp); return Err(error); }
-    };
-    #[cfg(test)]
-    BEFORE_RENAME_HOOK.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
+        if holds(parent, file_name, bytes) {
+            return before_publish();
         }
-    });
-    if let Err(error) = rename_open_file(&temp, parent, file_name, replace_existing) {
-        let _ = delete_open_file(&temp);
-        return Err(contextual("rename contained temporary file", error));
     }
-    drop(temp);
-    Ok(guard)
+    let temp = create_temp(parent, bytes, flush)
+        .map_err(|error| contextual("create contained temporary file", error))?;
+    let publish = || {
+        let guard = before_publish()?;
+        #[cfg(test)]
+        BEFORE_RENAME_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let rename = || rename_open_file(&temp, parent, file_name, replace_existing);
+        rename()
+            // One that is read-only has to go first.
+            .or_else(|error| if replace_existing { std::fs::remove_file(path).and_then(|()| rename()) } else { Err(error) })
+            .map_err(|error| contextual("rename contained temporary file", error))?;
+        Ok(guard)
+    };
+    publish().inspect_err(|_| _ = delete_open_file(&temp))
 }
 
 #[cfg(test)]
@@ -350,7 +339,7 @@ pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
         file_name,
         DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        1, // FILE_OPEN
+        FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )?;
     reject_reparse(&file)?;
@@ -426,7 +415,8 @@ fn open_directory_chain(
             ),
         ));
     }
-    let mut root_wide = root
+    // Canonical: a plain path may not be longer than 260 characters here.
+    let mut root_wide = canonical_root
         .as_os_str()
         .encode_wide()
         .chain(Some(0))
@@ -485,33 +475,62 @@ fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::
             | FILE_READ_ATTRIBUTES
             | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        if create { FILE_OPEN_IF } else { 1 },
+        if create { FILE_OPEN_IF } else { FILE_OPEN },
         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )
 }
 
-fn create_temp(parent: &File, destination_name: &OsStr) -> io::Result<(File, Vec<u16>)> {
-    let stem = destination_name.to_string_lossy();
+fn create_temp(parent: &File, bytes: &[u8], flush: bool) -> io::Result<File> {
     loop {
-        let name = format!(
-            ".{stem}.{}.{}.tmp",
-            std::process::id(),
-            ATOMIC_WRITE_TEMP_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let wide = OsStr::new(&name).encode_wide().collect::<Vec<_>>();
-        match nt_create_relative(
+        // Without the name it is for, which may be as long as names can be.
+        let name = format!(".{}.{}.tmp", std::process::id(), ATOMIC_WRITE_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        match create_whole(parent, OsStr::new(&name), bytes, flush) {
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            result => return result,
+        }
+    }
+}
+
+/// A new file with `bytes`, or none, even if the run is ended by force: until
+/// it is whole it is one that goes when its handle is closed.
+fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::Result<File> {
+    // Not on every volume can that be taken back: not in a network folder.
+    static GOES: AtomicBool = AtomicBool::new(true);
+    loop {
+        let goes = GOES.load(Ordering::Relaxed);
+        let mut file = nt_create_relative(
             parent,
-            OsStr::new(&name),
+            name,
             GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
             FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-        ) {
-            Ok(file) => return Ok((file, wide)),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT
+                | if goes { FILE_DELETE_ON_CLOSE } else { 0 },
+        )?;
+        let written = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) });
+        if !goes && written.is_err() {
+            let _ = delete_open_file(&file);
         }
+        written?;
+        if !goes || set_disposition(&file, FILE_DISPOSITION_INFO_EX_CLASS, FILE_DISPOSITION_FLAG_ON_CLOSE).is_ok() {
+            return Ok(file);
+        }
+        GOES.store(false, Ordering::Relaxed);
     }
+}
+
+/// Whether `name` is a plain file of its own, no link and no second name of
+/// another, that has `bytes` in it.
+fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> bool {
+    let opened = nt_create_relative(
+        parent,
+        name,
+        GENERIC_READ | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+    );
+    opened.is_ok_and(|file| is_unaliased_file(&file) && same_bytes(file, bytes))
 }
 
 fn nt_create_relative(
@@ -627,25 +646,24 @@ fn rename_open_file(
 }
 
 fn delete_open_file(file: &File) -> io::Result<()> {
-    let disposition = FileDispositionInfo { delete_file: 1 };
+    set_disposition(file, FILE_DISPOSITION_INFO_CLASS, FileDispositionInfo { delete_file: 1 })
+}
+
+fn set_disposition<T>(file: &File, class: i32, disposition: T) -> io::Result<()> {
     let result = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle() as Handle,
-            FILE_DISPOSITION_INFO_CLASS,
-            &disposition as *const _ as *const c_void,
-            size_of::<FileDispositionInfo>() as u32,
+            class,
+            &disposition as *const T as *const c_void,
+            size_of::<T>() as u32,
         )
     };
-    if result == 0 {
-        Err(io::Error::last_os_error())
-    } else {
-        Ok(())
-    }
+    if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
 }
 
 /// Whether `file`, opened on a reparse point itself, is a plain file that
 /// no other name shares: no reparse point, one link.
-pub(super) fn is_unaliased_file(file: &File) -> bool {
+fn is_unaliased_file(file: &File) -> bool {
     let mut tag = FileAttributeTagInfo { file_attributes: 0, reparse_tag: 0 };
     let mut standard = FileStandardInfo::default();
     let queried = unsafe {
