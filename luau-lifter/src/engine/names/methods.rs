@@ -357,7 +357,7 @@ const OWN: u32 = 1;
 const FUNCTION: u32 = 2;
 /// What is called with a colon on the table, or by a function of it on its parameter.
 const CALLED: u32 = 4;
-/// A field that a method stores.
+/// A field that methods have in common.
 const KEPT: u32 = 8;
 
 impl Script {
@@ -529,7 +529,8 @@ impl Script {
     /// on a record it is given looks like it: it stores fields, private ones too,
     /// and calls what is named like a function beside it on something else. But a
     /// method is called on the table, calls another one on its parameter, is
-    /// called so by another one, or uses a field that the table has.
+    /// called so by another one, or uses a field that the table has or that such
+    /// a method uses.
     fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
         let mut known = judged.contains(&Receiver::Method);
         let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
@@ -560,27 +561,30 @@ impl Script {
                     calls = true;
                 }
             }
+            let makes = matches!(name, w::new | w::New | w::create | w::Create);
             // A function that places a frame is no method of the frame.
-            let acts = !matches!(name, w::new | w::New | w::create | w::Create)
-                && (calls || shares && !namer.like_an_instance(receiver));
-            open.push((at, receiver, acts));
+            shares = shares && !makes && !namer.like_an_instance(receiver);
+            open.push((at, receiver, calls && !makes, shares));
         }
         let mut proven = false;
-        open.retain(|&(at, receiver, acts)| {
-            let name = group[at].name;
-            let method = acts || self.is_marked(name, CALLED);
-            if method {
+        open.retain(|&(at, receiver, calls, shares)| {
+            let called = calls || self.is_marked(group[at].name, CALLED);
+            if called || shares {
                 proven = true;
                 judged[at] = Receiver::Method;
-                for used in namer.census.uses(receiver).iter().filter(|used| used.kind == Kind::FieldSet) {
-                    self.mark(used.name, KEPT);
+                // That one field is called like another says nothing of the rest.
+                let kinds = if called { FIELDS } else { any(&[Kind::FieldSet]) };
+                for used in namer.census.uses(receiver).iter().filter(|used| kinds & any(&[used.kind]) != 0) {
+                    // That two functions call a third is no sign of an object.
+                    if !self.is_marked(used.name, FUNCTION) {
+                        self.mark(used.name, KEPT);
+                    }
                 }
             }
-            !method
+            !(called || shares)
         });
-        for (at, receiver, _) in open {
+        for (at, receiver, ..) in open {
             let reads = namer.binding(receiver).kinds != 0;
-            // What reads a field the others keep up to date is one of them.
             let like_them = if reads { namer.members(receiver).any(|name| self.is_marked(name, KEPT)) } else { proven };
             if like_them && !namer.stands_apart(group[at].name) {
                 judged[at] = Receiver::Method;

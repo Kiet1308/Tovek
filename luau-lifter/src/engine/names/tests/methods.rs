@@ -40,15 +40,28 @@ fn a_method_uses_what_its_table_has() {
         "local T = { Speed = 1 } function T.faster(a) a.Speed += 1 a.Last = 1 end function T.last(a) return a.Last end",
         "faster last",
     );
+    // `setmetatable({}, { __index = methods })` somewhere else: they are methods
+    // by the fields they share with those that call each other.
+    check_methods(
+        "local T = {} function T.id(a) return a.data.id end function T.setId(a, b) a.data.id = b end \
+         function T.name(a) return a:id() .. a.data.name end function T.count(a) return a.total end return T",
+        "id setId name",
+    );
+    // The table has a `maid` by chance, which says nothing of `effect`.
+    check_methods(
+        "local T = {} T.maid = 1 function T.show(a) return a.maid, a.effect end function T.hide(a) return a.effect end return T",
+        "show",
+    );
     // A frame has a size as well.
     check_methods("local T = { Size = 1 } function T.place(a) a.Size = T.Size a.Position = 1 end", "");
     // That both call a function `run` says nothing.
     check_methods("local T = {} function T.run() end function T.f(a) return a.run end g(T.run)", "");
+    check_methods("local T = {} function T.run(a) end function T.f(a) return a.run end function T.g(a) return a.run end T:f()", "run f");
 }
 
 #[test]
 fn a_method_calls_and_is_called_with_a_colon() {
-    check_methods("local T = {} function T.a(p) p:b(1) end function T.b(p, x) print(p.x, x) end function T.c(p) p.x = 1 end", "a b");
+    check_methods("local T = {} function T.a(p) p:b(1) end function T.b(p, x) print(p.x, x) end function T.c(p) p.y = 1 end", "a b");
     check_methods("local T = {} function T.a(p) p.x = 1 end T:a()", "a");
     // On something else, which has a function of that name as well.
     check_methods("local T = {} function T.play(p) p.x = 1 end Audio.Effects:play()", "");
