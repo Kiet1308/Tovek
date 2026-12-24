@@ -32,8 +32,8 @@ fn what_nothing_else_tells_is_annotated() {
 fn what_the_compiler_worked_out_is_not() {
     for source in outputs() {
         assert!(source.contains("\tlocal distance = (vector3 - size).Magnitude\n"), "{source}");
-        assert!(source.contains("\tlocal v = math.floor(item / 2)\n"), "{source}");
-        assert!(source.contains("\tlocal v2 = 0 + item\n"), "{source}");
+        assert!(source.contains("\tlocal rounded = math.floor(item / 2)\n"), "{source}");
+        assert!(source.contains("\tlocal v = 0 + item\n"), "{source}");
     }
 }
 
