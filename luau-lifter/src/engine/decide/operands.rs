@@ -142,7 +142,7 @@ impl Operands {
         self.mark(ir);
         // Every reader stands below, or behind a join.
         for (at, op) in ir.ops.iter().enumerate().rev() {
-            if self.is_needed(ir, op) || says(ir, OpId(at as u32), op) {
+            if self.reads(ir, OpId(at as u32), op) {
                 for read in &ir.reads[op.reads.range()] {
                     let of = &mut self.of[read.index()];
                     of.uses += 1;
@@ -152,6 +152,12 @@ impl Operands {
                 }
             }
         }
+    }
+
+    /// What says nothing reads nothing: the copy of a variable that nobody needs
+    /// may stand far behind it.
+    pub(super) fn reads(&self, ir: &Ir<'_>, id: OpId, op: &Op) -> bool {
+        self.is_needed(ir, op) || says(ir, id, op)
     }
 
     fn is_needed(&self, ir: &Ir<'_>, op: &Op) -> bool {

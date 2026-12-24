@@ -9,6 +9,7 @@ const PLANS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_plans.luaubc"
 const EXITS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_exits.luaubc");
 /// `luau-compile --binary --fflags=false -O1 -g1`
 const COPIES: &[u8] = include_bytes!("../../../tests/fixtures/copies_of_a_copy.luaubc");
+const BLOCKS: &[u8] = include_bytes!("../../../tests/fixtures/wrong_blocks.luaubc");
 
 /// Plans a function, sees that the plan is accepted, and gives what is said to
 /// it after the change.
@@ -134,6 +135,21 @@ fn a_variable_holds_what_is_read() {
     refused("returned", "a parameter that is declared elsewhere", |ir, plan| {
         plan.vars[plan.variable[1].index()].home = Home::At(nth(ir, LOP_CALL, 0));
     });
+}
+
+#[test]
+fn a_block_in_a_repeat_ends_above_the_condition() {
+    let blocks = |first, last| {
+        said(BLOCKS, "turns", |ir, plan| plan.scopes.push(Scope { first: nth(ir, LOP_CALL, first), last: nth(ir, LOP_CALL, last) }))
+    };
+    // Around `if kept then f(1) end` too: the last statement stands in the same
+    // blocks as the condition.
+    assert_eq!(blocks(1, 3), Ok(()));
+    assert_eq!(blocks(3, 3), Ok(()));
+    // The condition reads `last`.
+    assert_eq!(blocks(0, 3), Err("a variable that is read where it is not in scope"));
+    assert_eq!(blocks(3, 4), Err("a `do` that begins in another statement"));
+    assert_eq!(blocks(1, 4), Err("a `do` that ends in another statement"));
 }
 
 #[test]

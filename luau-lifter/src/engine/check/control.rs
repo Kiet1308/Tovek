@@ -252,11 +252,10 @@ impl Checker<'_, '_> {
                 }
                 Kind::Scope(last) => {
                     if self.at < last {
-                        return if block < frame.end {
-                            Ok(())
-                        } else {
-                            self.fault(last, "a `do` that ends in another statement")
-                        };
+                        if block >= frame.end {
+                            self.go_to_until(block, last)?;
+                        }
+                        return Ok(());
                     }
                     self.close_scope();
                 }
@@ -290,6 +289,38 @@ impl Checker<'_, '_> {
                 }
             }
         }
+    }
+
+    /// The first block with a part of the condition of a `repeat` can begin with
+    /// statements of the body, and a `do` can go on up to one of them.
+    fn go_to_until(&mut self, block: u32, last: OpId) -> Proof {
+        let at = self.work.frames.iter().rposition(|frame| !matches!(frame.kind, Kind::Scope(_))).expect("the function");
+        let round = self.work.rounds.last().filter(|_| self.work.frames[at].kind == Kind::Loop);
+        if let Some(&Round { at: Loop { latch, kind: LoopKind::Repeat { from, .. }, .. }, stage: Stage::Body, .. }) = round
+            && block == from.0
+        {
+            self.round().stage = Stage::Until;
+            self.work.frames[at].over = false;
+            for frame in &mut self.work.frames[at..] {
+                (frame.end, frame.next) = (latch.0, latch.0);
+            }
+            let scopes = self.work.frames[at..].iter().filter_map(|frame| if let Kind::Scope(last) = frame.kind { Some(last) } else { None });
+            if scopes.into_iter().all(|last| self.ends_above_until(last)) {
+                return Ok(());
+            }
+        }
+        self.fault(last, "a `do` that ends in another statement")
+    }
+
+    /// Whether this is a statement above the condition of the `repeat` the walk
+    /// is in, if it is in that.
+    fn ends_above_until(&self, last: OpId) -> bool {
+        self.work.rounds.last().is_none_or(|round| match round.at.kind {
+            LoopKind::Repeat { from, .. } if round.stage == Stage::Until => {
+                self.ir.op(last).block == from && !matches!(self.plan.acts[last.index()], Act::Nothing | Act::Place | Act::Forward)
+            }
+            _ => true,
+        })
     }
 
     /// `if not found then` up to a block.
@@ -418,7 +449,7 @@ impl Checker<'_, '_> {
         while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op)
         {
             self.next_scope += 1;
-            if first != op || last < op {
+            if first != op || last < op || !self.ends_above_until(last) {
                 return self.fault(op, "a `do` that begins in another statement");
             }
             let scope = self.work.scope.len() as u32;

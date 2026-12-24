@@ -39,13 +39,22 @@ struct Cut {
 impl Cut {
     fn of(ir: &Ir<'_>, ranges: &Ranges, tail: &Tail) -> Option<Self> {
         let begin = |block: BlockId| OpId(ir.block(block).ops.start);
-        let own = Self { range: ranges.of[tail.body.index()], first: begin(tail.body), rest: begin(tail.tail) };
+        let own = Self { range: list(ranges, tail), first: begin(tail.body), rest: begin(tail.tail) };
         matches!(tail.how, How::Flag(_)).then_some(own)
     }
 
     fn parts(&self, first: &Life, last: OpId) -> bool {
         self.range == first.range && self.first <= first.start && first.start < self.rest && self.rest <= last
     }
+}
+
+/// The range a tail is a statement of: its body can begin with a loop.
+fn list(ranges: &Ranges, tail: &Tail) -> u32 {
+    let mut range = ranges.of[tail.body.index()];
+    while ranges.ranges[range as usize].end <= tail.tail && ranges.ranges[range as usize].depth > 0 {
+        range = ranges.ranges[range as usize].parent;
+    }
+    range
 }
 
 /// Put blocks around variables if a function has more than Luau has room for.
@@ -311,7 +320,6 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     let count = ir.ops.len();
     // By operation: the statement of its own range it is in ends there.
     let mut ends: Vec<OpId> = (0..count as u32).map(OpId).collect();
-    let mut opened = vec![OpId::NONE; ranges.ranges.len()];
     for assignment in &plan.multiples {
         let stores = &plan.stores[assignment.stores.range()];
         let last = stores.iter().copied().max().expect("two stores or more");
@@ -340,11 +348,23 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
             ends[at] = ends[at].max(ends[reader.index()]);
         }
     }
+    // By range: where the statement of the range around it ends that has it inside.
+    let mut over = vec![OpId(0); ranges.ranges.len()];
     let mut cover = |first: OpId, last: OpId, range: u32| {
-        for at in first.index()..=last.index() {
-            if ranges.of[ir.ops[at].block.index()] == range {
-                ends[at] = ends[at].max(last);
+        let mut at = first.index();
+        while at <= last.index() {
+            let mut inner = ranges.of[ir.ops[at].block.index()];
+            if inner == range || !ranges.encloses(range, inner) {
+                ends[at] = if inner == range { ends[at].max(last) } else { ends[at] };
+                at += 1;
+                continue;
             }
+            while ranges.ranges[inner as usize].parent != range {
+                inner = ranges.ranges[inner as usize].parent;
+            }
+            let end = ranges.ranges[inner as usize].end;
+            over[inner as usize] = over[inner as usize].max(last);
+            at = ir.block(BlockId(end.0 - 1)).ops.end as usize;
         }
     };
     let end = |block: BlockId| OpId(ir.block(block).ops.end - 1);
@@ -358,7 +378,7 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
         }
         cover(choice.head, last, ranges.of[ir.op(choice.head).block.index()]);
     }
-    for (at, range) in ranges.ranges.iter().enumerate().skip(1) {
+    for range in ranges.ranges.iter().skip(1) {
         // The first operation of the statement, and the last of all its arms.
         let last = end(BlockId(range.end.0 - 1));
         let first = match range.around {
@@ -367,21 +387,28 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
             }
             _ => range.opener,
         };
-        opened[at] = first;
         cover(first, last, range.parent);
+    }
+    // No block ends in the condition of a `repeat`, which sees all of the body.
+    for lasting in &plan.loops {
+        let LoopKind::Repeat { from, .. } = lasting.kind else { continue };
+        let ops = ir.block(from).ops.range();
+        let says = |at: &usize| !matches!(plan.acts[*at], Act::Nothing | Act::Place | Act::Forward);
+        let first = ops.clone().rev().find(says).map_or(ops.start, |at| at + 1);
+        cover(OpId(first as u32), end(lasting.latch), ranges.of[from.index()]);
     }
     for tail in &plan.tails {
         let from = if matches!(tail.how, How::Flag(_)) { tail.tail } else { tail.body };
-        cover(OpId(ir.block(from).ops.start), end(BlockId(tail.join.0 - 1)), ranges.of[tail.body.index()]);
+        cover(OpId(ir.block(from).ops.start), end(BlockId(tail.join.0 - 1)), list(ranges, tail));
     }
-    let lift = |mut op: OpId, range: u32| {
+    let lift = |op: OpId, range: u32| {
         let mut inner = ranges.of[ir.op(op).block.index()];
+        let mut last = ends[op.index()];
         while inner != range && ranges.ranges[inner as usize].depth > 0 {
-            op = opened[inner as usize];
+            last = over[inner as usize];
             inner = ranges.ranges[inner as usize].parent;
         }
         // A statement inside a longer one of the same range.
-        let mut last = ends[op.index()];
         while ends[last.index()] > last && ranges.of[ir.op(last).block.index()] == range {
             last = ends[last.index()];
         }
@@ -406,7 +433,9 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     };
     for (at, op) in ir.ops.iter().enumerate() {
         let id = OpId(at as u32);
-        plan.operands(op).iter().for_each(|&read| touch(plan.variable[read.index()], id));
+        if operands.reads(ir, id, op) {
+            plan.operands(op).iter().for_each(|&read| touch(plan.variable[read.index()], id));
+        }
         op.writes.range().for_each(|value| touch(plan.variable[value], id));
     }
     for (at, value) in ir.values.iter().enumerate().skip(ir.joins as usize) {

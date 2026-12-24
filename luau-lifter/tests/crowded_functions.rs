@@ -3,7 +3,7 @@
 //! blocks of its own, and each has to end where a statement does.
 //!
 //! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls`
-//! with `-g0`.
+//! with `-g0`, `crowded_loops` with `-O1 -g0`.
 
 fn decompile(bytecode: &[u8]) -> String {
     luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles")
@@ -41,4 +41,16 @@ fn a_long_call_counts_where_it_stands() {
 fn calls_left_for_want_of_registers_say_nothing() {
     let source = decompile(include_bytes!("fixtures/crowded_calls.luaubc"));
     assert!(source.contains("\tlist[i] = fn(text) -- inferred equivalent call\n"), "{source}");
+}
+
+/// The last block in a `repeat` ends in the bytecode's block that begins the
+/// condition too, and `count` is needed until the loop is over, not only in its
+/// first statement. Both functions came out with one variable for many.
+#[test]
+fn blocks_in_and_around_loops_without_a_header() {
+    let source = decompile(include_bytes!("fixtures/crowded_loops.luaubc"));
+    assert!(source.contains("\t\t\tif callback() then\n\t\t\t\tv = v2\n\t\t\tend\n"), "{source}");
+    assert!(source.contains("\t\t\t)\n\t\tend\n\tuntil result == 3\n"), "{source}");
+    assert!(source.contains("\n\tlocal count = 0\n\tlocal result = callback()\n\n\trepeat\n\t\tcount += 1\n\n\t\tdo\n"), "{source}");
+    assert_eq!(source.matches("do\n").count(), 6, "{source}");
 }
