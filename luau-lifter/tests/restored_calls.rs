@@ -373,3 +373,13 @@ fn code_written_twice_is_no_call_where_calls_were_left() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(!source.contains("inferred"), "{source}");
 }
+
+/// Nobody writes a loop into a function that nothing calls, so the one other
+/// loop like it is a copy, though no line or name tells. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_loop_in_a_function_nothing_calls_was_copied() {
+    let bytecode = include_bytes!("fixtures/helper_of_one_loop.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\tlocal result = fn(a, b) -- inferred equivalent call\n"), "{source}");
+}
