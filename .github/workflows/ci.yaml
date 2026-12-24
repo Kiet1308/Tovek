@@ -326,6 +326,13 @@ jobs:
           round_trip --keep "$RUNNER_TEMP/semantic-roundtrip-classes" --bytecode-version 100 \
             --fixtures docs/failure_fixtures/classes --debug-level 0 --debug-level 1 --debug-level 2
 
+      - name: The types in an output change nothing in its code
+        run: |
+          python3 scripts/check_annotations.py \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --ast "$RUNNER_TEMP/luau-build/luau-ast" --workers 2 \
+            "$RUNNER_TEMP/semantic-roundtrip-v14/out"
+
       - name: Gate per-file output size
         run: |
           set -euo pipefail

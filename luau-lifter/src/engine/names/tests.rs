@@ -4,6 +4,7 @@
 mod methods;
 mod names;
 mod parse;
+mod types;
 
 use std::time::{Duration, Instant};
 

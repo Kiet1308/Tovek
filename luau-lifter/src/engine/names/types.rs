@@ -1,47 +1,29 @@
 //! The types that are written: of a parameter what the bytecode records and
-//! the source therefore said, of a function what every `return` proves. Names
-//! and recorded hints prove nothing, and an unknown value leaves the function
-//! without a type: a wrong one misleads and fails strict checks.
+//! the source therefore said, or, where its name says nothing, the one type
+//! that everything done with it takes; of a function what every `return`
+//! proves. Names and recorded hints prove nothing, and an unknown value leaves
+//! the function without a type: a wrong one misleads and fails strict checks.
+//!
+//! What says nothing is not written: `nil` as the only result, and that
+//! something is an instance.
 
-use std::{borrow::Cow, cell::OnceCell};
+use std::{
+    borrow::Cow,
+    cell::{Cell, OnceCell},
+};
 
 use super::{
     Namer,
-    pool::{Source, Word},
-    uses::{Census, Home, Place},
+    host::{self, BOOLEAN, CLASSES, FALSE, INSTANCE, NIL, NUMBER, STRING, TYPES, Types},
+    methods::Receiver,
+    pool::Word,
+    spell,
+    uses::{self, Binding, Home, Kind, Place, Use},
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
-    engine::tree::{self, Binary, Expr, FnId, Id, List, Local, Text, Tree, Unary},
+    engine::tree::{self, Binary, Expr, FnId, Id, List, Local, NONE, Text, Unary},
 };
-
-const NIL: u32 = 1;
-const BOOLEAN: u32 = 2;
-const NUMBER: u32 = 4;
-const STRING: u32 = 8;
-/// By bit, in the order they are written.
-const TYPES: [&str; 20] = [
-    "nil",
-    "boolean",
-    "number",
-    "string",
-    "vector",
-    "Vector3",
-    "Vector2",
-    "Color3",
-    "UDim2",
-    "UDim",
-    "CFrame",
-    "ColorSequence",
-    "ColorSequenceKeypoint",
-    "NumberSequence",
-    "NumberSequenceKeypoint",
-    "NumberRange",
-    "TweenInfo",
-    "BrickColor",
-    "Rect",
-    "Ray",
-];
 
 #[derive(Default)]
 pub(super) struct Annotations {
@@ -49,49 +31,74 @@ pub(super) struct Annotations {
     pub results: Vec<(FnId, Word)>,
 }
 
-pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
+pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> Annotations {
     let mut annotations = Annotations::default();
-    let (census, source) = (namer.census, namer.source);
-    let globals = OnceCell::new();
-    let trusted = |name| globals.get_or_init(|| Globals::of(census, source)).trusted(name);
+    let environment = OnceCell::new();
+    let behind = OnceCell::new();
+    let mut text = String::new();
     for (index, function) in namer.tree.functions.iter().enumerate() {
-        if namer.types(function).is_some() {
-            for &local in &namer.tree.bindings[function.parameters.range()] {
-                if let Some((name, optional)) = namer.annotation(local) {
+        let place = namer.census.functions[index].place;
+        let named = !matches!(place, Place::Argument(..) | Place::Unknown);
+        let types = namer.types(function);
+        if named || types.is_some() {
+            for (at, &local) in namer.tree.bindings[function.parameters.range()].iter().enumerate() {
+                let recorded = types.and_then(|types| parameter(types[at], namer.chunk));
+                let written = recorded.or_else(|| {
+                    let open = named
+                        && asked(namer.binding(local))
+                        && silent(namer.pool.str(spelled.word(local)))
+                        && !metamethod(namer, place);
+                    open.then(|| Proof { namer, environment: &environment, steps: Cell::new(0) }.by_use(local, &behind))?
+                });
+                if let Some((name, optional)) = written {
                     let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
                     annotations.parameters.push((local, name));
                 }
             }
         }
         // The script itself has no place for a type.
+        text.clear();
         let id = FnId(index as u32);
-        if index != 0 && returns_evenly(namer, id) {
-            let returns = census.returns(id);
-            let name = namer.pool.draft(|_, name| result(source, returns, &trusted, name).is_some());
-            annotations.results.extend(name.map(|name| (id, name)));
+        if index != 0 && (Proof { namer, environment: &environment, steps: Cell::new(0) }).results(id, &mut text).is_some() {
+            annotations.results.push((id, namer.pool.word(&text)));
         }
     }
     annotations
 }
 
-/// A global is what the host put there if the script stores nothing in it and
-/// does not reach for its environment.
-struct Globals {
-    environment: bool,
-    defined: Vec<Text>,
+/// Whether something is done with a parameter that takes few types, and nothing
+/// that says no such type is written or that the code asks for the type itself.
+fn asked(binding: &Binding) -> bool {
+    const ASKED: uses::Kinds = uses::any(&[
+        Kind::Argument,
+        Kind::Operand,
+        Kind::Defaulted,
+        Kind::Limit,
+        Kind::Receiver,
+        Kind::Length,
+        Kind::Update,
+    ]);
+    const NEVER: uses::Kinds = uses::any(&[
+        Kind::Callee,
+        Kind::Index,
+        Kind::IndexSet,
+        Kind::Iterated,
+        Kind::TypeTest,
+        Kind::Checked,
+        Kind::Extended,
+    ]);
+    binding.has(ASKED) && !binding.has(NEVER)
 }
 
-impl Globals {
-    fn of(census: &Census, source: Source<'_>) -> Self {
-        let mut read = census.globals.iter().map(|&(name, _)| source.bytes(name));
-        let mut defined: Vec<_> = census.defined.iter().map(|&(name, _)| name).collect();
-        defined.sort_unstable();
-        Self { environment: read.any(|name| matches!(name, b"getfenv" | b"setfenv")), defined }
-    }
+/// Luau passes whatever there is to these.
+fn metamethod(namer: &Namer<'_>, place: Place) -> bool {
+    matches!(place, Place::Field(_, name) | Place::Entry(_, name) if namer.source.bytes(name).starts_with(b"__"))
+}
 
-    fn trusted(&self, name: Text) -> bool {
-        !self.environment && self.defined.binary_search(&name).is_err()
-    }
+/// Names that leave open what a parameter is.
+fn silent(name: &str) -> bool {
+    let name = name.trim_end_matches(|last: char| last.is_ascii_digit());
+    matches!(name, "p" | "v" | "value" | "kind" | "key" | "object" | "item" | "arg")
 }
 
 /// Only types the bytecode keeps whole: of a table or a function it knows no
@@ -119,180 +126,417 @@ pub(in crate::engine) fn recorded<'t>(tag: u8, chunk: &'t Chunk<'_>, game: bool)
     Some((name, tag & LBC_TYPE_OPTIONAL_BIT != 0))
 }
 
-/// Whether every way out of a function gives as many values, at least one.
-/// Falling off the end gives none.
-fn returns_evenly(namer: &Namer<'_>, id: FnId) -> bool {
-    let function = &namer.census.functions[id.index()];
-    // `table.sort(list, function(a, b) return a < b end)`: who reads it sees.
-    let evident =
-        matches!(function.place, Place::Argument(..)) && namer.tree.functions[id.index()].body.len == 1;
-    !function.falls && !evident && {
-        let returns = namer.census.returns(id);
-        returns.first().is_some_and(|(_, first)| {
-            first.len != 0 && returns.iter().all(|(_, values)| values.len == first.len)
-        })
+/// `number`, `number | string`, `number?`, `number | string | nil`. Of classes
+/// only one is written: what several have in common does not stand here.
+fn write(kinds: Types, text: &mut String) -> Option<()> {
+    let some = kinds & !NIL;
+    if some == INSTANCE && kinds == some || some & CLASSES != 0 && some.count_ones() != 1 {
+        return None;
     }
-}
-
-/// Writes the types of all a function gives, if they are proven.
-fn result(source: Source<'_>, returns: &[(u32, List)], trusted: &dyn Fn(Text) -> bool, text: &mut String) -> Option<()> {
-    let count = returns[0].1.len as usize;
-    if count > 1 {
-        text.push('(');
-    }
-    for slot in 0..count {
-        let mut kinds = 0;
-        for &(_, values) in returns {
-            kinds |= proven(source.tree, source.strings, source.tree.list(values)[slot], trusted, 0)?;
-        }
-        if slot != 0 {
-            text.push_str(", ");
-        }
-        write(kinds, text);
-    }
-    if count > 1 {
-        text.push(')');
-    }
-    Some(())
-}
-
-/// `number`, `number | string`, `number?`, `number | string | nil`.
-fn write(kinds: u32, text: &mut String) {
     let start = text.len();
-    let named = |bit: &usize| kinds >> bit & 1 != 0;
-    for bit in (1..TYPES.len()).filter(named) {
+    for name in (1..TYPES.len()).filter(|&bit| some >> bit & 1 != 0).map(|bit| TYPES[bit]) {
         if text.len() != start {
             text.push_str(" | ");
         }
-        text.push_str(TYPES[bit]);
+        text.push_str(name);
     }
-    match (kinds & !NIL).count_ones() {
+    match some.count_ones() {
         _ if kinds & NIL == 0 => {}
         0 => text.push_str("nil"),
         1 => text.push('?'),
         _ => text.push_str(" | nil"),
     }
+    Some(())
 }
 
-/// The types a value can have, as bits, if all of them are known. `trusted`
-/// says of a global whether it is the library it is named after.
-pub(in crate::engine) fn proven(
-    tree: &Tree,
-    strings: &[&[u8]],
-    id: Id,
-    trusted: &dyn Fn(Text) -> bool,
-    depth: u32,
-) -> Option<u32> {
-    if depth == 64 {
-        return None;
+const CONCAT: u8 = Binary::Concat as u8;
+const MUL: u8 = Binary::Mul as u8;
+const DIV: u8 = Binary::Div as u8;
+const IDIV: u8 = Binary::IDiv as u8;
+
+/// Something of the host: which class, the bytecode does not know.
+const USERDATA: u8 = 7;
+
+/// How many values are looked at before a question is given up: a variable that
+/// is made of others can be asked for again and again.
+const STEPS: u32 = 512;
+
+/// What is known of values.
+struct Proof<'n, 'w> {
+    namer: &'n Namer<'w>,
+    /// Whether the script reaches for its environment.
+    environment: &'n OnceCell<bool>,
+    steps: Cell<u32>,
+}
+
+impl Proof<'_, '_> {
+    /// Whether a global is what the host put there: the script stores nothing
+    /// in it and does not reach for its environment.
+    fn trusted(&self, name: Text) -> bool {
+        let Namer { census, source, on, .. } = self.namer;
+        let environment = || census.globals.iter().any(|&(name, _)| matches!(source.bytes(name), b"getfenv" | b"setfenv"));
+        !on.globals.any(name) && !self.environment.get_or_init(environment)
     }
-    let inner = |id| proven(tree, strings, id, trusted, depth + 1);
-    let name = |text| tree.text(strings, text);
-    match tree.expr(id) {
-        Expr::Nil => Some(NIL),
-        Expr::True | Expr::False => Some(BOOLEAN),
-        Expr::Number(_) => Some(NUMBER),
-        Expr::String(_) => Some(STRING),
-        Expr::One(value) => inner(value),
-        Expr::Unary { op, value } => match op {
-            Unary::Not => Some(BOOLEAN),
-            Unary::Minus => inner(value).filter(|&kind| kind == NUMBER),
-            Unary::Length if matches!(tree.expr(value), Expr::Table { .. }) || inner(value) == Some(STRING) => {
-                Some(NUMBER)
-            }
-            Unary::Length => None,
-        },
-        Expr::Binary { op, left, right } => match op {
-            Binary::Equal
-            | Binary::NotEqual
-            | Binary::Less
-            | Binary::LessEqual
-            | Binary::Greater
-            | Binary::GreaterEqual => Some(BOOLEAN),
-            Binary::Concat => ((inner(left)? | inner(right)?) & !(STRING | NUMBER) == 0).then_some(STRING),
-            _ => (inner(left)? == NUMBER && inner(right)? == NUMBER).then_some(NUMBER),
-        },
-        Expr::And(list) | Expr::Or(list) => {
-            tree.list(list).iter().try_fold(0, |kinds, &value| Some(kinds | inner(value)?))
-        }
-        Expr::Select { arms, other } => tree
-            .list(arms)
-            .iter()
-            .skip(1)
-            .step_by(2)
-            .try_fold(inner(other)?, |kinds, &value| Some(kinds | inner(value)?)),
-        Expr::Call { callee, args, count, .. } => {
-            let first = (count != 0).then(|| tree.expr(tree.args[args as usize]));
-            match tree.expr(callee) {
-                Expr::Global(function) if trusted(function) => library(
-                    b"",
-                    name(function),
-                    first == first.filter(|first| matches!(first, Expr::String(text) if name(*text) == b"#"))
-                        && first.is_some(),
-                ),
-                Expr::Field { base, name: function } => match tree.expr(base) {
-                    Expr::Global(table) if trusted(table) => library(name(table), name(function), false),
+
+    /// Whether a method can be the one Roblox has: the script has none of that
+    /// name, and the object is no module and not what the methods of the script
+    /// are called on, whose class may be from elsewhere.
+    fn documented(&self, object: Id, method: Text) -> bool {
+        !self.namer.on.fields.any(method)
+            && self.namer.local(object).is_none_or(|local| {
+                let binding = self.namer.binding(local);
+                let loaded = || match self.namer.tree.expr(self.held(local)?) {
+                    Expr::Call { callee, .. } => self.library(callee),
                     _ => None,
-                },
+                };
+                match binding.home {
+                    Home::Parameter(0) => self.namer.on.receivers[binding.function as usize] == Receiver::None,
+                    _ => loaded() != Some((b"", b"require")),
+                }
+            })
+    }
+
+    /// Writes the types of all a function gives, if every way out gives as many
+    /// values and all are proven. Falling off the end gives none.
+    fn results(&self, id: FnId, text: &mut String) -> Option<()> {
+        let Namer { tree, census, .. } = *self.namer;
+        let function = &census.functions[id.index()];
+        // `table.sort(list, function(a, b) return a < b end)`: who reads it sees.
+        let evident = matches!(function.place, Place::Argument(..)) && tree.functions[id.index()].body.len == 1;
+        if function.falls || evident {
+            return None;
+        }
+        let returns = census.returns(id);
+        let count = |values: List| values.len as usize + self.further(values).len();
+        let wanted = count(returns.first()?.1);
+        if wanted == 0 || returns.iter().any(|&(_, values)| count(values) != wanted) {
+            return None;
+        }
+        if wanted > 1 {
+            text.push('(');
+        }
+        let mut every = 0;
+        for slot in 0..wanted {
+            let mut kinds = 0;
+            for &(_, values) in returns {
+                kinds |= match tree.list(values).get(slot) {
+                    Some(&value) => self.known(value)?,
+                    None => self.further(values)[slot - values.len as usize],
+                };
+            }
+            if slot != 0 {
+                text.push_str(", ");
+            }
+            write(kinds, text)?;
+            every |= kinds;
+        }
+        if wanted > 1 {
+            text.push(')');
+        }
+        // `nil` alone says no more than the body.
+        (every != NIL).then_some(())
+    }
+
+    /// What the last value of a list gives behind its first result.
+    fn further(&self, values: List) -> &'static [Types] {
+        match self.namer.tree.list(values).last().map(|&last| self.namer.tree.expr(last)) {
+            Some(Expr::Method { object, name, .. }) if self.documented(object, name) => host::further(self.namer.source.bytes(name)),
+            _ => &[],
+        }
+    }
+
+    /// The types a value can have, if all of them are known.
+    fn known(&self, id: Id) -> Option<Types> {
+        self.steps.set(0);
+        let kinds = self.of(id, 0)?;
+        Some(if kinds & FALSE != 0 { kinds & !FALSE | BOOLEAN } else { kinds })
+    }
+
+    fn of(&self, id: Id, depth: u32) -> Option<Types> {
+        self.steps.set(self.steps.get() + 1);
+        if depth == 64 || self.steps.get() > STEPS {
+            return None;
+        }
+        let Namer { tree, source, .. } = *self.namer;
+        let inner = |id| self.of(id, depth + 1);
+        match tree.expr(id) {
+            Expr::Nil => Some(NIL),
+            Expr::True => Some(BOOLEAN),
+            Expr::False => Some(FALSE),
+            Expr::Number(_) => Some(NUMBER),
+            Expr::String(_) => Some(STRING),
+            Expr::Local(local) => self.variable(local, depth),
+            Expr::One(value) => inner(value),
+            Expr::Unary { op, value } => match op {
+                Unary::Not => Some(BOOLEAN),
+                Unary::Minus => inner(value).filter(|&kind| host::arithmetic(Binary::Mul, NUMBER, kind) == Some(kind)),
+                Unary::Length if matches!(tree.expr(value), Expr::Table { .. }) || inner(value) == Some(STRING) => {
+                    Some(NUMBER)
+                }
+                Unary::Length => None,
+            },
+            Expr::Binary { op, left, right } => match op {
+                Binary::Equal
+                | Binary::NotEqual
+                | Binary::Less
+                | Binary::LessEqual
+                | Binary::Greater
+                | Binary::GreaterEqual => Some(BOOLEAN),
+                // With `nil` it would have raised.
+                Binary::Concat => ((inner(left)? | inner(right)?) & !(STRING | NUMBER | NIL) == 0).then_some(STRING),
+                _ => host::arithmetic(op, inner(left)? & !NIL, inner(right)? & !NIL),
+            },
+            // All but the last are given only if they are false, or only if not.
+            Expr::And(list) => self.last_or(tree.list(list), depth, |kinds| {
+                kinds & (NIL | FALSE) | if kinds & BOOLEAN != 0 { FALSE } else { 0 }
+            }),
+            Expr::Or(list) => self.last_or(tree.list(list), depth, |kinds| kinds & !(NIL | FALSE)),
+            Expr::Select { arms, other } => tree
+                .list(arms)
+                .iter()
+                .skip(1)
+                .step_by(2)
+                .try_fold(inner(other)?, |kinds, &value| Some(kinds | inner(value)?)),
+            Expr::Field { base, name } => {
+                let library = match tree.expr(base) {
+                    Expr::Global(table) if self.trusted(table) => source.bytes(table),
+                    _ => b"",
+                };
+                host::field(library, source.bytes(name), || inner(base).unwrap_or(0))
+            }
+            Expr::Call { callee, args, count, .. } => {
+                let (library, name) = self.library(callee)?;
+                let counts = || match tree.expr(tree.args[args as usize]) {
+                    Expr::String(text) => source.bytes(text) == b"#",
+                    _ => false,
+                };
+                host::library(library, name, count, count != 0 && counts())
+            }
+            Expr::Method { object, name, count, .. } => {
+                let on = || inner(object).unwrap_or(0);
+                if self.documented(object, name) {
+                    return host::method(source.bytes(name), count, on);
+                }
+                // Of a string the script cannot have its own.
+                (on() == STRING).then(|| host::library(b"string", source.bytes(name), count, false))?
+            }
+            _ => None,
+        }
+    }
+
+    fn last_or(&self, list: &[Id], depth: u32, given: fn(Types) -> Types) -> Option<Types> {
+        let (&last, first) = list.split_last()?;
+        let kinds = self.of(last, depth + 1)?;
+        first.iter().try_fold(kinds, |kinds, &value| Some(kinds | given(self.of(value, depth + 1)?)))
+    }
+
+    fn variable(&self, local: Local, depth: u32) -> Option<Types> {
+        let binding = self.namer.binding(local);
+        match binding.home {
+            Home::Local { .. } => self.of(self.held(local)?, depth + 1),
+            _ if binding.has(uses::LATER) => None,
+            Home::Parameter(_) => {
+                let (name, optional) = self.namer.annotation(local)?;
+                Some(host::named(name)? | if optional { NIL } else { 0 })
+            }
+            Home::Counter(_) => Some(NUMBER),
+            _ => None,
+        }
+    }
+
+    /// The library and the name of the function a call calls, also where a
+    /// variable only stands for it; `""` is no library.
+    fn library(&self, callee: Id) -> Option<(&[u8], &[u8])> {
+        let Namer { tree, source, .. } = *self.namer;
+        let mut callee = tree.expr(callee);
+        if let Expr::Local(local) = callee {
+            callee = tree.expr(self.held(local)?);
+        }
+        match callee {
+            Expr::Global(name) if self.trusted(name) => Some((b"", source.bytes(name))),
+            Expr::Field { base, name } => match tree.expr(base) {
+                Expr::Global(library) if self.trusted(library) => Some((source.bytes(library), source.bytes(name))),
                 _ => None,
+            },
+            _ => None,
+        }
+    }
+
+    /// The one type that all uses of a parameter take, and whether it may be
+    /// `nil`. Anything else would raise there, but for what a script gives a
+    /// metatable. Of a parameter the bytecode knows to be some object only its
+    /// class can still be told; of one it has another word for, or `any`,
+    /// nothing: the author wrote something wider.
+    fn by_use(&self, local: Local, behind: &OnceCell<Vec<Local>>) -> Option<(&'static str, bool)> {
+        let tag = self.namer.tag(local);
+        let mut kinds = match tag.map(|tag| tag & !LBC_TYPE_OPTIONAL_BIT) {
+            None => !NIL,
+            Some(USERDATA) => CLASSES,
+            Some(_) => return None,
+        };
+        let (mut empty, mut tested) = (false, false);
+        // What else is stored in it. From then on its uses say nothing of what
+        // the function was given.
+        let mut stored = 0;
+        // Before that, somebody was asked what it is.
+        let mut checked = false;
+        for used in self.namer.census.uses(local) {
+            kinds &= match used.kind {
+                Kind::Set => {
+                    match self.namer.bare(used.node) {
+                        // `x = x or 5`
+                        Expr::Or(list) if self.namer.local(self.namer.tree.list(list)[0]) == Some(local) => {}
+                        _ => stored |= self.known(used.node)?,
+                    }
+                    continue;
+                }
+                _ if stored != 0 => continue,
+                Kind::Tested => {
+                    tested = true;
+                    continue;
+                }
+                Kind::Defaulted => {
+                    empty = true;
+                    match self.known(used.node) {
+                        Some(kinds) if kinds & (NIL | BOOLEAN | CLASSES) == 0 && kinds.count_ones() == 1 => kinds,
+                        _ => continue,
+                    }
+                }
+                Kind::Field | Kind::FieldSet => !host::PLAIN,
+                Kind::Receiver if self.namer.on.fields.any(used.name) => return None,
+                Kind::Receiver => host::receiver(self.namer.source.bytes(used.name))?,
+                Kind::Length => STRING | host::TABLE,
+                Kind::Limit => NUMBER,
+                Kind::Argument => match self.argument(used) {
+                    Some(0) => return None,
+                    Some(kinds) => kinds,
+                    None => {
+                        checked |= kinds == !NIL && self.hands_over(used.node);
+                        continue;
+                    }
+                },
+                Kind::Operand => match self.operand(used) {
+                    Some(NIL) => {
+                        empty = true;
+                        continue;
+                    }
+                    Some(kinds) => kinds,
+                    None => continue,
+                },
+                Kind::Update => match (self.known(used.node) == Some(NUMBER), used.slot) {
+                    // It may be something else afterwards.
+                    (_, CONCAT) | (false, MUL | DIV | IDIV) => return None,
+                    (true, MUL | DIV | IDIV) => host::SCALED,
+                    (true, _) => NUMBER,
+                    (false, _) => continue,
+                },
+                _ => continue,
+            };
+        }
+        if checked || stored & !kinds != 0 {
+            return None;
+        }
+        if kinds.count_ones() != 1 || kinds & (host::TABLE | INSTANCE) != 0 {
+            return None;
+        }
+        let fields = uses::any(&[Kind::Field, Kind::FieldSet]);
+        let has = |used: &Use| fields >> used.kind as u32 & 1 == 0 || host::has(kinds, self.namer.source.bytes(used.name));
+        if self.namer.binding(local).has(fields) && !self.namer.census.uses(local).iter().all(has) {
+            return None;
+        }
+        let optional = tag.map_or(empty || tested && kinds != BOOLEAN, |tag| tag & LBC_TYPE_OPTIONAL_BIT != 0);
+        // Of `number?` the compiler concludes nothing.
+        if !optional && kinds & host::SCALED != 0 {
+            let behind = behind.get_or_init(|| self.behind_constants());
+            if behind.binary_search(&local).is_ok() {
+                return None;
             }
         }
-        Expr::Method { object, name: method, .. } if inner(object) == Some(STRING) => {
-            library(b"string", name(method), false)
-        }
-        _ => None,
+        TYPES.get(kinds.trailing_zeros() as usize).map(|&name| (name, optional))
     }
-}
 
-/// What a function of a library gives: one value of one type, or it raises.
-fn library(table: &[u8], name: &[u8], counts: bool) -> Option<u32> {
-    let of = |name: &str| TYPES.iter().position(|kind| *kind == name).map(|bit| 1 << bit);
-    match (table, name) {
-        (
-            b"math",
-            b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"cos" | b"cosh" | b"deg" | b"exp" | b"floor"
-            | b"fmod" | b"log" | b"log10" | b"max" | b"min" | b"pow" | b"rad" | b"random" | b"sin" | b"sinh" | b"sqrt"
-            | b"tan" | b"tanh" | b"clamp" | b"sign" | b"round" | b"noise" | b"lerp" | b"map",
-        )
-        | (b"string", b"len")
-        | (b"os", b"clock")
-        | (b"", b"tick") => Some(NUMBER),
-        (b"", b"select") if counts => Some(NUMBER),
-        (b"string", b"format" | b"sub" | b"rep" | b"lower" | b"upper" | b"reverse" | b"char")
-        | (b"", b"tostring" | b"type" | b"typeof") => Some(STRING),
-        (b"vector", b"create") => of("vector"),
-        (
-            b"Vector3"
-            | b"Vector2"
-            | b"UDim"
-            | b"ColorSequence"
-            | b"ColorSequenceKeypoint"
-            | b"NumberSequence"
-            | b"NumberSequenceKeypoint"
-            | b"NumberRange"
-            | b"TweenInfo"
-            | b"Rect"
-            | b"Ray",
-            b"new",
-        )
-        | (b"Color3", b"new" | b"fromRGB" | b"fromHSV" | b"fromHex")
-        | (b"UDim2", b"new" | b"fromScale" | b"fromOffset")
-        | (
-            b"CFrame",
-            b"new"
-            | b"lookAt"
-            | b"Angles"
-            | b"fromEulerAnglesXYZ"
-            | b"fromEulerAnglesYXZ"
-            | b"fromOrientation"
-            | b"fromAxisAngle"
-            | b"fromMatrix",
-        )
-        | (
-            b"BrickColor",
-            b"new" | b"random" | b"White" | b"Black" | b"Red" | b"Green" | b"Blue" | b"Gray" | b"DarkGray" | b"Yellow",
-        ) => of(std::str::from_utf8(table).ok()?),
-        _ => None,
+    /// The types an argument can have; none if the call asks for its type.
+    fn argument(&self, used: &Use) -> Option<Types> {
+        match self.namer.bare(used.node) {
+            Expr::Call { callee, count, .. } => match self.library(callee)? {
+                (b"", b"type" | b"typeof") => Some(0),
+                (library, name) => host::library_argument(library, name, used.slot, count),
+            },
+            Expr::Method { object, name, count, .. } if self.documented(object, name) => {
+                host::method_argument(self.namer.source.bytes(name), used.slot, count)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a call gives one value, and nothing else, to somebody who may
+    /// judge it.
+    fn hands_over(&self, call: Id) -> bool {
+        self.namer.arguments(call).len() == 1
+            && match self.namer.bare(call) {
+                Expr::Call { callee, .. } => {
+                    !matches!(self.library(callee), Some((b"", b"print" | b"warn" | b"error" | b"assert" | b"tostring" | b"tonumber")))
+                }
+                _ => true,
+            }
+    }
+
+    /// The types an operand can have; `NIL` if it is compared with that.
+    fn operand(&self, used: &Use) -> Option<Types> {
+        let Expr::Binary { op, left, right } = self.namer.tree.expr(used.node) else { return Some(host::SCALED) };
+        let other = if used.slot == 0 { right } else { left };
+        match op {
+            Binary::Concat => Some(STRING | NUMBER),
+            Binary::Mul | Binary::Div | Binary::IDiv => Some(host::SCALED),
+            Binary::Equal | Binary::NotEqual => match self.namer.bare(other) {
+                Expr::Nil => Some(NIL),
+                Expr::String(_) => Some(STRING),
+                _ => None,
+            },
+            _ => (self.known(other)? == NUMBER).then_some(NUMBER),
+        }
+    }
+
+    /// The variables that stand to the right of a constant in `2 * x` or
+    /// `2 + x`, or that something there is made of. If the type of one says
+    /// that it is a number, Luau turns the operands round at `-O2`, and an
+    /// object with a `__mul` of its own would see that.
+    fn behind_constants(&self) -> Vec<Local> {
+        let tree = self.namer.tree;
+        let constant = |id| match tree.expr(id) {
+            Expr::Number(_) => true,
+            Expr::Local(local) => self.held(local).is_some_and(|value| matches!(tree.expr(value), Expr::Number(_))),
+            _ => false,
+        };
+        let mut locals = Vec::new();
+        let mut within = vec![false; tree.exprs.len()];
+        // Operands stand before what is made of them.
+        for at in (0..tree.exprs.len()).rev() {
+            let expr = tree.exprs[at];
+            if let Expr::Binary { op: Binary::Add | Binary::Mul, left, right } = expr {
+                within[right.index()] |= constant(left);
+            }
+            if within[at] {
+                match expr {
+                    Expr::Local(local) => {
+                        locals.push(local);
+                        self.held(local).into_iter().for_each(|value| within[value.index()] = true);
+                    }
+                    Expr::Unary { .. } | Expr::Binary { .. } | Expr::Select { .. } | Expr::Field { .. } | Expr::One(_) => {
+                        tree.operands(Id(at as u32), &mut |operand| within[operand.index()] = true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        locals.sort_unstable();
+        locals
+    }
+
+    /// The value of a variable nothing is stored in after its declaration.
+    fn held(&self, local: Local) -> Option<Id> {
+        let binding = self.namer.binding(local);
+        (binding.only != NONE && binding.home.is_local() && !binding.has(uses::LATER)).then_some(binding.only)
     }
 }
 

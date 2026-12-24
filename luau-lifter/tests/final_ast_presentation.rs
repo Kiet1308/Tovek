@@ -7,18 +7,20 @@ fn decompile(bytes: &[u8]) -> String {
 }
 
 #[test]
-fn return_annotations_prove_types_and_pack_arity_without_trusting_hints_or_libraries() {
-    for bytes in [include_bytes!("fixtures/proven_return_types_O0g1.luaubc").as_slice(),
-        include_bytes!("fixtures/proven_return_types_O2g1.luaubc").as_slice()] {
+fn return_annotations_prove_types_and_pack_arity_without_trusting_libraries() {
+    // Only the second records that the parameter of `unknownOperator` is a number.
+    for (bytes, recorded) in [(include_bytes!("fixtures/proven_return_types_O0g1.luaubc").as_slice(), false),
+        (include_bytes!("fixtures/proven_return_types_O2g1.luaubc").as_slice(), true)] {
         let source = decompile(bytes);
         let header = |name: &str| source.lines().find(|line| line.contains(&format!("function {name}(")))
             .unwrap_or_else(|| panic!("missing {name}: {source}"));
         for (name, annotation) in [("booleanValue", "boolean"), ("choice", "number | string"), ("tuple", "(number, string, nil)")] {
             assert!(header(name).contains(&format!("): {annotation}")), "{source}");
         }
-        for name in ["maybe", "differentArity", "unknownOperator", "unknownLibrary"] {
+        for name in ["maybe", "differentArity", "unknownLibrary"] {
             assert!(!header(name).contains("): "), "unproven {name}: {source}");
         }
+        assert_eq!(header("unknownOperator").contains("): number"), recorded, "{source}");
         assert!(source.contains("function(): string"), "anonymous returns: {source}");
         assert!(source.lines().any(|line| line.contains("function ") && line.contains("test(") && line.contains("): boolean")), "method returns: {source}");
     }

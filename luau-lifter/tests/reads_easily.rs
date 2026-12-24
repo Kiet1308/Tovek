@@ -89,7 +89,7 @@ fn a_stripped_script_is_told_by_its_code() {
 fn a_loop_written_out_is_a_loop_without_lines() {
     let source = luau_lifter::decompile_bytecode(include_bytes!("fixtures/reads_easily_stripped.luaubc"), 1);
     for part in [
-        "\nlocal function fn2(buf, offset, item) -- 1 equivalent call inferred from this helper\n",
+        "\nlocal function fn2(buf, offset, item: number) -- 1 equivalent call inferred from this helper\n",
         "\n\tfor i = 0, 7 do\n\t\tfn2(buf, i * 4, list[i + 1]) -- inferred equivalent call\n\tend\n",
         "\n\tfor i = 0, 3 do\n\t\tlist2[12 - i] = bit32.extract(list[9], i * 8, 8)\n\tend\n",
     ] {

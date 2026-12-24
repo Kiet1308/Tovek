@@ -58,7 +58,7 @@ fn roblox_client_bytecode_spells_constants_as_vector3_new() {
 #[test]
 fn a_variable_may_be_called_vector_beside_a_vector3() {
     let source = decompile(include_bytes!("fixtures/vector_spelling_names.luaubc"), 203);
-    assert!(source.contains("local function above(vector)\n"), "{source}");
+    assert!(source.contains("local function above(vector): RaycastResult?\n"), "{source}");
     assert!(source.contains("(vector + Vector3.new(0, 2, 0), Vector3.new(0, -8, 0)"), "{source}");
 }
 

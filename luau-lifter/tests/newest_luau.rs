@@ -69,7 +69,7 @@ fn copies_of_functions_from_elsewhere_are_calls() {
         "\treturn lerped * Library.sign(lerped) -- inferred equivalent call\n",
         // This one is made below the function that calls it.
         "\t\tsum += plain(p + i) -- inferred equivalent call\n",
-        "\tlocal function plain(p) -- 1 equivalent call inferred from this helper\n",
+        "\tlocal function plain(p: number) -- 1 equivalent call inferred from this helper\n",
     ] {
         assert!(source.contains(part), "{part}{source}");
     }
