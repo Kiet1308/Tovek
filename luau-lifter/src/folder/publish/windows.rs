@@ -4,79 +4,85 @@
 use super::*;
 #[cfg(test)]
 use std::cell::RefCell;
-use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, MutexGuard, Once, PoisonError, RwLock};
 
-/// A directory of the output tree opened and checked once for a run,
-/// holding the directories above it open too. Opened without
-/// `FILE_SHARE_DELETE`, none of them can be renamed, deleted or swapped
-/// for a link while held, so every file the run publishes there lands in
-/// the root without opening and checking the whole chain again.
-struct HeldDirectory {
-    handle: File,
-    _parent: Option<Arc<HeldDirectory>>,
+/// Of each root that is being written into, by its [`path_key`]: the
+/// directories opened and checked so far. Opened without `FILE_SHARE_DELETE`,
+/// none of them, nor any above it, can be renamed, deleted or swapped for a
+/// link while it is held: whatever is written there lands in its folder without
+/// opening the whole chain for each file again.
+static HELD: Mutex<BTreeMap<String, HashMap<PathBuf, Arc<File>>>> = Mutex::new(BTreeMap::new());
+
+fn held() -> MutexGuard<'static, BTreeMap<String, HashMap<PathBuf, Arc<File>>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type HeldKey = (PathBuf, Vec<OsString>);
-
-/// The directories held by the runs in progress ([`HeldDirectories`]).
-static HELD: Mutex<Option<(usize, std::collections::HashMap<HeldKey, Arc<HeldDirectory>>)>> = Mutex::new(None);
-
-/// Holds the directories a run publishes into, until it is dropped, so that
-/// each write reuses their checked handles.
-pub(in crate::folder) struct HeldDirectories(PathBuf);
+/// Holds the directories below a root that are written into, until it is
+/// dropped.
+pub(in crate::folder) struct HeldDirectories(String);
 
 impl HeldDirectories {
     pub fn new(root: &Path) -> Self {
-        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.get_or_insert_with(|| (0, Default::default())).0 += 1;
-        Self(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+        let root = path_key(root);
+        held().insert(root.clone(), HashMap::new());
+        Self(root)
     }
 }
 
 impl Drop for HeldDirectories {
     fn drop(&mut self) {
-        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((runs, directories)) = held.as_mut() {
-            directories.retain(|(held_root, _), _| !held_root.starts_with(&self.0));
-            *runs -= 1;
-            if *runs == 0 {
-                *held = None;
-            }
-        }
+        held().remove(&self.0);
     }
 }
 
-/// The held directory `root/components`, opening and checking what of
-/// its chain no write of the run has yet; `None` outside a run.
-fn held_parent(root: &Path, components: &[&OsStr]) -> io::Result<Option<Arc<HeldDirectory>>> {
-    let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some((_, directories)) = held.as_mut() else { return Ok(None) };
-    let key = |depth: usize| -> HeldKey {
-        (root.to_path_buf(), components[..depth].iter().map(|component| component.to_os_string()).collect())
+/// Shared by the threads that make a file.
+static WRITING: RwLock<()> = RwLock::new(());
+
+/// From now on a run that is ended from its console (Ctrl+C, a closed window)
+/// ends between two files: those that are being made are finished first, which
+/// takes a few milliseconds.
+pub(super) fn end_between_files() {
+    unsafe extern "system" fn ended(_event: u32) -> i32 {
+        // Never given back, so no other file is begun.
+        std::mem::forget(WRITING.write());
+        0 // Not done with it: the next handler ends the process.
+    }
+    static ONCE: Once = Once::new();
+    // SAFETY: `ended` is there as long as the program, and all it uses is static.
+    // Windows calls it on a thread of its own, so it holds no lock when it waits.
+    ONCE.call_once(|| unsafe { _ = SetConsoleCtrlHandler(Some(ended), 1) });
+}
+
+/// `directory`, which is `root` or below it: made, checked and held if nothing
+/// was written there yet; `None` if nobody holds the directories of `root`.
+fn held_directory(root: &Path, directory: &Path) -> io::Result<Option<Arc<File>>> {
+    let key = path_key(root);
+    // Not locked while one is opened. If two threads open the same, either will do.
+    let hold = |at: &Path, handle: File| {
+        let handle = Arc::new(handle);
+        held().get_mut(&key).map(|directories| directories.insert(at.to_path_buf(), handle.clone()));
+        handle
     };
-    let mut depth = components.len();
+    let mut missing = Vec::new();
+    let mut at = directory;
     let mut current = loop {
-        if let Some(found) = directories.get(&key(depth)) {
-            break found.clone();
+        match held().get(&key).map(|directories| directories.get(at).cloned()) {
+            None => return Ok(None),
+            Some(Some(found)) => break found,
+            Some(None) => {}
         }
-        if depth == 0 {
+        if at == root {
             let mut chain = open_directory_chain(root, &[], false)?;
-            let root_directory = Arc::new(HeldDirectory {
-                handle: chain.handles.pop().expect("directory chain contains root"),
-                _parent: None,
-            });
-            directories.insert(key(0), root_directory.clone());
-            break root_directory;
+            break hold(root, chain.handles.pop().expect("directory chain contains root"));
         }
-        depth -= 1;
+        missing.push(at);
+        at = at.parent().ok_or(io::ErrorKind::InvalidInput)?;
     };
-    for (index, component) in components.iter().enumerate().skip(depth) {
-        let child = nt_open_relative_directory(&current.handle, component, true)?;
+    for at in missing.into_iter().rev() {
+        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), true)?;
         reject_reparse(&child)?;
-        let child = Arc::new(HeldDirectory { handle: child, _parent: Some(current) });
-        directories.insert(key(index + 1), child.clone());
-        current = child;
+        current = hold(at, child);
     }
     Ok(Some(current))
 }
@@ -105,6 +111,7 @@ const OPEN_EXISTING: u32 = 3;
 const FILE_FLAG_BACKUP_SEMANTICS: u32 = 0x0200_0000;
 const FILE_ATTRIBUTE_NORMAL: u32 = 0x80;
 const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+const FILE_OPEN: u32 = 1;
 const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
@@ -199,6 +206,7 @@ unsafe extern "system" {
         size: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: NtStatus) -> u32;
+    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -249,64 +257,62 @@ pub(super) fn atomic_write<G>(
     flush: bool,
     before_publish: impl FnOnce() -> io::Result<G>,
 ) -> io::Result<G> {
+    let _writing = WRITING.read();
     let (components, file_name) = split_contained_path(root, path)?;
-    let held = held_parent(root, &components)
+    let held = held_directory(root, path.parent().unwrap_or(root))
         .map_err(|error| contextual("open contained parent", error))?;
     let chain;
     let parent = match &held {
-        Some(directory) => &directory.handle,
+        Some(directory) => directory.as_ref(),
         None => {
             chain = open_directory_chain(root, &components, true)
                 .map_err(|error| contextual("open contained parent", error))?;
             chain.parent()
         }
     };
-    // A new file needs no temporary when the run's manifest, written last,
-    // vouches for it: there is nothing to keep whole, and FILE_CREATE
-    // neither follows a link nor opens what is there. An existing file is
-    // replaced through a temporary, never written through.
+    // A new file needs no temporary: FILE_CREATE neither follows a link nor
+    // opens what is there. An existing one is never written through.
     if !flush {
-        match nt_create_relative(
-            parent,
-            file_name,
-            GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-        ) {
-            Ok(mut file) => {
-                if let Err(error) = file.write_all(bytes) {
-                    let _ = delete_open_file(&file);
-                    return Err(error);
+        // To make a file that is there takes as long to fail as to open it, and
+        // the other way round. So what was right for the last one goes first.
+        static THERE: AtomicBool = AtomicBool::new(false);
+        let look = replace_existing && THERE.load(Ordering::Relaxed);
+        let mut same = if look { holds(parent, file_name, bytes) } else { None };
+        if same.is_none() {
+            match create_whole(parent, file_name, bytes, false) {
+                Ok(_) => {
+                    THERE.store(false, Ordering::Relaxed);
+                    return before_publish();
                 }
-                return before_publish();
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {
+                    THERE.store(true, Ordering::Relaxed);
+                    same = holds(parent, file_name, bytes);
+                }
+                Err(error) => return Err(error),
             }
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {}
-            Err(error) => return Err(error),
+        }
+        if same == Some(true) {
+            return before_publish();
         }
     }
-    let (mut temp, _) = create_temp(parent, file_name)
+    let temp = create_temp(parent, bytes, flush)
         .map_err(|error| contextual("create contained temporary file", error))?;
-    if let Err(error) = temp.write_all(bytes).and_then(|()| if flush { temp.sync_all() } else { Ok(()) }) {
-        let _ = delete_open_file(&temp);
-        return Err(error);
-    }
-    let guard = match before_publish() {
-        Ok(guard) => guard,
-        Err(error) => { let _ = delete_open_file(&temp); return Err(error); }
+    let publish = || {
+        let guard = before_publish()?;
+        #[cfg(test)]
+        BEFORE_RENAME_HOOK.with(|hook| {
+            if let Some(hook) = hook.borrow_mut().take() {
+                hook();
+            }
+        });
+        let rename = || rename_open_file(&temp, parent, file_name, replace_existing);
+        rename()
+            // One that is read-only has to go first.
+            .or_else(|error| if replace_existing { std::fs::remove_file(path).and_then(|()| rename()) } else { Err(error) })
+            .map_err(|error| contextual("rename contained temporary file", error))?;
+        Ok(guard)
     };
-    #[cfg(test)]
-    BEFORE_RENAME_HOOK.with(|hook| {
-        if let Some(hook) = hook.borrow_mut().take() {
-            hook();
-        }
-    });
-    if let Err(error) = rename_open_file(&temp, parent, file_name, replace_existing) {
-        let _ = delete_open_file(&temp);
-        return Err(contextual("rename contained temporary file", error));
-    }
-    drop(temp);
-    Ok(guard)
+    publish().inspect_err(|_| _ = delete_open_file(&temp))
 }
 
 #[cfg(test)]
@@ -326,8 +332,9 @@ fn contextual(context: &str, error: io::Error) -> io::Error {
 
 pub(super) fn ensure_directory(root: &Path, directory: &Path) -> io::Result<()> {
     let relative = contained_components(root, directory)?;
-    let chain = open_directory_chain(root, &relative, true)?;
-    drop(chain);
+    if held_directory(root, directory)?.is_none() {
+        open_directory_chain(root, &relative, true)?;
+    }
     Ok(())
 }
 
@@ -361,7 +368,7 @@ pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
         file_name,
         DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-        1, // FILE_OPEN
+        FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )?;
     reject_reparse(&file)?;
@@ -437,7 +444,8 @@ fn open_directory_chain(
             ),
         ));
     }
-    let mut root_wide = root
+    // Canonical: a plain path may not be longer than 260 characters here.
+    let mut root_wide = canonical_root
         .as_os_str()
         .encode_wide()
         .chain(Some(0))
@@ -496,32 +504,55 @@ fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::
             | FILE_READ_ATTRIBUTES
             | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        if create { FILE_OPEN_IF } else { 1 },
+        if create { FILE_OPEN_IF } else { FILE_OPEN },
         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )
 }
 
-fn create_temp(parent: &File, destination_name: &OsStr) -> io::Result<(File, Vec<u16>)> {
-    let stem = destination_name.to_string_lossy();
+fn create_temp(parent: &File, bytes: &[u8], flush: bool) -> io::Result<File> {
     loop {
-        let name = format!(
-            ".{stem}.{}.{}.tmp",
-            std::process::id(),
-            ATOMIC_WRITE_TEMP_ID.fetch_add(1, Ordering::Relaxed)
-        );
-        let wide = OsStr::new(&name).encode_wide().collect::<Vec<_>>();
-        match nt_create_relative(
-            parent,
-            OsStr::new(&name),
-            GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-        ) {
-            Ok(file) => return Ok((file, wide)),
+        // Without the name it is for, which may be as long as names can be.
+        let name = format!(".{}.{}.tmp", std::process::id(), ATOMIC_WRITE_TEMP_ID.fetch_add(1, Ordering::Relaxed));
+        match create_whole(parent, OsStr::new(&name), bytes, flush) {
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            result => return result,
         }
+    }
+}
+
+/// A new file with `bytes`; a full disk leaves none. If the run is ended by
+/// force while Windows makes the file, it stays empty. A file that vanishes
+/// unless it was finished (`FILE_DELETE_ON_CLOSE`) would mend that, but Defender
+/// then scans it only when somebody reads it: 0.4 s for the first search in
+/// 1,500 sources.
+fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::Result<File> {
+    let mut file = nt_create_relative(
+        parent,
+        name,
+        GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+    )?;
+    let written = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) });
+    written.inspect_err(|_| _ = delete_open_file(&file))?;
+    Ok(file)
+}
+
+/// Whether `name` is a plain file of its own, no link and no second name of
+/// another, that has `bytes` in it; `None` if there is nothing.
+fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> Option<bool> {
+    let opened = nt_create_relative(
+        parent,
+        name,
+        GENERIC_READ | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_OPEN,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+    );
+    match opened {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        opened => Some(opened.is_ok_and(|file| is_unaliased_file(&file) && same_bytes(file, bytes))),
     }
 }
 
@@ -656,7 +687,7 @@ fn delete_open_file(file: &File) -> io::Result<()> {
 
 /// Whether `file`, opened on a reparse point itself, is a plain file that
 /// no other name shares: no reparse point, one link.
-pub(super) fn is_unaliased_file(file: &File) -> bool {
+fn is_unaliased_file(file: &File) -> bool {
     let mut tag = FileAttributeTagInfo { file_attributes: 0, reparse_tag: 0 };
     let mut standard = FileStandardInfo::default();
     let queried = unsafe {

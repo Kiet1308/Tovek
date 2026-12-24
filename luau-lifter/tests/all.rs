@@ -41,6 +41,7 @@ mod false_for_nothing;
 mod fastcall_arguments;
 mod final_ast_presentation;
 mod fresh_closure_o1_gate;
+mod folder_runs;
 mod functions_nothing_creates;
 mod game_script_failures;
 mod generic_for_local;

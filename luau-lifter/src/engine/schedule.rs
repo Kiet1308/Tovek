@@ -47,9 +47,10 @@ impl Default for BatchLimits {
 }
 
 thread_local! {
-    // Each request restores the scope it interrupted, including work stolen
-    // while executing another script's function queue.
-    static FILE_PRESSURE: Cell<usize> = const { Cell::new(1) };
+    // The bytes of the files that wait, for each thread. Each request restores
+    // the scope it interrupted, including work stolen while executing another
+    // script's function queue.
+    static WAITING: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Set by a program that decompiles one small script and is done: starting
@@ -60,19 +61,20 @@ pub(crate) fn alone() {
     ALONE.store(true, Ordering::Relaxed);
 }
 
-/// So many words are worth a second thread for the functions of a script.
-const PARALLEL_WORDS: usize = 1024;
+/// So many words are worth one more thread for the functions of a script.
+/// Planning them takes about 0.1 ms, some times as long as waking one.
+const WORDS_FOR_A_THREAD: usize = 1024;
 
 struct FileScope(usize);
 
 impl FileScope {
-    fn enter(remaining: usize) -> Self {
-        Self(FILE_PRESSURE.replace(remaining.max(1)))
+    fn enter(waiting: usize) -> Self {
+        Self(WAITING.replace(waiting))
     }
 }
 impl Drop for FileScope {
     fn drop(&mut self) {
-        FILE_PRESSURE.set(self.0);
+        WAITING.set(self.0);
     }
 }
 
@@ -110,8 +112,10 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     order.sort_unstable_by_key(|&i| (Reverse(sizes[i]), i));
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
     if fits(&order, sizes, workers, budget) {
-        scatter(&order, workers, &mut results, |index, pending| {
-            let _scope = FileScope::enter(pending);
+        let left = AtomicUsize::new(sizes.iter().sum());
+        scatter(&order, workers, &mut results, |index| {
+            let waiting = left.fetch_sub(sizes[index], Ordering::Relaxed) - sizes[index];
+            let _scope = FileScope::enter(waiting / workers);
             work(index)
         });
     } else {
@@ -122,18 +126,15 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
 
 /// How many threads the functions of a script are worth.
 pub(super) fn workers(functions: usize, words: usize) -> usize {
-    if words < PARALLEL_WORDS || functions < 2 || ALONE.load(Ordering::Relaxed) {
+    let worth = (words / WORDS_FOR_A_THREAD).min(functions);
+    // The wasm builds have one thread, and need no pool to find that out.
+    if cfg!(target_arch = "wasm32") || worth < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
-    let pressure = FILE_PRESSURE.get();
-    let capacity = rayon::current_num_threads();
-    // With files waiting, prefer file-level parallelism. Permit a
-    // large straggler to lend its functions to idle workers.
-    if pressure >= capacity && words < 8 * PARALLEL_WORDS {
-        1
-    } else {
-        capacity.min(functions)
-    }
+    // A thread with a file of its own is worth more, and all functions planned
+    // at once have to be kept. But a script that is larger than what waits for
+    // each thread would be the last one to end.
+    if WAITING.get() > words * size_of::<u32>() { 1 } else { worth.min(rayon::current_num_threads()) }
 }
 
 /// Process an owned set of functions in cost order while preserving the
@@ -159,7 +160,7 @@ pub(super) fn functions<T: Send, R: Send>(
         .into_iter()
         .map(|input| Mutex::new(Some(input)))
         .collect();
-    scatter(&order, workers, &mut results, |index, _| {
+    scatter(&order, workers, &mut results, |index| {
         let task = locked(&inputs[index])
             .take()
             .expect("one owner per occurrence");
@@ -174,7 +175,7 @@ fn scatter<R: Send>(
     order: &[usize],
     workers: usize,
     results: &mut [Option<R>],
-    work: impl Fn(usize, usize) -> R + Sync,
+    work: impl Fn(usize) -> R + Sync,
 ) {
     let cursor = AtomicUsize::new(0);
     let workers = workers.min(order.len());
@@ -185,7 +186,7 @@ fn scatter<R: Send>(
             loop {
                 let pos = cursor.fetch_add(1, Ordering::Relaxed);
                 let Some(&index) = order.get(pos) else { break };
-                done.push((index, work(index, order.len() - pos)));
+                done.push((index, work(index)));
             }
             done
         })
@@ -226,6 +227,17 @@ mod tests {
         for (i, values) in result.iter().enumerate() {
             assert_eq!(values, &[(i, 0, 1), (i, 1, 4), (i, 2, 2), (i, 3, 5)]);
         }
+    }
+
+    #[test]
+    fn a_script_gets_threads_by_its_size_and_none_while_files_wait() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        pool.install(|| {
+            let all = [(9, 2047), (9, 2048), (1, 9000), (3, 9000), (9, 9000)];
+            assert_eq!(all.map(|(functions, words)| workers(functions, words)), [1, 2, 1, 3, 4]);
+            let _scope = FileScope::enter(40_000);
+            assert_eq!([9999, 10_000].map(|words| workers(9, words)), [1, 4]);
+        });
     }
 
     #[test]

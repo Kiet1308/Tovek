@@ -25,15 +25,16 @@ def main():
         parser.error("wasm-opt not found: pass --wasm-opt")
 
     commit = subprocess.check_output(["git", "rev-parse", "--short", "HEAD"], cwd=ROOT, text=True).strip()
-    # A function the decompiler cannot take is caught as a panic, so the module needs unwinding, and with it its own std.
+    # A panic traps at once, without a message: worker.js starts the module again. So nothing that unwinds or formats one
+    # is in the module, and for that std has to be built along.
     # The home and checkout folders are taken out of the panic messages: they would name the person who built it.
     remap = [f"--remap-path-prefix={path}={name}" for path, name in
              ((ROOT, "tovek"), (pathlib.Path.home() / ".cargo", "cargo"), (pathlib.Path.home() / ".rustup", "rustup"))]
     env = os.environ | {
         "TOVEK_VERSION": args.version, "TOVEK_COMMIT": commit, "RUST_MIN_STACK": "134217728",
-        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(["-Cpanic=unwind", "-Clink-arg=-zstack-size=8388608", *remap]),
+        "CARGO_ENCODED_RUSTFLAGS": "\x1f".join(["-Zunstable-options", "-Cpanic=immediate-abort", "-Clink-arg=-zstack-size=8388608", *remap]),
     }
-    run("cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "-Zbuild-std=std,panic_unwind",
+    run("cargo", "build", "--locked", "--release", "--target", "wasm32-unknown-unknown", "-Zbuild-std=std,panic_abort",
         "--manifest-path", ROOT / "browser/Cargo.toml", "--target-dir", TARGET, cwd=ROOT, env=env)
 
     built = TARGET / "wasm32-unknown-unknown/release/tovek_browser.wasm"
@@ -41,7 +42,7 @@ def main():
     wasm = OUT / "tovek.wasm"
     runner = [] if args.wasm_opt.endswith(".exe") else ["node"]
     run(*runner, args.wasm_opt, built, "-o", wasm, "-Oz", "--strip-debug", "--strip-producers", "--strip-target-features",
-        "--enable-exception-handling", "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals",
+        "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals",
         "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-reference-types")
     data = wasm.read_bytes()
     info = {"version": args.version, "commit": commit, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),

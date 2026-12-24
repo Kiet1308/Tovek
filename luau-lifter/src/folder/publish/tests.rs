@@ -11,24 +11,27 @@ fn outputs_are_written_only_where_they_differ() {
     let temp = TestDir::new("write-fresh");
     let path = temp.0.join("out.luau");
     for bytes in [b"return 1\n".as_slice(), b"return 22\n", b"r\n"] {
-        write_fresh(&path, bytes).unwrap();
+        write_fresh(&temp.0, &path, bytes).unwrap();
         assert_eq!(std::fs::read(&path).unwrap(), bytes);
     }
     let old = std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
     std::fs::File::options().write(true).open(&path).unwrap().set_modified(old).unwrap();
-    write_fresh(&path, b"r\n").unwrap();
+    write_fresh(&temp.0, &path, b"r\n").unwrap();
     assert_eq!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
-    write_fresh(&path, b"s\n").unwrap();
+    write_fresh(&temp.0, &path, b"s\n").unwrap();
     assert_ne!(std::fs::metadata(&path).unwrap().modified().unwrap(), old);
 
-    let missing = temp.0.join("missing").join("out.luau");
-    let (done, failed) = OutputWriter::scope(|writer| {
+    // What cannot be written is told, and leaves nothing beside it.
+    let folder = temp.0.join("folder.luau");
+    std::fs::create_dir(&folder).unwrap();
+    let (done, failed) = OutputWriter::scope(&temp.0, |writer| {
         writer.write(&path, b"t\n".to_vec()).unwrap();
-        writer.write(&missing, b"t\n".to_vec()).unwrap();
+        writer.write(&folder, b"t\n".to_vec()).unwrap();
         7
     });
-    assert_eq!((done, failed.keys().collect::<Vec<_>>()), (7, vec![&missing]));
+    assert_eq!((done, failed.keys().collect::<Vec<_>>()), (7, vec![&folder]));
     assert_eq!(std::fs::read(&path).unwrap(), b"t\n");
+    assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 2);
 }
 
 #[test]

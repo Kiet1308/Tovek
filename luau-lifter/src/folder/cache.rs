@@ -68,6 +68,8 @@ struct Counters {
 pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
+    #[cfg(windows)]
+    _held: super::publish::HeldDirectories,
     executable_sha256: String,
     max_bytes: u64,
     inventory: Mutex<Inventory>,
@@ -181,6 +183,8 @@ impl Cache {
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
         let executable_sha256 = sha256_hex(&fs::read(executable).map_err(|e| e.to_string())?);
         let cache = Self {
+            #[cfg(windows)]
+            _held: super::publish::HeldDirectories::new(&root),
             root,
             _lock: lock,
             executable_sha256,
@@ -259,25 +263,26 @@ impl Cache {
     }
 
     fn read(&self, name: &str, key: &Key) -> Option<DecompileArtifact> {
+        // Nobody else writes here while the cache is locked.
+        if !locked(&self.inventory).records.contains_key(name) {
+            return None;
+        }
         let path = self.root.join(name);
         // Windows refuses a file that is just being put in its place (access
         // denied, sharing violation): another thread has the entry ready soon.
         let absent = |e: &std::io::Error| e.kind() == std::io::ErrorKind::NotFound
             || cfg!(windows) && matches!(e.raw_os_error(), Some(5 | 32));
         let read = || -> Result<Option<DecompileArtifact>, String> {
-            let file = match reject_link(&path).and_then(|()| File::open(&path)) {
-                Ok(file) => file,
+            let (mut file, size) = match open_entry(&path) {
+                Ok(found) => found,
                 Err(e) if absent(&e) => return Ok(None),
                 Err(e) => return Err(e.to_string()),
             };
-            let mut bytes = Vec::new();
-            (&file)
-                .take(ENTRY_LIMIT + 1)
-                .read_to_end(&mut bytes)
-                .map_err(|e| e.to_string())?;
-            if bytes.len() as u64 > ENTRY_LIMIT {
+            if size > ENTRY_LIMIT {
                 return Err("oversized cache entry".into());
             }
+            let mut bytes = vec![0; size as usize];
+            file.read_exact(&mut bytes).map_err(|e| e.to_string())?;
             let entry: Entry = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
             if entry.key != *key || entry.artifact_sha256 != sha256_hex(entry.artifact.get().as_bytes()) {
                 return Err("cache key or payload checksum mismatch".into());
@@ -337,7 +342,6 @@ impl Cache {
         };
         let size = bytes.len() as u64;
         let path = self.root.join(name);
-        reject_link(&path).map_err(|e| e.to_string())?;
         let mut inventory = publish_contained_guarded(&self.root, &path, &bytes, || {
             let mut inventory = locked(&self.inventory);
             let old_size = inventory.records.get(name).map(|r| r.size).unwrap_or(0);
@@ -446,15 +450,37 @@ fn entry_name(name: &str) -> bool {
     })
 }
 
+/// An entry to read and to date, but none behind a link, and its size.
+fn open_entry(path: &Path) -> std::io::Result<(File, u64)> {
+    #[cfg(windows)]
+    let file = {
+        use std::os::windows::fs::OpenOptionsExt;
+        const GENERIC_READ: u32 = 0x8000_0000;
+        const FILE_WRITE_ATTRIBUTES: u32 = 0x100;
+        const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+        let access = GENERIC_READ | FILE_WRITE_ATTRIBUTES;
+        OpenOptions::new().access_mode(access).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?
+    };
+    #[cfg(not(windows))]
+    let file = {
+        reject_link(path)?;
+        File::open(path)?
+    };
+    let metadata = file.metadata()?;
+    require_file(&metadata)?;
+    Ok((file, metadata.len()))
+}
+
+fn require_file(metadata: &fs::Metadata) -> std::io::Result<()> {
+    if metadata.is_file() && !metadata.file_type().is_symlink() {
+        return Ok(());
+    }
+    Err(std::io::Error::new(std::io::ErrorKind::InvalidInput, "cache path is not a regular file"))
+}
+
 fn reject_link(path: &Path) -> std::io::Result<()> {
     match fs::symlink_metadata(path) {
-        Ok(metadata) if !metadata.is_file() || metadata.file_type().is_symlink() => {
-            Err(std::io::Error::new(
-                std::io::ErrorKind::InvalidInput,
-                "cache path is not a regular file",
-            ))
-        }
-        Ok(_) => Ok(()),
+        Ok(metadata) => require_file(&metadata),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
         Err(e) => Err(e),
     }
@@ -556,6 +582,12 @@ mod tests {
                 })
                 .unwrap();
         }
+        let old = SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+        for entry in fs::read_dir(scratch.0.join("cache")).unwrap().map(|entry| entry.unwrap().path()) {
+            if entry_name(&entry.file_name().unwrap().to_string_lossy()) {
+                OpenOptions::new().write(true).open(entry).unwrap().set_modified(old).unwrap();
+            }
+        }
         let cache = scratch.cache(4096);
         assert!(!cache.is_empty());
         let hit = cache
@@ -571,6 +603,8 @@ mod tests {
             .unwrap()
             .clone();
         let path = cache.root.join(name);
+        // The next run knows by the date which entries were of use.
+        assert!(fs::metadata(&path).unwrap().modified().unwrap() > old);
         let mut entry: serde_json::Value =
             serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
         entry["artifact"]["source"] = "return 8".into();

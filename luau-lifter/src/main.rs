@@ -123,7 +123,7 @@ struct FolderArgs {
     /// client, 1 for bytecode as Luau makes it.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
-    /// Worker threads (0 = all logical CPUs).
+    /// Threads that decompile (0 = all logical CPUs). Files have their own.
     #[arg(short, long, default_value_t = 0)]
     threads: usize,
     /// Print one line per decompiled file.
@@ -172,7 +172,7 @@ struct ValidateArgs {
     /// client, 1 for bytecode as Luau makes it.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
-    /// Worker threads (0 = all logical CPUs).
+    /// Threads that decompile (0 = all logical CPUs). Files have their own.
     #[arg(short, long, default_value_t = 0)]
     threads: usize,
     /// Print a timing line to stderr.
@@ -289,10 +289,12 @@ fn main() {
             Cli::parse();
         }
         _ => {
-            // Configure the rayon pool inside `run_single_file` once `--threads`
-            // has been parsed so an explicit thread count is never silently
-            // overridden by an earlier default pool.
-            luau_lifter::with_decompile_stack(run_single_file);
+            // It makes the pool, when it has read how many threads there may be.
+            if cfg!(target_env = "msvc") {
+                run_single_file(); // `build.rs` gave this thread the stack
+            } else {
+                luau_lifter::with_decompile_stack(run_single_file);
+            }
         }
     }
 }
@@ -517,12 +519,15 @@ fn run_single_file() {
         }
         settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
     }
+    let bytecode = std::fs::read(&file_name).unwrap_or_else(|error| {
+        eprintln!("error: cannot read {file_name}: {error}");
+        std::process::exit(2);
+    });
     let pool_threads = if threads > 0 {
         threads
     } else {
         // Below that a script is done before the threads have started.
-        let size = std::fs::metadata(&file_name).map_or(0, |file| file.len());
-        if size < 256 << 10 { 1 } else { std::thread::available_parallelism().map_or(8, |n| n.get().min(8)) }
+        if bytecode.len() < 256 << 10 { 1 } else { std::thread::available_parallelism().map_or(8, |n| n.get().min(8)) }
     };
     if pool_threads == 1 {
         luau_lifter::stay_on_one_thread();
@@ -533,10 +538,6 @@ fn run_single_file() {
         luau_lifter::stats::enable(path, file_name.clone());
     }
     let script_name = script_name.or_else(|| script_name_of(&file_name));
-    let bytecode = std::fs::read(&file_name).unwrap_or_else(|error| {
-        eprintln!("error: cannot read {file_name}: {error}");
-        std::process::exit(2);
-    });
     let decompile = |encode_key| luau_lifter::Request {
         bytecode: &bytecode,
         encode_key,
