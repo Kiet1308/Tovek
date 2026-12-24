@@ -308,10 +308,11 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 }
 
 /// Whether a whole number is an amount of thousands. With other digits at its end
-/// it is most often an id, and between these two of ten digits a time.
+/// it is most often an id, and between these two of ten digits a time, unless it
+/// is of millions.
 fn is_round(number: f64) -> bool {
-    let number = number.abs();
-    (1e5..1e15).contains(&number) && number as u64 % 1000 == 0 && !(1.3e9..=2.2e9).contains(&number)
+    let (size, whole) = (number.abs(), number.abs() as u64);
+    (1e5..1e15).contains(&size) && whole % if (1.3e9..=2.2e9).contains(&size) { 1_000_000 } else { 1000 } == 0
 }
 
 /// `2_500_000`.
