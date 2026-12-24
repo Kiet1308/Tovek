@@ -987,6 +987,21 @@ fn objects_of_constructors() {
     check("local a = setmetatable({}, T) return f(a)", "object");
 }
 
+/// `setHidden(true)`: only the function knows what is true.
+#[test]
+fn a_flag_is_the_state_its_function_sets() {
+    let names = |name: &str| {
+        let source = format!("function {name}(a, b) f(a, b) end");
+        let done = run_typed(&source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_BOOLEAN]]);
+        done.names()
+    };
+    assert_eq!(names("setCursorHidden"), "p hidden");
+    assert_eq!(names("ToggleEffects"), "p enabled");
+    assert_eq!(names("setCursor"), "p cursor");
+    check("function set_rate(a) f(a) end", "rate");
+    check("function settle(a) f(a) end", "p");
+}
+
 /// Luau records a table for the `self` nobody wrote, and nothing for one that
 /// was written without a type.
 #[test]

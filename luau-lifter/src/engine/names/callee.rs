@@ -35,7 +35,7 @@ impl Pool {
     }
 
     /// The word of the vocabulary a verb is, whatever its first letter.
-    fn verb(&self, verb: &str) -> Word {
+    pub fn verb(&self, verb: &str) -> Word {
         let mut small = [0; 24];
         let Some(small) = small.get_mut(..verb.len()) else { return w::NOTHING };
         small.copy_from_slice(verb.as_bytes());

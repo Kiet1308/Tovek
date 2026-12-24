@@ -160,9 +160,22 @@ impl Pool {
             return None;
         }
         self.once(By::Setter, function, |_, function, name| {
-            let set = function.strip_prefix("Set").or_else(|| function.strip_prefix("set"));
-            set.is_some_and(|set| set.starts_with(upper) && legal(set.as_bytes()) && camel_case(set, name))
+            let Some(set) = function.strip_prefix("Set").or_else(|| function.strip_prefix("set")) else { return false };
+            let what = set.strip_prefix('_').unwrap_or(set);
+            (what.len() < set.len() || set.starts_with(upper)) && legal(what.as_bytes()) && camel_case(what, name)
         })
+    }
+
+    /// What `true` stands for in a call of `setCursorHidden(cursor, true)`.
+    pub fn state_set_by(&mut self, function: Word) -> Option<Word> {
+        let mut all = words(self.str(function));
+        let verb = self.verb(all.next()?);
+        if verb == w::toggle {
+            return Some(w::enabled);
+        }
+        let state = all.last().filter(|_| verb == w::set).map(str::to_ascii_lowercase)?;
+        (state.len() > 3 && participle(&state) || matches!(&*state, "visible" | "hidden" | "active" | "open" | "shown"))
+            .then(|| self.word(&state))
     }
 
     /// The words two names have in common at their end.

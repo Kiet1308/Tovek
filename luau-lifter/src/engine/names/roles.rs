@@ -11,7 +11,10 @@ use super::{
     vocabulary::{self as w, KNOWN},
     words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
+use crate::{
+    deserializer::function::LBC_TYPE_BOOLEAN,
+    engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text},
+};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
 fn callback_key(pool: &Pool, key: Word) -> bool {
@@ -1022,6 +1025,11 @@ impl Namer<'_> {
             && let Some(&word) = self.pool.curve(name, parameters.len()).get(index)
         {
             best.offer(word, 50);
+        }
+        if self.tag(local) == Some(LBC_TYPE_BOOLEAN)
+            && let Some(state) = self.pool.state_set_by(name)
+        {
+            best.offer(state, 24);
         }
         if index + 1 == parameters.len()
             && parameters.len() <= 2
