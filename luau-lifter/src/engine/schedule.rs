@@ -47,9 +47,10 @@ impl Default for BatchLimits {
 }
 
 thread_local! {
-    // Each request restores the scope it interrupted, including work stolen
-    // while executing another script's function queue.
-    static FILE_PRESSURE: Cell<usize> = const { Cell::new(1) };
+    // The bytes of the files that wait, for each thread. Each request restores
+    // the scope it interrupted, including work stolen while executing another
+    // script's function queue.
+    static WAITING: Cell<usize> = const { Cell::new(0) };
 }
 
 /// Set by a program that decompiles one small script and is done: starting
@@ -67,13 +68,13 @@ const WORDS_FOR_A_THREAD: usize = 1024;
 struct FileScope(usize);
 
 impl FileScope {
-    fn enter(remaining: usize) -> Self {
-        Self(FILE_PRESSURE.replace(remaining.max(1)))
+    fn enter(waiting: usize) -> Self {
+        Self(WAITING.replace(waiting))
     }
 }
 impl Drop for FileScope {
     fn drop(&mut self) {
-        FILE_PRESSURE.set(self.0);
+        WAITING.set(self.0);
     }
 }
 
@@ -111,8 +112,10 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     order.sort_unstable_by_key(|&i| (Reverse(sizes[i]), i));
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
     if fits(&order, sizes, workers, budget) {
-        scatter(&order, workers, &mut results, |index, pending| {
-            let _scope = FileScope::enter(pending);
+        let left = AtomicUsize::new(sizes.iter().sum());
+        scatter(&order, workers, &mut results, |index| {
+            let waiting = left.fetch_sub(sizes[index], Ordering::Relaxed) - sizes[index];
+            let _scope = FileScope::enter(waiting / workers);
             work(index)
         });
     } else {
@@ -128,10 +131,10 @@ pub(super) fn workers(functions: usize, words: usize) -> usize {
     if cfg!(target_arch = "wasm32") || worth < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
-    // While files wait each thread is worth more with one of its own, and all
-    // functions planned at once would have to be kept.
-    let capacity = rayon::current_num_threads();
-    if FILE_PRESSURE.get() >= capacity { 1 } else { capacity.min(worth) }
+    // A thread with a file of its own is worth more, and all functions planned
+    // at once have to be kept. But a script that is larger than what waits for
+    // each thread would be the last one to end.
+    if WAITING.get() > words * size_of::<u32>() { 1 } else { worth.min(rayon::current_num_threads()) }
 }
 
 /// Process an owned set of functions in cost order while preserving the
@@ -157,7 +160,7 @@ pub(super) fn functions<T: Send, R: Send>(
         .into_iter()
         .map(|input| Mutex::new(Some(input)))
         .collect();
-    scatter(&order, workers, &mut results, |index, _| {
+    scatter(&order, workers, &mut results, |index| {
         let task = locked(&inputs[index])
             .take()
             .expect("one owner per occurrence");
@@ -172,7 +175,7 @@ fn scatter<R: Send>(
     order: &[usize],
     workers: usize,
     results: &mut [Option<R>],
-    work: impl Fn(usize, usize) -> R + Sync,
+    work: impl Fn(usize) -> R + Sync,
 ) {
     let cursor = AtomicUsize::new(0);
     let workers = workers.min(order.len());
@@ -183,7 +186,7 @@ fn scatter<R: Send>(
             loop {
                 let pos = cursor.fetch_add(1, Ordering::Relaxed);
                 let Some(&index) = order.get(pos) else { break };
-                done.push((index, work(index, order.len() - pos)));
+                done.push((index, work(index)));
             }
             done
         })
@@ -232,10 +235,8 @@ mod tests {
         pool.install(|| {
             let all = [(9, 2047), (9, 2048), (1, 9000), (3, 9000), (9, 9000)];
             assert_eq!(all.map(|(functions, words)| workers(functions, words)), [1, 2, 1, 3, 4]);
-            let _scope = FileScope::enter(3);
-            assert_eq!(workers(9, 9000), 4);
-            let _scope = FileScope::enter(4);
-            assert_eq!(workers(9, 900_000), 1);
+            let _scope = FileScope::enter(40_000);
+            assert_eq!([9999, 10_000].map(|words| workers(9, words)), [1, 4]);
         });
     }
 

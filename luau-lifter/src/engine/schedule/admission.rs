@@ -14,6 +14,8 @@ struct Queue<'a, R> {
     budget: usize,
     active: usize,
     used: usize,
+    /// The sizes of all that is pending.
+    left: usize,
 }
 
 impl<'a, R> Queue<'a, R> {
@@ -35,9 +37,11 @@ impl<'a, R> Queue<'a, R> {
                 .collect(),
             active: 0,
             used: 0,
+            left: sizes.iter().fold(0, |sum: usize, &size| sum.saturating_add(size)),
         }
     }
 
+    /// The next job, and how much waits for each worker behind it.
     fn take(&mut self) -> Option<(usize, usize)> {
         if self.active == self.workers {
             return None;
@@ -50,15 +54,13 @@ impl<'a, R> Queue<'a, R> {
             let remaining = self.budget.checked_sub(self.used)?;
             self.pending.range(..=(remaining, Reverse(0))).next_back()?
         };
-        let pending = if size > self.budget {
-            1
-        } else {
-            self.pending.len()
-        };
         self.pending.remove(&(size, Reverse(index)));
+        self.left = self.left.saturating_sub(size);
+        // An oversized job has all workers to itself.
+        let waiting = if size > self.budget { 0 } else { self.left / self.workers };
         self.used += size;
         self.active += 1;
-        Some((index, pending))
+        Some((index, waiting))
     }
 
     fn publish(&mut self, index: usize, result: R) {
@@ -75,12 +77,12 @@ fn fill<'scope, R: Send, F: Fn(usize) -> R + Sync>(
     work: &'scope F,
 ) {
     loop {
-        let Some((index, pending)) = locked(queue).take() else {
+        let Some((index, waiting)) = locked(queue).take() else {
             return;
         };
         scope.spawn_fifo(move |scope| {
             let result = {
-                let _scope = FileScope::enter(pending);
+                let _scope = FileScope::enter(waiting);
                 work(index)
             };
             locked(queue).publish(index, result);
