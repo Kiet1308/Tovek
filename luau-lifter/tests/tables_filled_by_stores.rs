@@ -121,3 +121,12 @@ fn a_table_is_kept_from_its_size_only_where_that_shows() {
     assert!(source.contains("local functions = ({})\n\nfunction functions.Kind() end\n"), "{source}");
     assert!(source.contains("local v = ({})\n\nfunction v.Show()\n"), "{source}");
 }
+
+/// The last item of the list lies where the body has a variable of its own, and
+/// a loop round that body is no reason to give the item a name.
+#[test]
+fn a_list_a_loop_goes_over_stays_in_its_head() {
+    let bytecode = include_bytes!("fixtures/list_under_the_loop_over_it.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("for a, x in { 4, 5, 6 } do\nend\n"), "{source}");
+}
