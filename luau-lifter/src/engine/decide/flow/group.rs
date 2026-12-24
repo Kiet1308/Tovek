@@ -573,7 +573,10 @@ impl Flow<'_, '_> {
                             }
                             let tree = self.node(if truth { Node::And(tree, value) } else { Node::Or(tree, value) });
                             Exit::Value { tree, edge, join, tests: true }
-                        } else if self.target(other.edge) == below.last + 1 && self.target(edge) != below.last + 1 {
+                        } else if !other.carries.known()
+                            && self.target(other.edge) == below.last + 1
+                            && self.target(edge) != below.last + 1
+                        {
                             let test = if truth { tree } else { self.not(tree) };
                             let line = self.line(self.end(part.last));
                             let line = if self.stands_on(next, line) { line } else { NONE };
@@ -590,7 +593,8 @@ impl Flow<'_, '_> {
                             if truth == sure {
                                 return None;
                             }
-                        } else if self.target(other.edge) != self.target(right.rest)
+                        } else if other.carries.known()
+                            || self.target(other.edge) != self.target(right.rest)
                             || !self.brings_same(other.edge, right.rest, ValueId::NONE)
                         {
                             return None;
@@ -679,6 +683,9 @@ impl Flow<'_, '_> {
         };
         let (met, rest) = if when { (exits[0], exits[1]) } else { (exits[1], exits[0]) };
         let same = other.carries.known() && other.carries == met.carries;
+        if !same && (other.carries.known() || met.carries.known()) {
+            return None;
+        }
         if !self.brings_same(other.edge, met.edge, if same { met.carries } else { ValueId::NONE }) {
             return None;
         }

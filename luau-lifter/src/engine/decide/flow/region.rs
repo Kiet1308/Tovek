@@ -434,7 +434,7 @@ impl Flow<'_, '_> {
     /// which the test was sent over. As long as another test follows it stays an
     /// arm of the chain.
     fn empty_arm(&mut self, at: u32, last: u32, tree: NodeId, [yes, no]: [Goal; 2], frame: &Frame) -> Option<u32> {
-        if last == at || !self.skips(last) {
+        if last == at || !self.skips(last) || yes.carries.known() || no.carries.known() {
             return None;
         }
         let split = last + 1;

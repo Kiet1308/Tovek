@@ -182,3 +182,40 @@ fn closures_must_carry_exactly_their_captures() {
         assert!(error.contains(expected), "{error}");
     }
 }
+
+#[test]
+fn carried_join_is_not_dropped_into_select() {
+    // Two chained boolean comparisons both jumping to `MOVE r0, r1` carry a
+    // join on r1 into the else block. Folding that Test with the then-branch
+    // Value into a Select on r0 would discard r1's carried join and force the
+    // second comparison into a statement inside an expression.
+    let code = vec![
+        abc(7, 0, 0, 0), 0,          //  0: GETGLOBAL r0, 'g'
+        abc(7, 4, 0, 0), 1,          //  2: GETGLOBAL r4, 'type'
+        abc(6, 5, 0, 0),             //  4: MOVE r5, r0
+        abc(21, 4, 2, 2),            //  5: CALL r4, 1, 1
+        ad(5, 2, 2),                 //  6: LOADK r2, 'table'
+        ad(30, 4, 2), 2,             //  7: JUMPIFNOTEQ r4, r2 -> 10
+        abc(3, 1, 1, 1),             //  9: LOADB r1, true, +1
+        abc(3, 1, 0, 0),             // 10: LOADB r1, false
+        ad(26, 1, 16),               // 11: JUMPIFNOT r1 -> 28
+        abc(7, 4, 0, 0), 1,          // 12: GETGLOBAL r4, 'type'
+        abc(15, 5, 0, 0), 3,         // 14: GETTABLEKS r5, r0, 'ByName'
+        abc(21, 4, 2, 2),            // 16: CALL r4, 1, 1
+        ad(5, 2, 2),                 // 17: LOADK r2, 'table'
+        ad(30, 4, 2), 2,             // 18: JUMPIFNOTEQ r4, r2 -> 21
+        abc(3, 1, 1, 1),             // 20: LOADB r1, true, +1
+        abc(3, 1, 0, 0),             // 21: LOADB r1, false
+        ad(26, 1, 5),                // 22: JUMPIFNOT r1 -> 28
+        abc(15, 0, 0, 0), 3,         // 23: GETTABLEKS r0, r0, 'ByName'
+        abc(15, 0, 0, 0), 4,         // 25: GETTABLEKS r0, r0, 'Key'
+        ad(23, 0, 1),                // 27: JUMP -> 29
+        abc(6, 0, 1, 0),             // 28: MOVE r0, r1
+        abc(22, 0, 2, 0),            // 29: RETURN r0, 1
+    ];
+    let constants = vec![vec![3, 1], vec![3, 2], vec![3, 3], vec![3, 4], vec![3, 5]];
+    let bytes = main_only(&[b"g", b"type", b"table", b"ByName", b"Key"], code, constants);
+    let source = decompile(&bytes).expect("carried join keeps its condition separate from select");
+    assert!(source.contains("type(v) == \"table\" and type(v.ByName) == \"table\""), "{source}");
+    assert!(source.contains("v.Key"), "{source}");
+}
