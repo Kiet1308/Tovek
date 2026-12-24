@@ -8,7 +8,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, TYPE, Values},
     pool::{Own, Pool, Word},
-    uses::{CALLED, FUNCTION, Home, Kind, THROUGH, any, bare},
+    uses::{CALLED, FUNCTION, Home, Kind, Place, THROUGH, any, bare},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, List, Local, NONE};
@@ -394,8 +394,12 @@ impl Namer<'_> {
                 .iter()
                 .find(|used| used.kind == Kind::Returned && used.other == Id(1))
             && self.always_returned(FnId(used.function), local)
-            && let Some(name) = self.function_name(FnId(used.function))
-            && let Some(name) = self.pool.of_maker(name)
+            && let Some(function) = self.function_name(FnId(used.function))
+            && let Some(name) = self.pool.of_maker(function).or_else(|| {
+                // `function Module.IsReady() return isReady end`
+                let member = matches!(self.census.functions[used.function as usize].place, Place::Field(..) | Place::Entry(..));
+                if member && self.pool.asks(function) { self.pool.camel(function) } else { None }
+            })
         {
             let own = binding.function == used.function && !used.has(THROUGH);
             return Some(Own::new(name, if own { 40 } else { SETTLED }));

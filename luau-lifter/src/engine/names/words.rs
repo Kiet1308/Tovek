@@ -137,7 +137,8 @@ impl Pool {
     pub fn many(&mut self, name: Word) -> Option<Word> {
         self.once(By::Many, name, |_, name, many| {
             let name = uncounted(name);
-            name.len() >= 3 && !participle(name) && !matches!(name, "visible" | "props") && write_plural(name, many)
+            let asks = ["is", "has", "are"].iter().any(|verb| name.strip_prefix(verb).is_some_and(|rest| rest.starts_with(upper)));
+            name.len() >= 3 && !participle(name) && !asks && !matches!(name, "visible" | "props") && write_plural(name, many)
         })
     }
 
