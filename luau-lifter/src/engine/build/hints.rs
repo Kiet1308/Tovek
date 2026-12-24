@@ -9,10 +9,12 @@
 //!
 //! A table with room for a list and a hole in what is stored into it comes from
 //! a function Luau copied, where a store was left out: `if b then t[2] = b end`
-//! with nil for `b`. It is written with that many nil.
+//! with nil for `b`. It is written with that many nil. So is one whose stores
+//! stand in another order here than in the source, if Luau finds less room then.
 
 use super::*;
 use crate::builtins;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// What is stored into tables written as `{}`, by the variable.
 #[derive(Default)]
@@ -20,8 +22,10 @@ pub(super) struct Hints {
     /// Those made with no room, and where the declarations have them in
     /// [`Tree::args`].
     empty: Vec<(Local, u32)>,
-    /// Those made with room for a list, and how much.
-    sized: Vec<(Local, Id, u32)>,
+    /// Those made with room for a list, how much, and whether for fields too.
+    sized: Vec<(Local, Id, u32, bool)>,
+    /// The latter of the table in [`Workspace::bare`].
+    hashed: bool,
     fields: Vec<(Local, Text)>,
     /// Numbers something is stored at, from one to another.
     listed: Vec<(Local, u32, u32)>,
@@ -54,28 +58,46 @@ impl Hints {
     /// Hides the tables whose size would be guessed: `local t = ({})`; and
     /// gives those their size for which it would not.
     pub fn finish(&mut self, tree: &mut Tree) {
-        self.fields.sort_unstable();
-        self.fields.dedup();
-        self.listed.sort_unstable();
-        for &(local, expr, room) in &self.sized {
-            let stores = &self.listed[self.listed.partition_point(|store| store.0 < local)..];
-            // Luau counts in the order of the text, which may be another one.
+        // Luau counts in the order of the text. That of a store in a closure is
+        // not known here: it stands where it counts most.
+        self.listed.sort_by_key(|&(local, from, to)| (local, from, u32::MAX - to));
+        let unsure = |&(local, ..): &(Local, Id, u32, bool)| {
+            !tree.locals[local.index()].captured && of(&self.listed, |store| store.0, local).iter().any(|store| store.1 > 1)
+        };
+        let mut unsure: Vec<Local> = self.sized.iter().filter(|table| unsure(table)).map(|table| table.0).collect();
+        if !unsure.is_empty() {
+            unsure.sort_unstable();
+            self.listed.retain(|store| unsure.binary_search(&store.0).is_err());
+            read_stores(tree, &unsure, &mut self.listed);
+            self.listed.sort_by_key(|store| store.0);
+        }
+        self.fields.sort_by_key(|field| field.0);
+        for &(local, expr, room, hashed) in &self.sized {
             let (mut guessed, mut holes) = (0, false);
-            for &(_, from, to) in stores.iter().take_while(|store| store.0 == local) {
-                holes |= from > guessed + 1;
-                guessed = if holes { guessed } else { guessed.max(to) };
+            for &(_, from, to) in of(&self.listed, |store| store.0, local) {
+                if from == guessed + 1 {
+                    guessed = to;
+                } else {
+                    // One beyond the room had no place in the source either.
+                    holes |= (guessed + 1..=room).contains(&from);
+                }
             }
             if holes && guessed < room && room <= PLACES {
                 let start = tree.items.len() as u32;
-                let item = Item { key: Key::Next, value: Id(0), line: 0 };
-                tree.items.extend(std::iter::repeat_n(item, room as usize));
-                tree.exprs[expr.index()] = Expr::Table { items: List { start, len: room } };
+                let nil = |key| Item { key, value: Id(0), line: 0 };
+                tree.items.extend(std::iter::repeat_n(nil(Key::Next), room as usize));
+                if hashed {
+                    let mut seen = FxHashSet::default();
+                    let names = of(&self.fields, |field| field.0, local).iter().map(|field| field.1);
+                    tree.items.extend(names.filter(|&name| seen.insert(name)).map(|name| nil(Key::Name(name))));
+                }
+                let len = tree.items.len() as u32 - start;
+                tree.exprs[expr.index()] = Expr::Table { items: List { start, len } };
             }
         }
         for &(local, at) in &self.empty {
-            let first = self.fields.partition_point(|field| field.0 < local);
-            let several = self.fields.get(first + 1).is_some_and(|field| field.0 == local);
-            if several || self.listed.binary_search_by_key(&(local, 1), |store| (store.0, store.1)).is_ok() {
+            let fields = of(&self.fields, |field| field.0, local);
+            if fields.iter().any(|field| field.1 != fields[0].1) || of(&self.listed, |store| store.0, local).iter().any(|store| store.1 == 1) {
                 let mut value = tree.args[at as usize];
                 // A call is one value for the declaration as it is.
                 for _ in 0..if let Expr::Table { .. } = tree.expr(value) { 1 } else { 2 } {
@@ -87,14 +109,71 @@ impl Hints {
     }
 }
 
+/// The stores into the lists of some variables in the order of the text: a block
+/// may have moved behind another one, and two equal ends of arms are one.
+fn read_stores(tree: &Tree, tables: &[Local], listed: &mut Vec<(Local, u32, u32)>) {
+    let mut counters = FxHashMap::default();
+    let mut todo: Vec<List> = tree.functions.iter().map(|function| function.body).collect();
+    while let Some(block) = todo.pop() {
+        let Some((&stmt, rest)) = tree.block(block).split_first() else { continue };
+        todo.push(List { start: block.start + 1, len: rest.len() as u32 });
+        match stmt {
+            Stmt::Assign { targets, .. } => {
+                for &target in tree.list(targets) {
+                    if let Expr::Index { base, key } = tree.expr(target)
+                        && let Expr::Local(local) = tree.expr(base)
+                        && tables.binary_search(&local).is_ok()
+                    {
+                        listed.extend(places(tree, key, |counter| counters.get(&counter).copied()).map(|(from, to)| (local, from, to)));
+                    }
+                }
+            }
+            Stmt::If { arms, other } => {
+                todo.push(other);
+                todo.extend(tree.arms[arms.range()].iter().rev().map(|arm| arm.body));
+            }
+            Stmt::Count { local, from, to, step: NONE, body } => {
+                counters.extend(turns(tree, from, to).map(|turns| (local, turns)));
+                todo.push(body);
+            }
+            Stmt::While { body, .. } | Stmt::Repeat { body, .. } | Stmt::Count { body, .. } | Stmt::Each { body, .. } | Stmt::Do(body) => todo.push(body),
+            _ => {}
+        }
+    }
+}
+
+/// The places Luau counts for a store at `key`.
+fn places(tree: &Tree, key: Id, turns: impl Fn(Local) -> Option<u32>) -> Option<(u32, u32)> {
+    match tree.expr(key) {
+        Expr::Number(number) => Some((number as u32, number as u32)).filter(|at| f64::from(at.0) == number),
+        Expr::Local(counter) => turns(counter).map(|turns| (1, turns)),
+        _ => None,
+    }
+}
+
+/// The turns of a loop from one on, if they are few.
+fn turns(tree: &Tree, from: Id, to: Id) -> Option<u32> {
+    match (tree.expr(from), tree.expr(to)) {
+        (Expr::Number(1.0), Expr::Number(turns)) if (1.0..=TURNS).contains(&turns) => Some(turns as u32),
+        _ => None,
+    }
+}
+
+/// The part of a list sorted by variables that is about one.
+fn of<T>(all: &[T], variable: impl Fn(&T) -> Local, local: Local) -> &[T] {
+    let rest = &all[all.partition_point(|one| variable(one) < local)..];
+    &rest[..rest.partition_point(|one| variable(one) == local)]
+}
+
 impl Builder<'_, '_> {
     /// Notes a table written as `{}`, for the statement that takes it.
     pub(super) fn note_bare(&mut self, table: OpId, expr: Id) {
         let word = self.ir.word(table);
         if word.code == LOP_NEWTABLE
-            && word.b == 0
+            && (word.b == 0 || word.aux != 0)
             && matches!(self.tree.expr(expr), Expr::Table { items } if items.is_empty())
         {
+            self.work.hints.hashed = word.b != 0;
             self.work.bare = Some((expr, word.aux));
         }
     }
@@ -107,7 +186,7 @@ impl Builder<'_, '_> {
         if room == 0 {
             self.work.hints.empty.push((local, values.start));
         } else {
-            self.work.hints.sized.push((local, bare, room));
+            self.work.hints.sized.push((local, bare, room, self.work.hints.hashed));
         }
     }
 
@@ -128,11 +207,7 @@ impl Builder<'_, '_> {
         match target {
             Expr::Field { name, .. } => self.work.hints.fields.push((local, name)),
             Expr::Index { key, .. } => {
-                let stored = match self.tree.expr(key) {
-                    Expr::Number(number) => Some((number as u32, number as u32)).filter(|at| f64::from(at.0) == number),
-                    Expr::Local(counter) => self.counts_up(counter).map(|turns| (1, turns)),
-                    _ => None,
-                };
+                let stored = places(self.tree, key, |counter| self.counts_up(counter));
                 self.work.hints.listed.extend(stored.map(|(from, to)| (local, from, to)));
             }
             _ => {}
@@ -145,10 +220,7 @@ impl Builder<'_, '_> {
             let Open::For { header, values, .. } = *open else { return None };
             let own = self.plan.variable[self.ir.op(header).writes.start as usize];
             let [from, to, NONE] = *self.tree.list(values) else { return None };
-            match self.tree.expr(to) {
-                Expr::Number(turns) if (1.0..=TURNS).contains(&turns) => Some(turns as u32),
-                _ => None,
-            }.filter(|_| own.known() && self.local_of(own) == counter && self.tree.expr(from) == Expr::Number(1.0))
+            turns(self.tree, from, to).filter(|_| own.known() && self.local_of(own) == counter)
         })
     }
 

@@ -238,10 +238,10 @@ impl Table {
             unsure |= last;
             last = !is_something(program, ir, stored);
         }
-        // A constructor has as many places for a list as it lists `[1] = a`,
-        // `[2] = b`. For more of them stores further down sized a `{}`, and a
-        // place that was there from the start counts in `#` behind a hole.
-        if program.optimized && (sizes.places() as f64) < array {
+        // A constructor has places for the entries it has. For more of them
+        // stores further down sized a `{}`, and a place of a list that was
+        // there from the start counts in `#` behind a hole.
+        if program.optimized && (sizes.hashed() <= hash / 2 || (sizes.places() as f64) < array) {
             return 0;
         }
         // Of the two the literal reads better, unless functions stand in it, or
