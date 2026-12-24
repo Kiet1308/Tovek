@@ -35,7 +35,7 @@ not the one closest to what the author may have written.
 | `print` | `Tree` and names | text | Line breaks, parentheses, numbers, blank lines, comments beside calls that were put back. |
 
 Before all that, `src/saved.rs` finds the bytecode in a file and the key that fits it,
-for the command line alone: a `Request` is read with the key it has, or refused.
+for the command line and the website: a `Request` is read with the key it has, or refused.
 
 `src/folder.rs` runs a whole folder: it reads every file once, on threads that only read and
 write, puts scripts with the same bytecode together, and hands sources to those threads again.
