@@ -49,6 +49,8 @@ pub(super) fn end_between_files() {
         0 // Not done with it: the next handler ends the process.
     }
     static ONCE: Once = Once::new();
+    // SAFETY: `ended` is there as long as the program, and all it uses is static.
+    // Windows calls it on a thread of its own, so it holds no lock when it waits.
     ONCE.call_once(|| unsafe { _ = SetConsoleCtrlHandler(Some(ended), 1) });
 }
 
