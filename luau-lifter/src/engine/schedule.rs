@@ -156,8 +156,13 @@ impl<T, R> Ahead<T, R> {
         while let Some((index, input)) = self.begin() {
             // Whoever needs what panics here does it again, and panics himself.
             let done = std::panic::catch_unwind(AssertUnwindSafe(|| run(index, input)));
+            let panicked = done.is_err();
             locked(&self.steps).each[index] = done.map_or(Step::Gone, Step::Done);
             self.done.notify_all();
+            if panicked {
+                // What is left in the storage is no good for the next.
+                return;
+            }
         }
     }
 }

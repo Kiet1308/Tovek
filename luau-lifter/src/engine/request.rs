@@ -23,7 +23,7 @@ thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(
 const KEPT_WORDS: usize = 16 << 10;
 
 /// See [`crate::forget_storage`].
-pub(super) fn forget_storage() {
+pub(crate) fn forget_storage() {
     WORK.set(None);
 }
 

@@ -36,6 +36,7 @@ pub(crate) use input::validate_graph;
 #[doc(hidden)]
 pub use names::script_module_hint;
 pub(crate) use program::is_name;
+pub(crate) use request::forget_storage;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 pub use schedule::BatchLimits;
 
@@ -115,9 +116,4 @@ mod tests {
             assert_eq!(failure.diagnostics[0].stage, "input");
         }
     }
-}
-
-/// See [`crate::forget_storage`].
-pub(crate) fn forget_storage() {
-    request::forget_storage();
 }
