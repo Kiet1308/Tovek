@@ -370,8 +370,20 @@ impl Builder<'_, '_> {
                 continue;
             }
             // Those no jump passes from between.
-            let passing = over.last().map_or(NOWHERE, |jump| jump.pc);
-            let start = if passing != NOWHERE { waiting.partition_point(|earlier| earlier.pc <= passing) } else { 0 };
+            let mut passing = over.last().map_or(NOWHERE, |jump| jump.pc);
+            let mut start = if passing != NOWHERE { waiting.partition_point(|earlier| earlier.pc <= passing) } else { 0 };
+            // Right behind it stands another kind of `return`. The last test that
+            // goes there does too, or if none does, the `return` that stood for
+            // a jump: the arm that ends here is theirs, and of no test above.
+            let (behind, op) = if (end as usize) < self.ir.code.len() { self.first(end) } else { (pc, LOP_NOP) };
+            if op == LOP_RETURN && self.given(behind) != given {
+                let other = self.given(behind);
+                let target = |earlier: &Waiting| self.work.jumps[earlier.at as usize].target;
+                let there = waiting.iter().enumerate().skip(start).filter(|(_, earlier)| earlier.given == other && target(earlier) >= end);
+                if let Some((index, last)) = there.max_by_key(|(_, earlier)| target(earlier) != NOWHERE) {
+                    (start, passing) = (index + 1, last.pc);
+                }
+            }
             // The first test that hands on the value it tests: from there on
             // it is one expression.
             let mut chained = NOWHERE;
@@ -410,7 +422,7 @@ impl Builder<'_, '_> {
                 if self.work.jumps[of].code != LOP_RETURN {
                     // One above is the whole `else` of the test.
                     let landed = self.first(self.work.jumps[of].target).0;
-                    if landed > pc && landed != self.first(end).0 {
+                    if landed > pc && landed != behind {
                         moved |= self.send(of, pc);
                         stood = Stood::Yes;
                     }

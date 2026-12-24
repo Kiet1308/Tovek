@@ -85,3 +85,27 @@ fn a_table_keeps_the_size_that_the_text_does_not_give() {
         assert_eq!(source.matches(" = { nil, nil, nil }\n").count(), 2, "{source}");
     }
 }
+
+/// Luau gives `{}` the places of a list for the items stored further down. With
+/// a name in the constructor it would have none, and `#` finds another end
+/// beside a hole. Built from docs/failure_fixtures/semantic_roundtrip with
+/// `luau-compile --binary --fflags=true -O1 -g0`.
+#[test]
+fn a_table_with_places_for_later_items_starts_empty() {
+    let bytecode = include_bytes!("fixtures/table_places_beside_names.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    for part in [
+        // The items come behind a read, in a loop, and beside `[key]`.
+        "\tlocal v = {}\n\tv.x = list[1](p)\n\tlocal x = v.x\n\tv[1] = x\n",
+        "\tlocal result = {}\n\tresult.name = list[1](\"name\")\n\n\tfor i = 1, 4 do\n",
+        "\tlocal dict = {}\n\tdict.a = list[1](1)\n",
+        // A constructor of the items has no place for the name.
+        "\tlocal v = {}\n\tv[1] = list[1](p)\n\tv[2] = list[1](p2)\n\tv[2] = list[1](p2)\n",
+        // Written once behind both arms, the first item comes after the second.
+        "\tlocal v = {\n\t\tnil,\n\t\tnil,\n\t\tname = nil,\n\t}\n\n\tif not p then\n\t\tv[2] = p2\n\tend\n\n\tv[1] = p\n",
+        // Here the constructor has them all.
+        "\treturn { x = list[1](1), [1] = list[1](p), [2] = list[1](2) }\n",
+    ] {
+        assert!(source.contains(part), "no\n{part}\nin\n{source}");
+    }
+}
