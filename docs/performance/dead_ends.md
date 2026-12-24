@@ -83,6 +83,22 @@ lại nửa sau (đặt tên và các pass AST) vào lõi mới.
 | `RcLocal` một luồng (`Rc`, không khóa) thay cho `triomphe` + `parking_lot` | 1–2% |
 | PGO (`llvm-tools`) | 2–3% |
 
+### File của `decompile-folder` trên Windows, 24/12/2026
+
+Đo trên NTFS với Defender bật, 24 nhân, 1.458 đến 5.012 script; các cách làm chạy xen kẽ nhau trên từng file hoặc từng lượt.
+
+| Hướng | Kết quả đo |
+|---|---|
+| Hơn 8 luồng ghi | 0%: tạo, ghi và đóng một file mất ~95 µs trên một luồng, 60–90 µs mỗi file với 4 đến 48 luồng |
+| Tạo file theo handle của thư mục (`NtCreateFile`) thay vì theo đường dẫn | 0% |
+| Báo trước kích thước, thuộc tính `temporary` hoặc `not indexed`, đuôi khác, `FILE_FLAG_SEQUENTIAL_SCAN`, không chia sẻ | 0% |
+| Đọc với kích thước đã biết, bằng một lời gọi | 3 µs trong 35–60 µs của mỗi file, khoảng 0,1% của cả lượt |
+| Mở file cũ trước, chỉ tạo mới khi không có | 18 µs mỗi file đã có, 1% của một lượt chạy lại |
+| Dịch ngay khi file đầu tiên được đọc xong | Không nhanh hơn, bản thử chậm hơn khoảng 20%: đọc và ghi cùng chờ một hệ thống |
+| Tạo thư mục theo từng tầng, song song | Chậm hơn tuần tự khi máy bận, vì tầng nào cũng chờ luồng chậm nhất. Mỗi thư mục cha là một task thì nhanh gấp 2–3 lần (đã nhận) |
+| Đóng handle thư mục song song; dựng pool trong lúc liệt kê | 0% |
+| `MIMALLOC_PURGE_DELAY=-1`, `MIMALLOC_ARENA_EAGER_COMMIT=1` | 0% |
+
 ### Public V2.7, 27/10/2026: chia sẻ thêm một lượt decode source lines
 
 Thử truyền Vec source lines từ prototype setup sang Lifter để tránh decode hai lần cho M6. Output byte-identical trên 513 input public. Release A/B cùng nightly-2026-06-15, ghim CPU, cache artifact tắt; benchmark_v2.py dùng output directory ấm, 25 sample xen kẽ mỗi bên: 1 worker median 0,669725 → 0,682328 s (+1,88%), 4 workers 0,199420 → 0,197583 s (-0,92%). Lượt thăm dò 7 sample cũng không có lợi ở một luồng. Không giữ thay đổi vì không cải thiện mục tiêu một luồng; không dùng việc giảm số lần decode làm bằng chứng speedup. Raw reports, source patch và binary ở `/workspace/work/v27/lines-repeat-t{1,4}.json`, `lines-rejected.patch`, `luau-lifter-lines`; không có private dump/Windows timing claim.

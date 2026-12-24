@@ -6,6 +6,7 @@ mod process;
 mod publish;
 #[cfg(test)]
 mod tests;
+mod threads;
 pub mod validate;
 mod work;
 
@@ -16,6 +17,7 @@ use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
     invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
 };
+use threads::FILES;
 use work::{
     ExportManifestInventory, VoltExportCounts, Work, WorkKind, build_work_from_export_manifest,
     build_work_with_extension, overwritten,
@@ -42,6 +44,7 @@ pub fn run_with_cache(
 ) -> i32 {
     let start = Instant::now();
     let options = options.into();
+    size_pool(threads);
 
     let (src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
@@ -85,8 +88,6 @@ pub fn run_with_cache(
         }
     };
     let locked_out_root = generation_lock.output_root();
-    #[cfg(windows)]
-    let _held_directories = publish::HeldDirectories::new(locked_out_root);
     // Every check that can refuse the run (the cache, the output directories)
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
@@ -108,7 +109,12 @@ pub fn run_with_cache(
         None => None,
     };
 
-    if let Err(code) = precreate_dirs(&work) {
+    // A cache that already holds artifacts mostly answers by file: keep that
+    // I/O parallel per file, without a grouping pass reading and hashing
+    // every input first (measured ~3% slower on a warm corpus).
+    let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
+    let (made, groups) = FILES.join(|| precreate_dirs(&work), || grouped.then(|| Groups::read(&work)));
+    if let Err(code) = made {
         return code;
     }
     if emit_upvalue_analysis || !work.is_empty() {
@@ -129,19 +135,18 @@ pub fn run_with_cache(
         locked_out_root.join(".tovek-analysis")
     };
 
-    size_pool(threads);
-
+    let tool = emit_upvalue_analysis.then(|| std::thread::spawn(Tool::here));
     let run = process::Run {
         key,
         options,
-        verbose,
+        verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
     };
     // The size and hash of what was read of it, and how it went.
     type Row = (Option<(u64, String)>, Done);
     let process = |item: &Work, text: std::io::Result<Vec<u8>>, scratch: &mut Vec<u8>, memo: Option<&DuplicateMemo>,
-                   writer: Option<&OutputWriter>| {
+                   writer: &OutputWriter| {
         match text {
             Ok(text) => {
                 let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
@@ -150,35 +155,8 @@ pub fn run_with_cache(
             Err(error) => (None, Done::failed(format!("read: {error}"))),
         }
     };
-    // A cache that already holds artifacts mostly answers by file: keep that
-    // I/O parallel per file, without a grouping pass reading and hashing
-    // every input first (measured ~3% slower on a warm corpus).
-    let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    let all = |writer: Option<&OutputWriter>| -> Vec<Row> { if grouped {
-        // Schedule each distinct payload/naming context independently, with
-        // no cache or a cold one. Grouping by module hint alone serializes an
-        // entire dump of unrelated ModuleScript.lua files. The per-group memo
-        // verifies exact decoded bytes before reusing an artifact, including
-        // when an input changes between the grouping and processing reads.
-        // Options, decode key, analysis mode and executable are fixed for this
-        // invocation; kind and module hint supply the remaining context.
-        // No lock is held during computation, which can itself enter Rayon.
-        // Grouping reads every input once, but keeps its bytes only within
-        // `PRELOAD_BUDGET`: the rest is read again where its group runs, so
-        // memory does not grow with the folder.
-        let preloaded = std::sync::atomic::AtomicUsize::new(0);
-        let (texts, payloads): (Vec<_>, Vec<_>) = work.par_iter().map_init(Vec::new, |scratch, item| {
-            let text = std::fs::read(&item.input);
-            let payload = text.as_ref().ok().map(|text| payload_key(text, scratch));
-            let keep = text.as_ref().map_or(true, |bytes| {
-                let before = preloaded.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
-                before + bytes.len() <= PRELOAD_BUDGET
-            });
-            (std::sync::Mutex::new(keep.then_some(text)), payload)
-        }).unzip();
-        let groups = duplicate_groups(&work, &payloads);
-        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect::<Vec<_>>();
-        let grouped = luau_lifter::par_by_size(&sizes, |at| {
+    let all = |writer: &OutputWriter| -> Vec<Row> { if let Some(Groups { texts, groups, sizes }) = &groups {
+        let grouped = luau_lifter::par_by_size(sizes, |at| {
             let group = &groups[at];
             let mut b64 = Vec::new();
             let memo = DuplicateMemo::default();
@@ -196,11 +174,7 @@ pub fn run_with_cache(
     } else {
         work.par_iter().map_init(Vec::new, |b64, item| process(item, std::fs::read(&item.input), b64, None, writer)).collect()
     } };
-    let (mut outcomes, mut unwritten) = if rayon::current_num_threads() > 1 {
-        OutputWriter::scope(|writer| all(Some(writer)))
-    } else {
-        (all(None), Default::default())
-    };
+    let (mut outcomes, mut unwritten) = OutputWriter::scope(all);
     for (item, row) in work.iter().zip(&mut outcomes) {
         if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
             row.1.outcome = Outcome::Fail(format!("write: {error}"));
@@ -211,8 +185,10 @@ pub fn run_with_cache(
     // or a race between hashing an input and later decompiling a changed file.
     let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
 
+    // All that is left to tell, at once.
+    let mut told = run.verbose.map_or_else(String::new, |lines| lines.into_inner().unwrap());
     if let Some(cache) = &cache {
-        eprintln!("TOVEK_CACHE {}", cache.report());
+        told += &format!("TOVEK_CACHE {}\n", cache.report());
     }
 
     // Tally on the main thread (collect() preserves input order, so the FAIL
@@ -236,7 +212,7 @@ pub fn run_with_cache(
         })
         .collect();
     for failure in discovery_failures {
-        eprintln!("FAIL {}\n      {}", failure.rel, failure.message);
+        told += &format!("FAIL {}\n      {}\n", failure.rel, failure.message);
         diagnostics.push(FolderDiagnostic {
             export_id: None,
             script_path: failure.rel,
@@ -299,12 +275,12 @@ pub fn run_with_cache(
                     message: reason.clone(),
                     evidence,
                 });
-                eprintln!("FAIL {}\n      {reason}", w.rel);
+                told += &format!("FAIL {}\n      {reason}\n", w.rel);
             }
         }
     }
 
-    if emit_upvalue_analysis {
+    if let Some(tool) = tool {
         if let Err(error) = write_analysis_manifest(
             &analysis_root,
             output_extension,
@@ -315,13 +291,14 @@ pub fn run_with_cache(
             fail,
             key,
             rayon::current_num_threads(),
+            tool.join().expect("describe this program"),
             corpus_sha256,
             generated_sources,
             entries,
             diagnostics,
         ) {
             fail += 1;
-            eprintln!("FAIL analysis manifest\n      {error}");
+            told += &format!("FAIL analysis manifest\n      {error}\n");
         }
     }
 
@@ -335,19 +312,15 @@ pub fn run_with_cache(
     };
     let fps = if secs > 0.0 { total as f64 / secs } else { 0.0 };
 
-    eprintln!("----------------------------------------");
-    eprintln!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.");
+    told += "----------------------------------------\n";
+    told += &format!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.\n");
     if inventory.manifest_issue_count > 0 {
-        eprintln!(
-            "Export manifest: {} consistency issue(s).",
-            inventory.manifest_issue_count
-        );
+        told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
-    eprintln!("Output: {}", out_root.display());
-    eprintln!(
-        "Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {} threads)",
-        rayon::current_num_threads()
-    );
+    told += &format!("Output: {}\n", out_root.display());
+    let threads = rayon::current_num_threads();
+    told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
+    eprint!("{told}");
 
     i32::from(fail > 0 || inventory.manifest_issue_count > 0)
 }
@@ -362,6 +335,41 @@ struct FolderDiagnostic {
     message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     evidence: Option<Vec<DecompileDiagnostic>>,
+}
+
+/// The inputs read once, and those that look the same put together. Each
+/// distinct payload and naming context is scheduled independently, with no
+/// cache or a cold one: grouping by module hint alone would serialize an entire
+/// dump of unrelated ModuleScript.lua files. The memo of a group verifies exact
+/// decoded bytes before reusing an artifact, including when an input changes
+/// between two reads. Options, decode key, analysis mode and executable are
+/// fixed for a run; kind and module hint supply the remaining context. No lock
+/// is held during computation, which can itself enter Rayon.
+struct Groups {
+    /// Only within [`PRELOAD_BUDGET`]: the rest is read again where its group
+    /// runs, so memory does not grow with the folder.
+    texts: Vec<std::sync::Mutex<Option<std::io::Result<Vec<u8>>>>>,
+    groups: Vec<Vec<usize>>,
+    /// How long the payload of each group is.
+    sizes: Vec<usize>,
+}
+
+impl Groups {
+    fn read(work: &[Work]) -> Self {
+        let preloaded = std::sync::atomic::AtomicUsize::new(0);
+        let (texts, payloads): (Vec<_>, Vec<_>) = work.par_iter().map_init(Vec::new, |scratch, item| {
+            let text = std::fs::read(&item.input);
+            let payload = text.as_ref().ok().map(|text| payload_key(text, scratch));
+            let keep = text.as_ref().map_or(true, |bytes| {
+                let before = preloaded.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
+                before + bytes.len() <= PRELOAD_BUDGET
+            });
+            (std::sync::Mutex::new(keep.then_some(text)), payload)
+        }).unzip();
+        let groups = duplicate_groups(work, &payloads);
+        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect();
+        Self { texts, groups, sizes }
+    }
 }
 
 /// Input bytes kept from the grouping read for the decompile pass.
@@ -533,6 +541,37 @@ struct SourceWriteProvenance<'a> {
     volt_export_manifest_sha256: Option<&'a str>,
 }
 
+/// Which program made a manifest. To ask git takes longer than most scripts,
+/// so that is done beside them.
+struct Tool {
+    path: String,
+    sha256: String,
+    repo_head: String,
+}
+
+impl Tool {
+    fn here() -> Self {
+        let tool_path = std::env::current_exe()
+            .ok()
+            .and_then(|path| std::fs::canonicalize(path).ok())
+            .unwrap_or_else(|| PathBuf::from("unknown"));
+        let mut tool = HashWriter::default();
+        let tool_sha256 = std::fs::File::open(&tool_path)
+            .and_then(|mut file| std::io::copy(&mut file, &mut tool))
+            .map(|_| tool.hex())
+            .unwrap_or_else(|_| "unknown".to_string());
+        let repo_head = std::process::Command::new("git")
+            .args(["rev-parse", "HEAD"])
+            .output()
+            .ok()
+            .filter(|output| output.status.success())
+            .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
+            .filter(|head| !head.is_empty())
+            .unwrap_or_else(|| "unknown".to_string());
+        Self { path: tool_path.to_string_lossy().replace('\\', "/"), sha256: tool_sha256, repo_head }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn write_analysis_manifest(
     analysis_root: &Path,
@@ -544,6 +583,7 @@ fn write_analysis_manifest(
     failed_scripts: usize,
     encode_key: u8,
     threads: usize,
+    tool: Tool,
     corpus_sha256: String,
     mut generated_sources: Vec<GeneratedSourceRecord>,
     mut scripts: Vec<AnalysisManifestEntry>,
@@ -575,23 +615,6 @@ fn write_analysis_manifest(
     serde_json::to_writer(std::io::BufWriter::with_capacity(1 << 16, &mut results), &(&generated_sources, &scripts, &diagnostics))
         .map_err(|error| error.to_string())?;
     let results_sha256 = results.hex();
-    let tool_path = std::env::current_exe()
-        .ok()
-        .and_then(|path| std::fs::canonicalize(path).ok())
-        .unwrap_or_else(|| PathBuf::from("unknown"));
-    let mut tool = HashWriter::default();
-    let tool_sha256 = std::fs::File::open(&tool_path)
-        .and_then(|mut file| std::io::copy(&mut file, &mut tool))
-        .map(|_| tool.hex())
-        .unwrap_or_else(|_| "unknown".to_string());
-    let repo_head = std::process::Command::new("git")
-        .args(["rev-parse", "HEAD"])
-        .output()
-        .ok()
-        .filter(|output| output.status.success())
-        .map(|output| String::from_utf8_lossy(&output.stdout).trim().to_string())
-        .filter(|head| !head.is_empty())
-        .unwrap_or_else(|| "unknown".to_string());
     let control_flow_policy = if options.options().control_flow_policy
         == luau_lifter::ControlFlowOutputPolicy::StrictNoSyntheticControl
     {
@@ -649,7 +672,7 @@ fn write_analysis_manifest(
         diagnostics,
         corpus_audit: CorpusAuditMetadata {
             audit_schema: "tovek-corpus-audit/v1",
-            repo_head,
+            repo_head: tool.repo_head,
             corpus_sha256,
             corpus_hash_algorithm: "ordered-content-sha256-v2",
             input_count: total_scripts,
@@ -657,9 +680,9 @@ fn write_analysis_manifest(
             encode_key,
             threads,
             control_flow_policy,
-            tool_path: tool_path.to_string_lossy().replace('\\', "/"),
+            tool_path: tool.path,
             tool_version: env!("CARGO_PKG_VERSION"),
-            tool_sha256,
+            tool_sha256: tool.sha256,
             results_sha256: format!("sha256:{results_sha256}"),
             // The batch binary does not bundle the external official Luau
             // compiler. Keep an explicit status so an empty failure list is

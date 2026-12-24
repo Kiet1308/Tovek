@@ -9,13 +9,17 @@ mod windows;
 #[cfg(windows)]
 pub(super) use windows::HeldDirectories;
 
+use super::threads::{FILES, everywhere};
 use super::work::{Work, validate_existing_output_chain};
+use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs::File;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::Sender;
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
@@ -42,6 +46,9 @@ pub(super) fn prepare_analysis_root(out_root: &Path) -> Result<PathBuf, String> 
 }
 
 pub(super) struct GenerationLock {
+    // Goes first: the next run may begin when the file is unlocked.
+    #[cfg(windows)]
+    _held: HeldDirectories,
     _file: File,
     // On Windows this handle denies delete-sharing for the output root, so the
     // path cannot be renamed and recreated around the held lock file.
@@ -98,6 +105,8 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
     #[cfg(not(windows))]
     validate_existing_output_chain(&canonical_root, &lock_path)?;
     Ok(GenerationLock {
+        #[cfg(windows)]
+        _held: HeldDirectories::new(&canonical_root),
         _file: file,
         _root_directory: root_directory,
         output_root: canonical_root,
@@ -215,37 +224,37 @@ pub(super) fn write_fresh(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     file.write_all(bytes)
 }
 
-/// Threads writing the outputs of a folder run. Creating a file takes several
-/// times as long as decompiling the script, and most of it is waiting, so more
-/// than eight at once gain nothing.
+/// Has the outputs of a folder run written by eight of the threads for files:
+/// more gain nothing. Making a file takes several times as long as decompiling
+/// the script.
 pub(super) struct OutputWriter<'a> {
-    jobs: std::sync::mpsc::Sender<(PathBuf, Vec<u8>)>,
-    pending: &'a std::sync::atomic::AtomicUsize,
+    jobs: Sender<(PathBuf, Vec<u8>)>,
+    pending: &'a AtomicUsize,
 }
 
 impl OutputWriter<'_> {
     /// Output bytes waiting to be written; past them a worker writes its own.
     const PENDING_LIMIT: usize = 64 << 20;
 
-    /// Run `work` with writer threads, and return its result with the outputs
-    /// that could not be written.
-    pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, rustc_hash::FxHashMap<PathBuf, std::io::Error>) {
-        use std::sync::{Mutex, atomic::AtomicUsize, atomic::Ordering::Relaxed};
+    /// Run `work` and return its result, and the outputs that could not be
+    /// written.
+    pub(super) fn scope<R>(work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
         let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
-        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(rustc_hash::FxHashMap::default()));
-        let result = std::thread::scope(|scope| {
+        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(FxHashMap::default()));
+        // They wait for the queue, not for tasks of the pool: that would look
+        // around for a while before it sleeps, after each output.
+        let write_all = || loop {
+            let job = queue.lock().unwrap().recv();
+            let Ok((path, bytes)) = job else { break };
+            let written = write_fresh(&path, &bytes);
+            pending.fetch_sub(bytes.len(), Ordering::Relaxed);
+            if let Err(error) = written {
+                failed.lock().unwrap().insert(path, error);
+            }
+        };
+        let result = FILES.in_place_scope(|scope| {
             for _ in 0..8 {
-                scope.spawn(|| {
-                    loop {
-                        let job = queue.lock().unwrap().recv();
-                        let Ok((path, bytes)) = job else { break };
-                        let written = write_fresh(&path, &bytes);
-                        pending.fetch_sub(bytes.len(), Relaxed);
-                        if let Err(error) = written {
-                            failed.lock().unwrap().insert(path, error);
-                        }
-                    }
-                });
+                scope.spawn(|_| write_all());
             }
             // Dropped after `work`: the writers end with the last job.
             let writer = OutputWriter { jobs, pending: &pending };
@@ -255,9 +264,8 @@ impl OutputWriter<'_> {
     }
 
     pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-        use std::sync::atomic::Ordering::Relaxed;
-        if self.pending.fetch_add(bytes.len(), Relaxed) > Self::PENDING_LIMIT {
-            self.pending.fetch_sub(bytes.len(), Relaxed);
+        if self.pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
+            self.pending.fetch_sub(bytes.len(), Ordering::Relaxed);
             return write_fresh(path, &bytes);
         }
         self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
@@ -282,47 +290,57 @@ fn open_unaliased(path: &Path) -> Option<std::fs::File> {
     }
 }
 
-/// No directory under the output root may be a symbolic link, as on Windows,
-/// where each is opened without following a reparse point: a link could make
-/// two outputs one file (`out/B -> out/A`) or lead out of the root.
+/// Makes `dir`, the output root or one below it, whose parent is there. None
+/// below the root may be a symbolic link, as on Windows, where each is opened
+/// without following a reparse point: a link could make two outputs one file
+/// (`out/B -> out/A`) or lead out of the root.
 #[cfg(not(windows))]
-fn reject_directory_links(root: &Path, dir: &Path) -> std::io::Result<()> {
-    let relative = dir.strip_prefix(root).map_err(|_| {
-        std::io::Error::new(std::io::ErrorKind::PermissionDenied, "output directory outside the output root")
-    })?;
-    let mut path = root.to_path_buf();
-    for component in relative.components() {
-        path.push(component);
-        if std::fs::symlink_metadata(&path)?.file_type().is_symlink() {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!("output directory {} is a symbolic link", path.display()),
-            ));
-        }
+fn make_directory(root: &Path, dir: &Path) -> std::io::Result<()> {
+    if dir == root {
+        return std::fs::create_dir_all(dir);
     }
-    Ok(())
+    match std::fs::create_dir(dir) {
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
+            let found = std::fs::symlink_metadata(dir)?.file_type();
+            if found.is_symlink() {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    format!("output directory {} is a symbolic link", dir.display()),
+                ));
+            }
+            if found.is_dir() { Ok(()) } else { Err(error) }
+        }
+        result => result,
+    }
 }
 
-/// Pre-create every unique parent directory single-threaded, so the parallel
-/// phase only ever writes files (no concurrent `create_dir_all` race).
+/// Makes and checks every directory the outputs need, each once, before the
+/// first output is written.
 pub(super) fn precreate_dirs(work: &[Work]) -> Result<(), i32> {
-    let mut dirs: HashSet<(&Path, &Path)> = HashSet::new();
-    for w in work {
-        if let Some(parent) = w.output.parent() {
-            dirs.insert((&w.output_root, parent));
+    let Some(root) = work.first().map(|item| item.output_root.as_path()) else { return Ok(()) };
+    let mut known: HashSet<&Path> = HashSet::from([root]);
+    let mut below: HashMap<&Path, Vec<&Path>> = HashMap::new();
+    for item in work {
+        let folders = item.output.parent().into_iter().flat_map(Path::ancestors);
+        for dir in folders.take_while(|&dir| dir.starts_with(root) && known.insert(dir)) {
+            below.entry(dir.parent().unwrap_or(root)).or_default().push(dir);
         }
     }
-    for (root, dir) in dirs {
+    let make = |dir: &Path| {
         #[cfg(windows)]
         let result = windows::ensure_directory(root, dir);
         #[cfg(not(windows))]
-        let result = std::fs::create_dir_all(dir).and_then(|()| reject_directory_links(root, dir));
-        if let Err(e) = result {
-            eprintln!("error: create dir {}: {e}", dir.display());
-            return Err(2);
-        }
-    }
-    Ok(())
+        let result = make_directory(root, dir);
+        result.map_err(|error| eprintln!("error: create dir {}: {error}", dir.display())).is_ok()
+    };
+    let refused = AtomicBool::new(!make(root));
+    // What is in one folder, one after the other: there they wait for each other.
+    everywhere(root, |parent| {
+        let mut next = below.get(parent).cloned().unwrap_or_default();
+        next.retain(|dir| !refused.load(Ordering::Relaxed) && (make(dir) || refused.swap(true, Ordering::Relaxed)));
+        next
+    });
+    if refused.into_inner() { Err(2) } else { Ok(()) }
 }
 
 pub(super) fn write_content_addressed_file(
@@ -357,11 +375,6 @@ pub(super) fn write_content_addressed_file(
     }
 }
 
-#[cfg(not(windows))]
-fn publish_new_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(temp_path, destination)
-}
-
 fn verify_content_addressed_bytes(
     path: &Path,
     existing: &[u8],
@@ -391,59 +404,6 @@ pub(super) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
         write!(output, "{byte:02x}").expect("writing to String cannot fail");
     }
     output
-}
-
-#[cfg(not(windows))]
-fn atomic_write_with_guard<G>(path: &Path, bytes: &[u8], before_publish: impl FnOnce() -> std::io::Result<G>) -> std::io::Result<G> {
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let canonical_parent = std::fs::canonicalize(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("artifact");
-    let (temp_path, mut file) = create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    drop(file);
-
-    let validation = (|| {
-        let current_parent = std::fs::canonicalize(parent)?;
-        let temp_metadata = std::fs::symlink_metadata(&temp_path)?;
-        let canonical_temp = std::fs::canonicalize(&temp_path)?;
-        if current_parent != canonical_parent
-            || temp_metadata.file_type().is_symlink()
-            || !temp_metadata.is_file()
-            || canonical_temp.parent() != Some(canonical_parent.as_path())
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "atomic write temporary path escaped or changed parent directory",
-            ));
-        }
-        Ok(())
-    })();
-    if let Err(error) = validation {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-
-    let guard = match before_publish() {
-        Ok(guard) => guard,
-        Err(error) => { let _ = std::fs::remove_file(&temp_path); return Err(error); }
-    };
-    let result = replace_file(&temp_path, path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    result?;
-    sync_parent_directory(&canonical_parent)?;
-    Ok(guard)
 }
 
 /// Atomically publishes a file below a trusted canonical root. Manifest-backed
@@ -506,69 +466,77 @@ fn atomic_write_contained_flushing<G>(
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
     #[cfg(windows)]
-    {
-        windows::atomic_write(root, path, bytes, replace_existing, flush, before_publish)
+    use windows::atomic_write;
+    atomic_write(root, path, bytes, replace_existing, flush, before_publish)
+}
+
+#[cfg(not(windows))]
+fn atomic_write<G>(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+    flush: bool,
+    before_publish: impl FnOnce() -> std::io::Result<G>,
+) -> std::io::Result<G> {
+    use std::io::{Error, ErrorKind};
+    let denied = |why: String| Error::new(ErrorKind::PermissionDenied, why);
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| denied(format!("publication path {} is outside {}", path.display(), root.display())))?;
+    if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+        return Err(denied("publication path contains a non-normal component".to_string()));
     }
-    #[cfg(not(windows))]
-    {
-        let relative = path.strip_prefix(root).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "publication path {} is outside {}",
-                    path.display(),
-                    root.display()
-                ),
-            )
-        })?;
-        if relative
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    let parent = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "path has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    if !canonical_parent.starts_with(std::fs::canonicalize(root)?) {
+        return Err(denied("publication parent escaped the output root".to_string()));
+    }
+    // As on Windows: a new file needs no temporary when the manifest of the
+    // run, written last, vouches for it. None is created through a link.
+    if !flush {
+        match File::create_new(path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(path);
+                    return Err(error);
+                }
+                return before_publish();
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && replace_existing => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact");
+    let (temp_path, mut file) = create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
+    let publish = || {
+        file.write_all(bytes)?;
+        if flush {
+            file.sync_all()?;
+        }
+        if std::fs::canonicalize(parent)? != canonical_parent
+            || !std::fs::symlink_metadata(&temp_path)?.is_file()
+            || std::fs::canonicalize(&temp_path)?.parent() != Some(canonical_parent.as_path())
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "publication path contains a non-normal component",
-            ));
+            return Err(denied("atomic write temporary path escaped or changed parent directory".to_string()));
         }
-        let parent = path.parent().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-        })?;
-        std::fs::create_dir_all(parent)?;
-        let canonical_root = std::fs::canonicalize(root)?;
-        let canonical_parent = std::fs::canonicalize(parent)?;
-        if !canonical_parent.starts_with(&canonical_root) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "publication parent escaped the output root",
-            ));
+        let guard = before_publish()?;
+        if replace_existing {
+            std::fs::rename(&temp_path, path)?;
+        } else {
+            std::fs::hard_link(&temp_path, path)?;
         }
-        if !replace_existing {
-            let file_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("artifact");
-            let (temp_path, mut file) =
-                create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
-            if let Err(error) = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) }) {
-                drop(file);
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(error);
-            }
-            drop(file);
-            let guard = match before_publish() {
-                Ok(guard) => guard,
-                Err(error) => { let _ = std::fs::remove_file(&temp_path); return Err(error); }
-            };
-            let result = publish_new_file(&temp_path, path);
-            let _ = std::fs::remove_file(&temp_path);
-            result?;
-            if flush {
-                sync_parent_directory(&canonical_parent)?;
-            }
-            return Ok(guard);
-        }
-        atomic_write_with_guard(path, bytes, before_publish)
+        Ok(guard)
+    };
+    let published = publish();
+    if published.is_err() || !replace_existing {
+        let _ = std::fs::remove_file(&temp_path);
     }
+    if flush && published.is_ok() {
+        sync_parent_directory(&canonical_parent)?;
+    }
+    published
 }
 
 #[cfg(not(windows))]
@@ -602,11 +570,5 @@ fn sync_parent_directory(parent: &Path) -> std::io::Result<()> {
 
 #[cfg(not(any(unix, windows)))]
 fn sync_parent_directory(_parent: &Path) -> std::io::Result<()> {
-    // MoveFileExW uses MOVEFILE_WRITE_THROUGH in replace_file on Windows.
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::rename(temp_path, destination)
 }

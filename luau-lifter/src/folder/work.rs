@@ -4,12 +4,13 @@
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::publish::sha256_hex;
+use super::{publish::sha256_hex, threads::everywhere};
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
 use std::io::Read as _;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 
 const MAX_EXPORT_MANIFEST_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -161,47 +162,27 @@ pub(super) fn build_work_with_extension(
         }
     };
 
-    let relative = |path: &Path| match path.strip_prefix(&src_root).unwrap_or(path).to_string_lossy().replace('\\', "/") {
-        rel if rel.is_empty() => ".".to_string(),
-        rel => rel,
-    };
-    let mut failures = Vec::new();
-    let mut files = Vec::new();
-    for entry in walkdir::WalkDir::new(&src_root) {
-        match entry {
-            Ok(entry) => {
-                if entry.file_type().is_file()
-                    && entry.path().extension().is_some_and(|x| x.eq_ignore_ascii_case("lua"))
-                {
-                    files.push(entry.into_path());
-                }
-            }
-            Err(error) => failures.push(DiscoveryFailure {
-                rel: error.path().map_or_else(|| ".".to_string(), &relative),
-                code: "unreadable_source_path",
-                message: match error.io_error() {
-                    Some(io) => format!("cannot read: {io}"),
-                    None => format!("cannot read: {error}"),
-                },
-            }),
-        }
-    }
-    files.sort();
+    let name = |path: &Path| path.to_string_lossy().replace('\\', "/");
+    let (files, unread) = scripts_below(&src_root);
+    let mut failures = unread
+        .into_iter()
+        .map(|(path, error)| DiscoveryFailure {
+            rel: Some(name(&path)).filter(|rel| !rel.is_empty()).unwrap_or_else(|| ".".to_string()),
+            code: "unreadable_source_path",
+            message: format!("cannot read: {error}"),
+        })
+        .collect::<Vec<_>>();
 
     let work: Vec<Work> = files
         .into_iter()
-        .map(|input| {
-            let rel_path = input.strip_prefix(&src_root).unwrap_or(&input);
+        .map(|rel_path| {
             let source_rel_path = rel_path.with_extension(output_extension);
-            let output = out_root.join(&source_rel_path);
-            let rel = rel_path.to_string_lossy().replace('\\', "/");
-            let source_rel = source_rel_path.to_string_lossy().replace('\\', "/");
             Work {
-                input,
-                output,
+                input: src_root.join(&rel_path),
+                output: out_root.join(&source_rel_path),
                 output_root: out_root.clone(),
-                rel,
-                source_rel,
+                rel: name(&rel_path),
+                source_rel: name(&source_rel_path),
                 kind: WorkKind::RawBytecode,
                 volt_export: None,
             }
@@ -211,6 +192,34 @@ pub(super) fn build_work_with_extension(
     failures.sort_by(|left, right| left.rel.cmp(&right.rel));
 
     Ok((src_root, out_root, work, failures))
+}
+
+/// The `.lua` files below `root`, as paths from there and in their order, and
+/// what could not be read. No link is followed.
+fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) {
+    let found = Mutex::new((Vec::new(), Vec::new()));
+    everywhere(PathBuf::new(), |folder| {
+        let (mut files, mut folders, mut unread) = (Vec::new(), Vec::new(), Vec::new());
+        let entries = std::fs::read_dir(root.join(&folder)).map_err(|error| unread.push((folder.clone(), error)));
+        for entry in entries.into_iter().flatten() {
+            match entry.and_then(|entry| Ok((entry.file_type()?, folder.join(entry.file_name())))) {
+                Ok((kind, path)) if kind.is_dir() => folders.push(path),
+                Ok((kind, path)) => {
+                    if kind.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lua")) {
+                        files.push(path);
+                    }
+                }
+                Err(error) => unread.push((folder.clone(), error)),
+            }
+        }
+        let mut found = found.lock().unwrap();
+        found.0.append(&mut files);
+        found.1.append(&mut unread);
+        folders
+    });
+    let (mut files, unread) = found.into_inner().unwrap();
+    files.sort_unstable();
+    (files, unread)
 }
 
 /// Take out every input whose output another input also writes: `A.lua` and

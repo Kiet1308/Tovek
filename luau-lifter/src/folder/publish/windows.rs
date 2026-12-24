@@ -4,79 +4,67 @@
 use super::*;
 #[cfg(test)]
 use std::cell::RefCell;
-use std::ffi::OsString;
-use std::sync::{Arc, Mutex};
+use std::collections::{BTreeMap, HashMap};
+use std::sync::{Arc, MutexGuard, PoisonError};
 
-/// A directory of the output tree opened and checked once for a run,
-/// holding the directories above it open too. Opened without
-/// `FILE_SHARE_DELETE`, none of them can be renamed, deleted or swapped
-/// for a link while held, so every file the run publishes there lands in
-/// the root without opening and checking the whole chain again.
-struct HeldDirectory {
-    handle: File,
-    _parent: Option<Arc<HeldDirectory>>,
+/// Of each root that is being written into, by its [`path_key`]: the
+/// directories opened and checked so far. Opened without `FILE_SHARE_DELETE`,
+/// none of them, nor any above it, can be renamed, deleted or swapped for a
+/// link while it is held: whatever is written there lands in its folder without
+/// opening the whole chain for each file again.
+static HELD: Mutex<BTreeMap<String, HashMap<PathBuf, Arc<File>>>> = Mutex::new(BTreeMap::new());
+
+fn held() -> MutexGuard<'static, BTreeMap<String, HashMap<PathBuf, Arc<File>>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-type HeldKey = (PathBuf, Vec<OsString>);
-
-/// The directories held by the runs in progress ([`HeldDirectories`]).
-static HELD: Mutex<Option<(usize, std::collections::HashMap<HeldKey, Arc<HeldDirectory>>)>> = Mutex::new(None);
-
-/// Holds the directories a run publishes into, until it is dropped, so that
-/// each write reuses their checked handles.
-pub(in crate::folder) struct HeldDirectories(PathBuf);
+/// Holds the directories below a root that are written into, until it is
+/// dropped.
+pub(in crate::folder) struct HeldDirectories(String);
 
 impl HeldDirectories {
     pub fn new(root: &Path) -> Self {
-        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        held.get_or_insert_with(|| (0, Default::default())).0 += 1;
-        Self(std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf()))
+        let root = path_key(root);
+        held().insert(root.clone(), HashMap::new());
+        Self(root)
     }
 }
 
 impl Drop for HeldDirectories {
     fn drop(&mut self) {
-        let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-        if let Some((runs, directories)) = held.as_mut() {
-            directories.retain(|(held_root, _), _| !held_root.starts_with(&self.0));
-            *runs -= 1;
-            if *runs == 0 {
-                *held = None;
-            }
-        }
+        held().remove(&self.0);
     }
 }
 
-/// The held directory `root/components`, opening and checking what of
-/// its chain no write of the run has yet; `None` outside a run.
-fn held_parent(root: &Path, components: &[&OsStr]) -> io::Result<Option<Arc<HeldDirectory>>> {
-    let mut held = HELD.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
-    let Some((_, directories)) = held.as_mut() else { return Ok(None) };
-    let key = |depth: usize| -> HeldKey {
-        (root.to_path_buf(), components[..depth].iter().map(|component| component.to_os_string()).collect())
+/// `directory`, which is `root` or below it: made, checked and held if nothing
+/// was written there yet; `None` if nobody holds the directories of `root`.
+fn held_directory(root: &Path, directory: &Path) -> io::Result<Option<Arc<File>>> {
+    let key = path_key(root);
+    // Not locked while one is opened. If two threads open the same, either will do.
+    let hold = |at: &Path, handle: File| {
+        let handle = Arc::new(handle);
+        held().get_mut(&key).map(|directories| directories.insert(at.to_path_buf(), handle.clone()));
+        handle
     };
-    let mut depth = components.len();
+    let mut missing = Vec::new();
+    let mut at = directory;
     let mut current = loop {
-        if let Some(found) = directories.get(&key(depth)) {
-            break found.clone();
+        match held().get(&key).map(|directories| directories.get(at).cloned()) {
+            None => return Ok(None),
+            Some(Some(found)) => break found,
+            Some(None) => {}
         }
-        if depth == 0 {
+        if at == root {
             let mut chain = open_directory_chain(root, &[], false)?;
-            let root_directory = Arc::new(HeldDirectory {
-                handle: chain.handles.pop().expect("directory chain contains root"),
-                _parent: None,
-            });
-            directories.insert(key(0), root_directory.clone());
-            break root_directory;
+            break hold(root, chain.handles.pop().expect("directory chain contains root"));
         }
-        depth -= 1;
+        missing.push(at);
+        at = at.parent().ok_or(io::ErrorKind::InvalidInput)?;
     };
-    for (index, component) in components.iter().enumerate().skip(depth) {
-        let child = nt_open_relative_directory(&current.handle, component, true)?;
+    for at in missing.into_iter().rev() {
+        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), true)?;
         reject_reparse(&child)?;
-        let child = Arc::new(HeldDirectory { handle: child, _parent: Some(current) });
-        directories.insert(key(index + 1), child.clone());
-        current = child;
+        current = hold(at, child);
     }
     Ok(Some(current))
 }
@@ -250,11 +238,11 @@ pub(super) fn atomic_write<G>(
     before_publish: impl FnOnce() -> io::Result<G>,
 ) -> io::Result<G> {
     let (components, file_name) = split_contained_path(root, path)?;
-    let held = held_parent(root, &components)
+    let held = held_directory(root, path.parent().unwrap_or(root))
         .map_err(|error| contextual("open contained parent", error))?;
     let chain;
     let parent = match &held {
-        Some(directory) => &directory.handle,
+        Some(directory) => directory.as_ref(),
         None => {
             chain = open_directory_chain(root, &components, true)
                 .map_err(|error| contextual("open contained parent", error))?;
@@ -326,8 +314,9 @@ fn contextual(context: &str, error: io::Error) -> io::Error {
 
 pub(super) fn ensure_directory(root: &Path, directory: &Path) -> io::Result<()> {
     let relative = contained_components(root, directory)?;
-    let chain = open_directory_chain(root, &relative, true)?;
-    drop(chain);
+    if held_directory(root, directory)?.is_none() {
+        open_directory_chain(root, &relative, true)?;
+    }
     Ok(())
 }
 

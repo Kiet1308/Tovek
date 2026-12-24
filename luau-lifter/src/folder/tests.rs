@@ -44,6 +44,7 @@ fn write_manifest_of(
         failed_scripts,
         1,
         rayon::current_num_threads(),
+        Tool::here(),
         "unknown".to_string(),
         generated_sources,
         scripts,
@@ -53,8 +54,9 @@ fn write_manifest_of(
 
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
-    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: false, analysis, cache: None };
-    process::script(&run, work, &std::fs::read(&work.input).unwrap(), &mut Vec::new(), None, None)
+    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: None, analysis, cache: None };
+    let text = std::fs::read(&work.input).unwrap();
+    OutputWriter::scope(|writer| process::script(&run, work, &text, &mut Vec::new(), None, writer)).0
 }
 
 #[test]
@@ -1145,13 +1147,13 @@ fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
     memo.get_or_compute(b"a", || panic!("empty memo cannot hit"), || {
         Ok(luau_lifter::DecompileArtifact { source: "return 1".into(), upvalue_analysis: None })
     }).unwrap();
-    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: false, analysis: None, cache: None };
+    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: None, analysis: None, cache: None };
     let mut scratch = Vec::new();
     // YQ== is canonical for b"a". YR== has nonzero trailing bits; YQ lacks
     // required padding. All wrappers must fail even with a matching decoded
     // artifact already in the memo, and repeated failures remain isolated.
     for text in [b"YR==".as_slice(), b"-- duplicate\nY R==\n", b"YQ", b"bad!"] {
-        let done = process::script(&run, &work, text, &mut scratch, Some(&memo), None);
+        let (done, _) = OutputWriter::scope(|writer| process::script(&run, &work, text, &mut scratch, Some(&memo), writer));
         assert!(matches!(done.outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
         assert!(done.entry.is_none() && done.unavailable.is_none() && done.record.is_none());
         assert!(!work.output.exists());
