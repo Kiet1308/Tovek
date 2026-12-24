@@ -349,6 +349,7 @@ impl Builder<'_, '_> {
                 debug: ir.ranges.get(var.range.index()).map_or(0, |range| range.name),
                 parameter: var.home == Home::Parameter,
                 loops: matches!(var.home, Home::Loop(_)),
+                captured: var.shared,
                 invented: var.invented,
                 register: if var.invented { u8::MAX } else { var.reg.0 },
                 ..Variable::default()
