@@ -42,6 +42,8 @@ pub(super) enum Place {
     Alone,
     /// Beside another operand of arithmetic, where a part of a turn reads well.
     Operand,
+    /// In the brackets of a key, which names something and counts nothing.
+    Key,
     /// Taken for its bits.
     Mask,
 }

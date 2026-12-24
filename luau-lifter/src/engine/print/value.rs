@@ -251,7 +251,10 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     pub(super) fn bracketed(&mut self, key: Id) -> Print {
         let long = self.starts_long(key);
         self.put(if long { "[ " } else { "[" });
-        self.value(key)?;
+        match self.tree.expr(key) {
+            Expr::Number(number) => self.number(number, Place::Key),
+            _ => self.value(key)?,
+        }
         self.put(if long { " ]" } else { "]" });
         Ok(())
     }

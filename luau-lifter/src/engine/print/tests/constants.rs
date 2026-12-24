@@ -70,7 +70,7 @@ fn computed(text: &str) -> f64 {
             return f64::INFINITY;
         }
         let end = text.find([' ', ')']).unwrap_or(text.len());
-        let number = text[..end].parse().expect("a number");
+        let number = text[..end].replace('_', "").parse().expect("a number");
         *text = &text[end..];
         number
     }
@@ -156,6 +156,7 @@ fn numbers_read_back_to_the_same_bits() {
     ];
     numbers.extend(bits(4000).map(f64::from_bits));
     numbers.extend(bits(4000).map(|bits| (bits as i64 >> (bits % 60)) as f64));
+    numbers.extend(bits(4000).map(|bits| (bits as i64 >> 14 >> (bits % 50)) as f64 * 1000.0));
     let shown = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &Spelling::default());
     for (&number, shown) in numbers.iter().zip(&shown) {
         assert!(same(computed(shown), number), "{number:?}: {shown}");
@@ -169,6 +170,53 @@ fn numbers_read_back_to_the_same_bits() {
     let whole = [0, 5, -42, 9007199254740993, i64::MAX, i64::MIN];
     let shown = texts(|b| whole.iter().map(|&number| b.add(Expr::Integer(number))).collect(), &Spelling::default());
     assert_eq!(shown, ["0i", "5i", "-42i", "9007199254740993i", "9223372036854775807i", "0x8000000000000000i"]);
+}
+
+#[test]
+fn amounts_of_thousands_are_grouped() {
+    let shown = |number: f64| value(|b| b.number(number));
+    for (number, text) in [
+        (99000.0, "99000"),
+        (100000.0, "100_000"),
+        (1234000.0, "1_234_000"),
+        (1250000.0, "1_250_000"),
+        (1234567.0, "1234567"),
+        (1234500.0, "1234500"),
+        (-500000.0, "-500_000"),
+        (-1e6, "-1_000_000"),
+        (999999999999000.0, "999_999_999_999_000"),
+        (1e15, "1000000000000000"),
+        // Not a time: it takes ten digits, and these are too early and too late.
+        (1299999000.0, "1_299_999_000"),
+        (1300000000.0, "1300000000"),
+        (1735689000.0, "1735689000"),
+        (2200000000.0, "2200000000"),
+        (2200001000.0, "2_200_001_000"),
+        // Six digits, but behind the point.
+        (100000.5, "100000.5"),
+    ] {
+        assert_eq!(shown(number), text);
+    }
+    assert_eq!(value(|b| b.add(Expr::Integer(100000))), "100000i");
+    // A key or an id is no amount, and neither is a mask.
+    let large = |b: &Build| b.number(5e6);
+    assert_eq!(value(|b| b.index(b.global("t"), large(b))), "t[5000000]");
+    assert_eq!(value(|b| b.index(b.global("t"), b.binary(b.global("x"), Binary::Add, large(b)))), "t[x + 5_000_000]");
+    let entry = |b: &Build| b.items(&[Item { key: Key::Value(large(b)), value: large(b), line: 0 }]);
+    assert_eq!(value(entry), "{ [5000000] = 5_000_000 }");
+    let (id, amount) = ("5000000", "5_000_000");
+    for (name, text) in [("AssetId", id), ("ID", id), ("Id", id), ("Price", amount), ("Bid", amount)] {
+        assert_eq!(value(|b| b.record(&[(name, large(b))])), format!("{{ {name} = {text} }}"));
+        let stored = program(|b| vec![b.assign(&[b.path(&format!("a.{name}"))], &[large(b)])]);
+        assert_eq!(stored, format!("a.{name} = {text}"));
+    }
+    let call = |b: &Build, number: f64| b.call(b.path("bit32.band"), &[b.global("x"), b.number(number)]);
+    let shown = texts(
+        |b| vec![call(b, 1048575.0), call(b, 1e10)],
+        &Spelling::new(false, Constructor::Create, true, &[]),
+    );
+    assert_eq!(shown, ["bit32.band(x, 0xFFFFF)", "bit32.band(x, 10000000000)"]);
+    assert_eq!(value(|b| call(b, 1e6)), "bit32.band(x, 1_000_000)");
 }
 
 #[test]
@@ -459,7 +507,7 @@ fn vectors_are_made_by_the_constructor_of_their_host() {
     // The compiler folds the sign of a whole vector into its parts.
     assert_eq!(shown([-0.0, -10.0, -0.0, 0.0], Vector3, false), "-Vector3.new(0, 10, 0)");
     assert_eq!(shown([-1.0, -10.0, -3.0, 0.0], Vector3, false), "Vector3.new(-1, -10, -3)");
-    assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10000000000, 16777216)");
+    assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10_000_000_000, 16777216)");
     assert_eq!(shown([f64::NAN, 1.0, 2.0, 0.0], Vector3, false), "Vector3.new(-(0 / 0), 1, 2)");
 }
 
