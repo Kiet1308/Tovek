@@ -213,6 +213,29 @@ pub(in crate::engine) enum Captured {
     Hidden(Option<u8>),
 }
 
+/// What the whole script says that the values and the plan of any function may
+/// depend on.
+#[derive(Default)]
+pub(in crate::engine) struct Rules {
+    flags: [bool; 6],
+    globals: Vec<u8>,
+}
+
+impl Rules {
+    pub fn of(program: &Program) -> Self {
+        let Program { exact, threads, optimized, keeps_registers, libraries, replaceable, .. } = *program;
+        Self { flags: [exact, threads, optimized, keeps_registers, libraries, replaceable], globals: program.globals.clone() }
+    }
+
+    /// Whether they are the same for the functions of a program that has some code
+    /// less.
+    pub fn hold_in(&self, program: &Program) -> bool {
+        const TOLD: u8 = BUILTIN | LIBRARY | WRITTEN;
+        self.flags == Self::of(program).flags
+            && self.globals.iter().zip(&program.globals).all(|(was, is)| is & SEEN == 0 || (was ^ is) & TOLD == 0)
+    }
+}
+
 pub(in crate::engine) struct Program<'a> {
     pub chunk: &'a Chunk<'a>,
     /// What the opcodes are multiplied with: 203 in bytecode of Roblox.

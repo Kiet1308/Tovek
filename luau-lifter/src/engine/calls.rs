@@ -34,7 +34,7 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side, Taken};
-use start::{Needs, Operand, Prints, Shape, Start, Starts, Walk, calls_out, mark, places};
+use start::{Needs, Only, Operand, Prints, Shape, Start, Starts, Walk, calls_out, mark, places};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -45,6 +45,13 @@ pub(in crate::engine) struct Recovered {
     pub texts: Vec<Box<str>>,
     /// The functions that were built on the way, with their calls back.
     pub built: Vec<Option<Built>>,
+}
+
+/// No calls.
+impl From<Vec<Option<Built>>> for Recovered {
+    fn from(built: Vec<Option<Built>>) -> Self {
+        Self { built, ..Self::default() }
+    }
 }
 
 impl Recovered {
@@ -63,10 +70,16 @@ const SOME: usize = 8;
 /// How deep calls in calls are put back.
 const DEPTH: usize = 6;
 
-pub(in crate::engine) fn recover<'a>(
+pub(in crate::engine) fn recover<'a>(program: &'a Program<'a>, frames: CallFrames, work: &mut Workspace) -> Recovered {
+    again(program, frames, work, Vec::new())
+}
+
+/// `built`: functions that are there already, without any calls back; or nothing.
+pub(in crate::engine) fn again<'a>(
     program: &'a Program<'a>,
     frames: CallFrames,
     work: &mut Workspace,
+    mut built: Vec<Option<Built>>,
 ) -> Recovered {
     let lines = program.lines_tell();
     if program.texts.environment
@@ -79,10 +92,15 @@ pub(in crate::engine) fn recover<'a>(
             !program.optimized
         }
     {
-        return Recovered::default();
+        return Recovered::from(built);
     }
     let count = program.protos.len();
-    let raw: Vec<Slow<Side<'a>>> = (0..count).map(|_| OnceCell::new()).collect();
+    built.resize_with(count, || None);
+    let side = |(built, id): (Option<Built>, u32)| {
+        let side = |built: Built| Some(Box::new(Side::new(program, *built.with(program, ProtoId(id), &[]))));
+        built.map_or_else(OnceCell::new, |built| OnceCell::from(side(built)))
+    };
+    let raw: Vec<Slow<Side<'a>>> = built.into_iter().zip(0..).map(side).collect();
     let mut found = find(program, (frames, lines), work, &raw, &[]);
     if found.calls.iter().all(Vec::is_empty) {
         found.calls = Vec::new();
@@ -380,8 +398,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
-                let common = !this.stands_out(id) && !this.is_left_over(id);
-                starts.iter_mut().for_each(|start| start.item = common);
+                let only = match () {
+                    _ if this.stands_out(id) || this.is_left_over(id) => Only::No,
+                    _ if this.stores(id) => Only::Items,
+                    _ => Only::Shared,
+                };
+                starts.iter_mut().for_each(|start| start.only = only);
                 starts.extend(this.stores(id).then(|| Start::bare(0, id)));
             }
             starts
@@ -676,7 +698,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.num_parameters <= MOST_PARAMETERS
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
-            && (self.lines || self.stands_out(id) || self.stores(id) || self.is_left_over(id))
+            && (self.lines || self.stands_out(id) || self.stores(id) || self.is_left_over(id) || self.raw(id).is_some_and(Side::gives_table))
             && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
@@ -869,7 +891,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         while let Some(start) = row.next().filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
-            if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
+            let proves = match start.only {
+                Only::No => true,
+                only => only == Only::Items && side.in_list(here) || side.fills_shared(here),
+            };
+            if !proves || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
             if start.next != u64::MAX {

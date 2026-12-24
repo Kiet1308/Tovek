@@ -69,8 +69,9 @@ In `input`, before the first stage:
   earlier test has told, goes with the code that can never run; a comment says what that
   code did, if it did anything. A flattened function, a loop that only asks a number which
   of its arms comes next, becomes its arms in the order they run. `ssa/asks.rs` notes such
-  tests on its walk, and only then the script is read again. Old and new code are run side
-  by side; without a proof the old code stays. Copies of a function are left alone, so that
+  tests on its walk, and only then the script is read again: `run/left.rs` keeps what the
+  first reading decided for all functions the change does not reach. Old and new code are
+  run side by side; without a proof the old code stays. Copies of a function are left alone, so that
   their calls can be put back, and so is code with calls the VM rewrote.
 
 In `build`, on the finished statements:
@@ -131,7 +132,9 @@ test of an `Option`. `LAB_GAME=1` makes a list of the lab one game.
   literal, nothing); `variable` says of every value which variable holds it;
   `ends`, `choices` and `loops` are the control flow.
 * The order of statements is the order of their operations. That is why the order
-  of evaluation can be proven with one walk (`decide/order.rs`).
+  of evaluation can be proven with one walk (`decide/order.rs`). Where Luau does not
+  keep to the order of the text, the walk and the check have to know: of `a, b = b, f()`
+  it stores a local `a` before it calls `f` (`Plan::stores_early`).
 * Storage goes from function to function in a `Workspace` and is cleared, not freed. A
   field that is not makes the text depend on the scripts before it: `tests/options.rs`
   holds every fixture against what a thread of its own gives.
@@ -174,7 +177,8 @@ Rules that cost the reader something are kept on purpose:
   many;
 * `({})`, `{ nil, nil, nil }`, `{ nil, nil, x = nil }` and one key in brackets, where
   Luau would otherwise make the table with another size, and so another order of `pairs`
-  or another `#`.
+  or another `#`. `build/grown.rs` fills both tables as the VM does and leaves `{}` where
+  they are the same in the end.
 
 ## Tests
 

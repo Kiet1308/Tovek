@@ -977,9 +977,11 @@ impl<'x, 'a, 'p> Compare<'x, 'a, 'p> {
     }
 
     /// Whether the copy makes a value of the caller. A loop it begins with
-    /// changes what it joins at its start on every turn.
+    /// changes what it joins at its start on every turn. What is no value of it
+    /// counts as one: nobody can hand that over.
     pub fn inside(&self, value: ValueId) -> bool {
-        match self.caller.ir.value(value).definition {
+        let Some(value) = self.caller.ir.values.get(value.index()) else { return true };
+        match value.definition {
             Definition::Parameter => false,
             Definition::Result(op) => op >= self.start,
             Definition::Join { block, .. } => {

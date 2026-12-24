@@ -119,6 +119,18 @@ fn a_table_nobody_reads_is_written_with_colons() {
     check_methods("local T = {} function T.Double(a, b) return self * b end", "");
 }
 
+/// Roblox calls the first with a player, and a function called like the method it
+/// calls on what it is given is none of a player's either.
+#[test]
+fn what_is_handed_out_or_named_like_its_call_takes_no_self() {
+    let table = "local T = {} function T.One(a, b) a.Count = b return a.Count end function T.Two(a, b) print(a.Count, b) end";
+    check_methods(&[table, "x.Fn.OnServerInvoke = T.One return T"].join(" ").leak()[..], "");
+    check("local T = {} function T.One(a, b) a.Count = b end x.Fn.OnServerInvoke = T.One return T", "Module p count");
+    check("local T = {} function T.Kick(a, b) print(a.Name) a:Kick(b) end return T", "Module player message");
+    // An object that begins again.
+    check_methods("local T = {} T.__index = T function T.Play(a) if a._x then a:Play() end end", "Play");
+}
+
 #[test]
 fn a_method_in_a_method_leaves_it_its_object() {
     let source = "local T = { x = 1 } function T.make(a) local U = {} function U.get(b, c) return a.x + c end return U end";

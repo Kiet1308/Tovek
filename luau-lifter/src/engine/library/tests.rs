@@ -24,7 +24,7 @@ fn source(bytecode: &[u8], table: &[u8]) -> String {
         key: 1, script: None, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false,
         compact: false, longest: usize::MAX, library: Some(Table::read(table)), game: None,
     };
-    run::source(&chunk, facts, &settings, &mut Default::default()).unwrap().0
+    run::source(&chunk, facts, Default::default(), &settings, &mut Default::default()).ok().unwrap().0
 }
 
 #[test]

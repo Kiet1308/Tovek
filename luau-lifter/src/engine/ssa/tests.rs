@@ -90,7 +90,7 @@ fn all_fixtures_agree_with_the_oracle() {
             let mut chunk = program.chunk;
             // The driver puts moved code back once a script was refused.
             if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
-                assert!(!mend(&mut chunk, &mut Vec::new(), Behind::Most).is_empty(), "{path:?}");
+                assert!(!mend(&mut chunk, &mut Vec::new(), |_| Behind::Most).is_empty(), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {
@@ -420,15 +420,19 @@ fn the_registers_of_a_loop_are_its_own() {
     assert_eq!(numeric(bc(LOP_MOVE, 2, 3, 0), 3), Err("a loop whose own registers are written"));
     assert_eq!(numeric(bc(LOP_MOVE, 3, 0, 0), 3), Err("a register nothing has written"));
     assert_eq!(numeric(bc(LOP_MOVE, 3, 2, 0), 2), Err("a register nothing has written"));
-    let step = aux(ad(LOP_FORGLOOP, 0, -2), 1);
-    let generic = |read: u8| {
-        let mut code = vec![ad(LOP_FORGPREP, 0, 1), bc(LOP_MOVE, 5, 3, 0)];
+    let step = aux(ad(LOP_FORGLOOP, 1, -2), 1);
+    let generic = |kept: u8, read: u8| {
+        let mut code = vec![ad(LOP_FORGPREP, 1, 1), bc(LOP_MOVE, kept, 4, 0)];
         code.extend(step);
         code.push(bc(LOP_RETURN, read, 2, 0));
-        check(&program_of(6, code, Vec::new()), |_| {})
+        check(&program_of(8, code, Vec::new()), |_| {})
     };
-    assert_eq!(generic(5), Ok(()));
-    assert_eq!(generic(3), Err("a register nothing has written"));
+    assert_eq!(generic(0, 0), Ok(()));
+    assert_eq!(generic(0, 4), Err("a register nothing has written"));
+    // The step calls the iterator with its operands behind the first variable.
+    for over in 5..8 {
+        assert_eq!(generic(over, over), Err("a register nothing has written"));
+    }
 }
 
 /// The finder of calls keeps all functions of a chunk side by side. With room
@@ -452,6 +456,12 @@ fn registers_a_call_ran_over_hold_nothing() {
     // One result in r1, arguments in r2: the function had r2 and r3 for itself.
     let call = bc(LOP_CALL, 1, 2, 2);
     assert_eq!([0, 1, 2, 3].map(|read| after(call, read)), [Ok(()), Ok(()), gone, gone]);
+    // Nor on the next turn of a loop, though the read stands above the call.
+    let turns = |read: u8| {
+        let code = vec![bc(LOP_MOVE, 0, read, 0), bc(LOP_LOADNIL, 1, 0, 0), bc(LOP_CALL, 1, 1, 1), ad(LOP_JUMPBACK, 0, -4), bc(LOP_RETURN, 0, 1, 0)];
+        check(&program_of(4, code, Vec::new()), |_| {})
+    };
+    assert_eq!([0, 2, 3].map(turns), [Ok(()), Err("a register nothing has written on one way"), Err("a register nothing has written on one way")]);
     // The parts are put together where they lie.
     let concat = bc(LOP_CONCAT, 0, 1, 2);
     assert_eq!([0, 1, 2, 3].map(|read| after(concat, read)), [Ok(()), gone, gone, Ok(())]);

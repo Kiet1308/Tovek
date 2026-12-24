@@ -680,6 +680,9 @@ impl Builder<'_, '_> {
             }
             LOP_GETVARARGS => {
                 (0..b.saturating_sub(1)).for_each(|at| self.write(a + at, Kind::Unknown));
+                if b == 0 {
+                    self.regs.clear_from(a);
+                }
                 op.produces = self.results(a, b);
             }
             LOP_NEWCLASS => {
@@ -782,6 +785,8 @@ impl Builder<'_, '_> {
                 });
                 (a + 3..a + 3 + count).for_each(|reg| self.write(reg, Kind::Unknown));
                 (a..a + 3).for_each(|reg| self.regs.clear(reg));
+                // The step calls, and what runs has its own registers there.
+                self.regs.clear_from(a + 3 + count);
                 self.lead_loop(jump, a);
             }
             _ => match jump.code {
@@ -835,6 +840,7 @@ impl Builder<'_, '_> {
         }
         if !numeric {
             (base + 3..).zip(made.start..made.end).for_each(|(reg, value)| self.regs.set(reg, value));
+            self.regs.clear_from(base + 3 + made.range().len() as u8);
         }
         Ok(())
     }

@@ -539,9 +539,10 @@ impl Ir<'_> {
         }
     }
 
-    /// The operation that makes a value, unless it is a parameter or a join.
+    /// The operation that makes a value, unless it is a parameter or a join, or
+    /// none of the function.
     pub fn maker(&self, id: ValueId) -> Option<OpId> {
-        match self.value(id).definition {
+        match self.values.get(id.index())?.definition {
             Definition::Result(op) => Some(op),
             _ => None,
         }
@@ -818,6 +819,7 @@ pub(in crate::engine) struct Workspace {
     constructs: Vec<(OpId, values::Held)>,
     /// The tests that might have an answer.
     suspects: Vec<asks::Suspect>,
+    sources: asks::Seen,
     /// By register, see [`asks::Tested`]. `turn` tells functions apart.
     tested: Box<[asks::Tested]>,
     turn: u32,

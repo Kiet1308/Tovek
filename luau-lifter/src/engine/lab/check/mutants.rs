@@ -227,7 +227,7 @@ fn mutate(ir: &Ir, plan: &mut Plan, dice: &mut Dice) -> Option<(&'static str, St
                     End::Leave { how: *[Leave::Break, Leave::Continue].get(dice.below(2))?, test: NodeId::NONE }
                 }
                 End::Next => End::Return,
-                End::Choose(_) | End::Operand | End::For | End::Header | End::Step | End::Return => End::Next,
+                End::Choose(_) | End::Operand | End::For | End::Header | End::Step | End::Return | End::Gone => End::Next,
                 End::Idle(test) => End::Leave { how: Leave::Break, test },
             };
             done("end", format!("b{at} {was:?} {:?}", plan.ends[at]))

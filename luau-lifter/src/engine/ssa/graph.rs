@@ -10,6 +10,13 @@ impl Registers {
         self.0[usize::from(reg >> 6)] |= 1 << (reg & 63);
     }
 
+    /// All from one on.
+    fn insert_from(&mut self, reg: u8) {
+        for (at, word) in self.0.iter_mut().enumerate().skip(usize::from(reg >> 6)) {
+            *word |= if at == usize::from(reg >> 6) { u64::MAX << (reg & 63) } else { u64::MAX };
+        }
+    }
+
     pub fn has(&self, reg: u8) -> bool {
         self.0[usize::from(reg >> 6)] >> (reg & 63) & 1 != 0
     }
@@ -239,7 +246,7 @@ impl Builder<'_, '_> {
 /// where it ends.
 fn written(ir: &Ir<'_>, work: &Workspace, block: usize) -> Registers {
     let mut all = Registers::default();
-    let mut write = |(first, count): (u8, u8), kept: &[Reg]| {
+    let write = |all: &mut Registers, (first, count): (u8, u8), kept: &[Reg]| {
         for reg in (first..first.saturating_add(count)).filter(|&reg| kept.is_empty() || !kept.contains(&Reg(reg))) {
             all.insert(reg);
         }
@@ -248,9 +255,9 @@ fn written(ir: &Ir<'_>, work: &Workspace, block: usize) -> Registers {
     let mut copies = &ir.restored[ir.restored.partition_point(|copy| copy.start.index() < pc)..];
     while pc < end {
         if let [copy, others @ ..] = copies && copy.start.index() == pc {
-            copy.results.iter().for_each(|&Reg(reg)| write((reg, 1), &[]));
+            copy.results.iter().for_each(|&Reg(reg)| write(&mut all, (reg, 1), &[]));
             for &word in &ir.code[pc..copy.end.index()] {
-                write(clobbered(word), &copy.keeps);
+                write(&mut all, clobbered(word), &copy.keeps);
             }
             (pc, copies) = (copy.end.index(), others);
             continue;
@@ -260,13 +267,12 @@ fn written(ir: &Ir<'_>, work: &Workspace, block: usize) -> Registers {
         match word.code {
             // The call has its results.
             LOP_NAMECALL | LOP_NAMECALLUDATA => {}
-            // The registers of the protocol count too: nothing reads them behind it.
-            LOP_FORNPREP | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => {
-                let Form::For { count, .. } = work.jumps[work.ends[block] as usize].form else { unreachable!("a header") };
-                write((word.a, 3 + count), &[]);
-            }
+            // What runs has its own registers there, and so has a generic `for`,
+            // whose step calls.
+            LOP_CALL | LOP_CALLFB | LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT => all.insert_from(word.a),
+            LOP_GETVARARGS if word.b == 0 => all.insert_from(word.a),
             LOP_FORNLOOP | LOP_FORGLOOP => {}
-            _ => write(clobbered(word), &[]),
+            _ => write(&mut all, clobbered(word), &[]),
         }
     }
     all

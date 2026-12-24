@@ -56,7 +56,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     Some(job.input(|VerifiedChunk { mut chunk, mut facts }| {
         let start = Instant::now();
         if settle {
-            let some = !super::super::input::settle(&mut chunk, &[]).is_empty();
+            let some = !super::super::input::settle(&mut chunk, &[], None).is_empty();
             if !some && std::env::var_os("ALL").is_none() {
                 return Ok(String::new());
             }
@@ -64,7 +64,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         }
         // What a panic leaves behind is no good for the next file.
         let mut work = WORK.take();
-        let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
+        let done = run::in_order(&mut chunk, facts, |chunk, facts, left| run::source(chunk, facts, left, &settings, &mut work));
         WORK.set(work);
         TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
         done.map(|(text, _)| text).map_err(refusal)

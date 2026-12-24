@@ -195,3 +195,14 @@ fn what_others_have_too_names_nothing() {
         ("for _, a in x:GetChildren() do a.TimePosition = 0 end", "_ child"),
     ]);
 }
+
+/// `FindPlayer(part)` gives a player and takes none, unless the verb does something
+/// to it, or what it gives is only something of it.
+#[test]
+fn what_a_function_gives_is_not_what_it_takes() {
+    check_all(&[
+        ("function FindPlayer(a) return x[a.Parent] end", "p"),
+        ("function getHumanoid(a) return x[a.Name] end", "p"),
+        ("function RemovePlayer(a) x[a.Name] = nil end", "player"),
+    ]);
+}

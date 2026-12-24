@@ -109,3 +109,33 @@ fn a_table_with_places_for_later_items_starts_empty() {
         assert!(source.contains(part), "no\n{part}\nin\n{source}");
     }
 }
+
+/// `table_that_grew`: made with room for its names a table is mostly the one that
+/// grew name by name. Where it is not, or somebody may look before all are there,
+/// Luau is kept from guessing.
+#[test]
+fn a_table_is_kept_from_its_size_only_where_that_shows() {
+    let bytecode = include_bytes!("fixtures/table_that_grew.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("local class = {}\nclass.__index = class\n"), "{source}");
+    assert!(source.contains("local functions = ({})\n\nfunction functions.Kind() end\n"), "{source}");
+    assert!(source.contains("local v = ({})\n\nfunction v.Show()\n"), "{source}");
+}
+
+/// The last item of the list lies where the body has a variable of its own, and
+/// a loop round that body is no reason to give the item a name.
+#[test]
+fn a_list_a_loop_goes_over_stays_in_its_head() {
+    let bytecode = include_bytes!("fixtures/list_under_the_loop_over_it.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("for a, x in { 4, 5, 6 } do\nend\n"), "{source}");
+}
+
+/// `{ [0] = 1, Name = 1, [1] = 1, make(2) }` has room for one more name, which the
+/// store below it is not.
+#[test]
+fn nothing_follows_open_results_in_a_table() {
+    let bytecode = include_bytes!("fixtures/store_behind_open_results.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("local v = { [0] = 1, Name = 1, [1] = 1, make(2) }\nv.value = 1\n"), "{source}");
+}

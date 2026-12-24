@@ -155,6 +155,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
     /// `{ a, b }`. Whether every call in it is short.
     fn flat(&mut self, items: List) -> Result<bool, Stop> {
         let outer = self.at.next;
+        let amounts = self.amounts(items);
+        let amounts = std::mem::replace(&mut self.at.amounts, amounts);
         let mut short = true;
         self.put("{ ");
         self.at.level += 1;
@@ -173,15 +175,25 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             short &= !call || self.column().checked_sub(start).is_some_and(|width| width <= SHORT_CALL);
             self.put(if last { " }" } else { ", " });
         }
-        self.at.next = outer;
+        (self.at.next, self.at.amounts) = (outer, amounts);
         self.at.level -= 1;
         Ok(short)
+    }
+
+    fn amounts(&self, items: List) -> Amounts {
+        let number = |item: &Item| if let Expr::Number(number) = self.tree.expr(item.value) { Some(number) } else { None };
+        if !self.is_numbers(items) {
+            return Amounts::Each;
+        }
+        Amounts::of(self.tree.items[items.range()].iter().filter_map(number))
     }
 
     /// An entry or a row of them to a line. `rows`: where [`Self::rows`] tells
     /// what the source did.
     fn open(&mut self, items: List, rows: Option<usize>) -> Print {
         let base = rows.unwrap_or(self.rows.len());
+        let amounts = self.amounts(items);
+        let amounts = std::mem::replace(&mut self.at.amounts, amounts);
         let items = &self.tree.items[items.range()];
         let mut rows = rows;
         // Whether the lines of the entries tell where the next one stands.
@@ -268,7 +280,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             in_row = false;
             self.indent();
         }
-        self.at.next = outer;
+        (self.at.next, self.at.amounts) = (outer, amounts);
         self.at.on_line = on_line;
         self.at.level -= 1;
         self.rows.truncate(base);
@@ -333,12 +345,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return None;
         }
         let mut widths = Vec::with_capacity(values.len());
-        let start = self.out.len();
+        let (at, limit, start) = (self.at, self.limit, self.out.len());
+        let column = self.column();
         for &value in values {
             // A word and nothing that could break.
             let _ = self.value(value);
-            widths.push(self.out.len() - start + ", ".len());
+            widths.push(self.column() - column + ", ".len());
             self.out.truncate(start);
+            (self.at, self.limit) = (at, limit);
         }
         let room = (WIDTH + 1).saturating_sub(4 * (self.at.level + 1));
         let fits = |columns: usize| widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room);

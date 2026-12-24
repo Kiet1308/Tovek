@@ -253,6 +253,7 @@ impl Checker<'_, '_> {
         }
         let ops = self.ir.blocks[at as usize].ops;
         self.met += 1;
+        self.inner_cells(Some(at));
         for op in ops.range() {
             let id = OpId(op as u32);
             self.acting += u32::from(values::acts(self.ir.op(id)));

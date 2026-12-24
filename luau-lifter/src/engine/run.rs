@@ -4,6 +4,8 @@
 //! none either is refused: nothing guesses, and no part of the output is
 //! ever taken back.
 
+mod left;
+
 use super::{
     CallFrames, build, calls, check, decide, input::{self, Guarded}, library, names, print,
     program::{self, Facts, Program},
@@ -14,6 +16,7 @@ use super::{
     tree::{FnId, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
+use left::{Asked, Left};
 
 pub(in crate::engine) struct Settings<'a> {
     pub key: u8,
@@ -38,15 +41,17 @@ pub(in crate::engine) struct Settings<'a> {
     pub game: Option<&'a names::game::Game>,
 }
 
+/// So many orders of its blocks are tried for a script that is refused.
+const ORDERS: usize = 16;
+
 /// So many blocks one in the other are the most Luau's parser takes.
 const DEEPEST: u32 = 1000;
 
-#[derive(Clone, Debug)]
 pub(in crate::engine) enum Stop {
     /// A function that has no source form, or none that is proven right.
     Refused(ProtoId, Fault),
-    /// A function has tests that it answers itself. These words are calls.
-    Asks(Vec<input::Kept>),
+    /// A function has tests that it answers itself.
+    Asks(Box<Asked>),
     TooLong,
 }
 
@@ -69,6 +74,8 @@ struct Planner {
     values: ssa::Workspace,
     plans: decide::Workspace,
     proofs: check::Workspace,
+    /// The last function that answers what it asks.
+    settled: Option<input::Settled>,
 }
 
 thread_local! {
@@ -143,9 +150,10 @@ impl Planner {
 
     /// Whether a test has an answer indeed.
     #[cold]
-    fn settles(&self, program: &Program, proto: ProtoId, calls: &Calls) -> bool {
+    fn settles(&mut self, program: &Program, proto: ProtoId, calls: &Calls) -> bool {
         let stores = |child: usize, slot: usize| program.slots(ProtoId(child as u32))[slot].written;
-        input::settles(program.chunk, proto.index(), &kept(program, calls), &stores)
+        self.settled = input::settles(program.chunk, proto.index(), &kept(program, calls), &stores);
+        self.settled.is_some()
     }
 
     /// A function as Luau left it: with the code it copied.
@@ -155,10 +163,7 @@ impl Planner {
     }
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Box<Ir<'a>>) -> Planned<'a> {
-        ir.called = calls.made_in(ir.proto());
-        ir.asked = calls.asked_in(ir.proto());
-        ir.copied = calls.copied.binary_search(&ir.proto()).is_ok();
-        ir.held = calls.held_by(ir.proto());
+        calls.around(&mut ir);
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
         let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
@@ -234,6 +239,14 @@ impl Calls {
         Self { recovered, named, homes, asked, held, copied: helpers }
     }
 
+    /// What a function is to know of them beside its own.
+    fn around<'a>(&'a self, ir: &mut Ir<'a>) {
+        ir.called = self.made_in(ir.proto());
+        ir.asked = self.asked_in(ir.proto());
+        ir.copied = self.copied.binary_search(&ir.proto()).is_ok();
+        ir.held = self.held_by(ir.proto());
+    }
+
     pub fn asked_in(&self, home: ProtoId) -> &[(ProtoId, Pc)] {
         let start = self.homes.partition_point(|&other| other < home);
         let end = self.homes.partition_point(|&other| other <= home);
@@ -288,24 +301,25 @@ fn copied(
 pub(in crate::engine) fn in_order<T>(
     chunk: &mut Chunk,
     facts: Facts,
-    mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+    mut write: impl FnMut(&Chunk, Facts, Left) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
     let guarded = facts.guarded.clone();
     // What the VM rewrote is told by word.
     chunk.settled = !guarded.is_empty();
-    let done = write(chunk, facts);
-    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, guarded, &mut write) };
+    let asked = match write(chunk, facts, Left::default()) {
+        Err(Stop::Asks(asked)) => asked,
+        done => return mended(chunk, done, guarded, &mut write),
+    };
     // It asks what the code itself answers, so once more without these questions,
     // or with them if that leads nowhere.
-    let mut before = input::settle(chunk, kept);
-    chunk.settled = true;
-    let done = again(chunk, Vec::new(), &mut write);
+    let (mut before, left) = asked.settled(chunk);
+    let done = again(chunk, Vec::new(), left, &mut write);
     let done = mended(chunk, done, Vec::new(), &mut write);
     if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
     input::exchange(chunk, &mut before);
-    let done = again(chunk, Vec::new(), &mut write);
+    let done = again(chunk, Vec::new(), Left::default(), &mut write);
     mended(chunk, done, Vec::new(), &mut write)
 }
 
@@ -315,50 +329,65 @@ fn mended<T>(
     chunk: &mut Chunk,
     done: Result<T, Stop>,
     guarded: Vec<Guarded>,
-    write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+    write: &mut impl FnMut(&Chunk, Facts, Left) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
-    if !matches!(done, Err(Stop::Refused(..))) {
-        return done;
-    }
+    let Err(Stop::Refused(first, _)) = done else { return done };
     let settled = chunk.settled;
-    for behind in [input::Behind::Most, input::Behind::Own] {
+    let mut refused = first;
+    let mut behind = vec![input::Behind::Most; chunk.functions.len()];
+    for _ in 0..ORDERS {
         let mut guarded = guarded.clone();
-        let mut before = input::mend(chunk, &mut guarded, behind);
-        if before.is_empty() {
-            continue;
-        }
-        let mended = match again(chunk, guarded, write) {
-            Err(Stop::Asks(kept)) => {
-                let mut before = input::settle(chunk, &kept);
-                chunk.settled = true;
-                let done = again(chunk, Vec::new(), write);
-                if done.is_err() {
-                    input::exchange(chunk, &mut before);
-                    again(chunk, Vec::new(), write)
-                } else {
-                    done
+        let mut before = input::mend(chunk, &mut guarded, |id| behind[id]);
+        // As it was the first one is refused.
+        if refused != first || before.iter().any(|function| function.id == first.index()) {
+            let mended = match again(chunk, guarded, Left::default(), write) {
+                Err(Stop::Asks(asked)) => {
+                    let (mut before, left) = asked.settled(chunk);
+                    let done = again(chunk, Vec::new(), left, write);
+                    if done.is_err() {
+                        input::exchange(chunk, &mut before);
+                        again(chunk, Vec::new(), Left::default(), write)
+                    } else {
+                        done
+                    }
                 }
-            }
-            mended => mended,
-        };
-        if mended.is_ok() {
-            return mended;
+                mended => mended,
+            };
+            refused = match mended {
+                Err(Stop::Refused(id, _)) => id,
+                _ => return mended,
+            };
         }
         input::exchange(chunk, &mut before);
         chunk.settled = settled;
+        match behind[refused.index()].next() {
+            Some(next) => behind[refused.index()] = next,
+            None => break,
+        }
     }
     done
 }
 
-fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
+fn again<T>(
+    chunk: &Chunk,
+    guarded: Vec<Guarded>,
+    left: Left,
+    write: &mut impl FnMut(&Chunk, Facts, Left) -> Result<T, Stop>,
+) -> Result<T, Stop> {
     let facts = program::facts(chunk).map_err(|_| Stop::Refused(ProtoId(chunk.main as u32), Pc(0).fault("code that was put in order")))?;
-    write(chunk, Facts { guarded, ..facts })
+    write(chunk, Facts { guarded, ..facts }, left)
 }
 
 /// The source of a chunk, and [`names::Names::helped`].
-pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<(String, bool), Stop> {
+pub(in crate::engine) fn source(
+    chunk: &Chunk,
+    facts: Facts,
+    left: Left,
+    settings: &Settings,
+    work: &mut Workspace,
+) -> Result<(String, bool), Stop> {
     let program = timed(Stage::Facts, || Program::with(chunk, facts, settings.key, settings.replaceable));
-    let (tree, names) = named(&program, settings, work, None)?;
+    let (tree, names) = named(&program, left, settings, work, None)?;
     let text = timed(Stage::Print, || {
         let spelling = spelling(&program, settings, &tree, &names);
         print::print(&tree, &names, &chunk.string_table, chunk.bytes, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
@@ -372,13 +401,14 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
 pub(in crate::engine) fn seen(
     chunk: &Chunk,
     facts: Facts,
+    left: Left,
     settings: &Settings,
     brief: bool,
     work: &mut Workspace,
 ) -> Result<Seen, Stop> {
     let program = Program::with(chunk, facts, settings.key, settings.replaceable);
     let mut origins = Origins::default();
-    let (tree, names) = named(&program, settings, work, Some(&mut origins))?;
+    let (tree, names) = named(&program, left, settings, work, Some(&mut origins))?;
     let spelling = spelling(&program, settings, &tree, &names);
     let printed = print::print_seen(&tree, &names, &chunk.string_table, &spelling, settings.longest, brief);
     let (text, events) = printed.ok_or(Stop::TooLong)?;
@@ -388,12 +418,13 @@ pub(in crate::engine) fn seen(
 /// The finished program, and what everything in it is called.
 pub(in crate::engine) fn named(
     program: &Program,
+    left: Left,
     settings: &Settings,
     work: &mut Workspace,
     origins: Option<&mut Origins>,
 ) -> Result<(Tree, names::Names), Stop> {
     let reasons = origins.is_some();
-    let mut tree = tree(program, settings, work, origins)?;
+    let mut tree = tree(program, left, settings, work, origins)?;
     if let Some(table) = settings.library {
         timed(Stage::Library, || {
             library::recognize(&mut tree, &program.chunk.string_table, &work.owned, table, &mut work.library);
@@ -411,12 +442,19 @@ pub(in crate::engine) fn named(
     Ok((tree, names))
 }
 
-fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
+fn tree(
+    program: &Program,
+    mut left: Left,
+    settings: &Settings,
+    work: &mut Workspace,
+    mut origins: Option<&mut Origins>,
+) -> Result<Tree, Stop> {
     let Workspace { planner, build, tree, owned, .. } = work;
+    let built = left.built(program);
     let mut recovered = if settings.calls {
-        timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
+        timed(Stage::Calls, || calls::again(program, settings.frames, &mut planner.values, built))
     } else {
-        Default::default()
+        calls::Recovered::from(built)
     };
     let mut built = std::mem::take(&mut recovered.built);
     built.resize_with(program.protos.len(), || None);
@@ -425,28 +463,35 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         // Those get their names last.
         (0..program.chunk.private_count()).for_each(|_| tree.texts.push(""));
     }
-    std::mem::take(&mut recovered.texts).iter().for_each(|text| tree.texts.push(text));
+    recovered.texts.iter().for_each(|text| tree.texts.push(text));
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();
     // Functions know nothing of each other up to here, so those of a large
     // script are planned side by side.
-    let mut ahead = Vec::new();
+    let mut ahead = left.planned(program, &calls, &mut built);
     if schedule::workers(functions.len(), words) > 1 {
+        ahead.resize_with(functions.len(), || None);
         let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
-        ahead = schedule::functions(built.drain(..).enumerate().collect(), words, weight, |(_, (id, built))| {
-            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, built)))
+        let todo = built.drain(..).enumerate().filter(|&(id, _)| ahead[id].is_none()).collect();
+        let planned = schedule::functions(todo, words, weight, |(_, (id, built))| {
+            (id, PLANNER.with_borrow_mut(|planner| planner.plan(program, ProtoId(id as u32), &calls, built)))
         });
+        planned.into_iter().for_each(|(id, planned)| ahead[id] = Some(planned));
     }
     build.begin(program, settings.no_nan, &mut tree);
     owned.clear();
     let mut at = 0;
     while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
-        let refused = |fault: Fault| if fault.reason == ssa::ASKS { Stop::Asks(kept(program, &calls)) } else { Stop::Refused(proto, fault) };
+        let refused = |fault: Fault| Stop::Refused(proto, fault);
         // One made at two places is written at both.
         let planned = ahead.get_mut(proto.index()).and_then(Option::take);
         let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
+        if let Err(Fault { reason: ssa::ASKS, .. }) = planned {
+            built.resize_with(functions.len(), || None);
+            return Err(Stop::Asks(Asked::new(program, &calls, ahead, built, planner.settled.take())));
+        }
         let mut planned = planned.map_err(refused)?;
         let first = Local(tree.locals.len() as u32);
         let mut write = |(ir, plan): &(Box<Ir>, Box<decide::Plan>), tree: &mut Tree| {

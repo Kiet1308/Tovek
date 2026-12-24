@@ -4,7 +4,7 @@
 //! seldom, and the few are looked at here. `input` settles them then.
 
 use super::{operands::clobbered, values::*, *};
-use rustc_hash::{FxHashMap, FxHashSet};
+use rustc_hash::FxHashMap;
 use std::cell::Cell;
 
 /// A test and the one before it of the same value, if there is one.
@@ -52,6 +52,14 @@ struct Search {
     states: FxHashMap<ValueId, bool>,
     /// So many more values are looked at in this function.
     left: usize,
+    seen: Seen,
+}
+
+/// By value: the last search that came there.
+#[derive(Default)]
+pub(super) struct Seen {
+    marks: Vec<u32>,
+    turn: u32,
 }
 
 /// Where a value comes from.
@@ -106,23 +114,28 @@ impl Builder<'_, '_> {
     #[cold]
     pub(super) fn answers(&mut self) -> Asks {
         let suspects = std::mem::take(&mut self.work.suspects);
-        let mut search = Search { above: Vec::new(), states: FxHashMap::default(), left: SOME + 16 * self.ir.ops.len() };
+        let mut seen = std::mem::take(&mut self.work.sources);
+        if seen.marks.len() < self.ir.values.len() {
+            seen.marks.resize(self.ir.values.len(), 0);
+        }
+        let mut search = Search { above: Vec::new(), states: FxHashMap::default(), left: SOME + 16 * self.ir.ops.len(), seen };
         let answer = suspects.iter().map(|suspect| self.answer(suspect, &mut search)).find(|&asks| asks != Asks::Nothing);
-        self.work.suspects = suspects;
+        (self.work.suspects, self.work.sources) = (suspects, search.seen);
         answer.unwrap_or_default()
     }
 
     fn answer(&self, &Suspect { test, before }: &Suspect, search: &mut Search) -> Asks {
         let Some(op) = self.ir.ops.get(test.index()) else { return Asks::Nothing };
         let given = &Cell::new(false);
-        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, given, search));
-        let constants: Vec<Option<Known>> = constants.collect();
         // A call may have been put back in its place.
         let first = match self.ir.operands(test).first() {
             Some(&first) if JUMPS.has(op.code) || op.code == LOP_FORNPREP => first,
             _ => return Asks::Nothing,
         };
-        let asks = match (op.code, &constants[..]) {
+        let mut constants = [None; 3];
+        let operands = self.ir.operands(test).iter().zip(&mut constants);
+        operands.for_each(|(&value, constant)| *constant = self.constant(value, given, search));
+        let asks = match (op.code, &constants[..self.ir.operands(test).len()]) {
             (LOP_FORNPREP, &[Some(Known::Number(first)), Some(Known::Number(limit)), Some(Known::Number(step))]) => {
                 step > 0.0 && first > limit || step < 0.0 && first < limit
             }
@@ -155,8 +168,18 @@ impl Builder<'_, '_> {
 
     /// The constant a value is, wherever it comes from. `given`: it may be one
     /// that the function was given.
-    fn constant(&self, value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
-        let sources = self.sources(value, false, given, &mut search.left)?;
+    fn constant(&self, mut value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
+        // Most come from one place.
+        loop {
+            match self.ir.value(value).definition {
+                _ if self.is_exposed(value) => return None,
+                Definition::Parameter => return None,
+                Definition::Join { .. } => break,
+                Definition::Result(op) if self.ir.op(op).code == LOP_MOVE => value = self.ir.operands(op)[0],
+                Definition::Result(op) => return self.loaded(op, given),
+            }
+        }
+        let sources = self.sources(value, false, given, search)?;
         if let [constant] = sources.constants[..] { Some(constant) } else { None }
     }
 
@@ -164,28 +187,34 @@ impl Builder<'_, '_> {
     /// that goes round a loop.
     fn is_state(&self, value: ValueId, search: &mut Search) -> bool {
         // Most tests of a machine ask the same one.
-        *search.states.entry(value).or_insert_with(|| {
-            self.sources(value, true, &Cell::new(false), &mut search.left).is_some_and(|sources| {
-                let mut numbers = sources.constants.iter().filter(|known| matches!(known, Known::Number(_)));
-                let first = numbers.next();
-                sources.round && numbers.any(|other| Some(other) != first)
-            })
-        })
+        if let Some(&known) = search.states.get(&value) {
+            return known;
+        }
+        let is_state = self.sources(value, true, &Cell::new(false), search).is_some_and(|sources| {
+            let mut numbers = sources.constants.iter().filter(|known| matches!(known, Known::Number(_)));
+            let first = numbers.next();
+            sources.round && numbers.any(|other| Some(other) != first)
+        });
+        search.states.insert(value, is_state);
+        is_state
     }
 
     /// All constants a value can come from; none if it can be something else.
     /// `steps`: what is worked out from a value counts as the value. Without, one
     /// constant is enough.
-    fn sources(&self, value: ValueId, steps: bool, given: &Cell<bool>, left: &mut usize) -> Option<Sources> {
-        let mut seen = FxHashSet::from_iter([value]);
-        let mut open = vec![value];
+    fn sources(&self, value: ValueId, steps: bool, given: &Cell<bool>, search: &mut Search) -> Option<Sources> {
+        let Search { left, seen: Seen { marks, turn }, .. } = search;
+        *turn = turn.wrapping_add(1);
+        marks[value.index()] = *turn;
+        let (mut open, mut count) = (vec![value], 1);
         let mut sources = Sources { constants: Vec::new(), round: false };
         while let Some(value) = open.pop() {
-            if self.is_exposed(value) || seen.len() > SOME {
+            if self.is_exposed(value) || count > SOME {
                 return None;
             }
             let mut follow = |value: ValueId| {
-                if seen.insert(value) {
+                if std::mem::replace(&mut marks[value.index()], *turn) != *turn {
+                    count += 1;
                     open.push(value);
                 }
             };

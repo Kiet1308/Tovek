@@ -151,7 +151,7 @@ pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String>
         _ => "no plan".into(),
     };
     // Whatever is put in order in the chunk moves the records too. So once with them...
-    run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work)).map_err(refused)?;
+    run::in_order(&mut chunk, facts, |chunk, facts, left| run::source(chunk, facts, left, &settings, &mut work)).map_err(refused)?;
     let take = |function: &mut Function<'_>| {
         function.has_debug_info = false;
         function.debug_upvalue_name_indices.clear();
@@ -160,7 +160,7 @@ pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String>
     let recorded: Vec<Vec<DebugLocal>> = chunk.functions.iter_mut().map(take).collect();
     // ...and then without.
     let facts = facts_of(&chunk).map_err(|refused| refused.message)?;
-    let Seen { tree, names: guessed, origins, .. } = run::seen(&chunk, facts, &settings, false, &mut work).map_err(refused)?;
+    let Seen { tree, names: guessed, origins, .. } = run::seen(&chunk, facts, Default::default(), &settings, false, &mut work).map_err(refused)?;
     let names = names(&tree, &chunk, &recorded, &origins);
     Ok(Unnamed { tree, chunk, owned: origins.functions, names, guessed })
 }

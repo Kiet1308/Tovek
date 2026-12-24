@@ -781,6 +781,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 // A field gets a variable when it is stored.
                 self.take(store, op.reads.len() - 1, !op.writes.is_empty(), &mut all, &mut { nobody })?;
             }
+            if !call.known() && self.plan.stores_early(ir, &self.plan.stores[stores.range()], at - stores.start as usize) {
+                all.event(2 * store.0 + 1);
+            }
         }
         for at in stores.range() {
             let store = self.plan.stores[at];
@@ -1205,6 +1208,13 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// The same for the largest parts of an expression that were there before
     /// an event which it would now come after.
     fn split(&mut self, from: From, event: u32) -> OpId {
+        // `{ a, a }` leads to what makes `a` twice.
+        let mut parts = Vec::new();
+        self.parts(from, event, &mut parts);
+        parts.into_iter().map(|part| self.bind(part)).min().expect("one part or the whole")
+    }
+
+    fn parts(&self, from: From, event: u32, all: &mut Vec<From>) {
         let ir = self.ir;
         let end = match from {
             From::Op(maker) => match self.plan.acts[maker.index()] {
@@ -1213,9 +1223,6 @@ impl<'x, 'a> Walk<'x, 'a> {
             },
             From::Choice(choice) => ir.end(self.plan.choices[choice.index()].last),
         };
-        if 2 * end.0 < event {
-            return self.bind(from);
-        }
         let mut parts = Vec::new();
         // `x - x` reads one copy twice.
         let reads = |op: OpId, first: usize, parts: &mut Vec<From>| {
@@ -1229,6 +1236,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
         };
         match from {
+            _ if 2 * end.0 < event => {}
             From::Op(maker) => match self.plan.acts[maker.index()] {
                 Act::Literal(literal) => {
                     self.plan.literal(literal).iter().for_each(|&entry| reads(entry, 1, &mut parts))
@@ -1239,8 +1247,10 @@ impl<'x, 'a> Walk<'x, 'a> {
             From::Choice(choice) => reads(self.plan.choices[choice.index()].head, 0, &mut parts),
         }
         parts.retain(|&part| self.seen(part).first < event);
-        let first = parts.into_iter().map(|part| self.split(part, event)).min();
-        first.unwrap_or_else(|| self.bind(from))
+        if parts.is_empty() && !all.contains(&from) {
+            all.push(from);
+        }
+        parts.into_iter().for_each(|part| self.parts(part, event, all));
     }
 
     /// Give a value a variable of its own, with a statement at `at`.

@@ -138,7 +138,7 @@ impl Text<'_, '_> {
                 self.operation(OpId(op as u32), plan.ends[at as usize]);
             }
             match plan.ends[at as usize] {
-                End::Next | End::Operand | End::Header | End::Step => {}
+                End::Next | End::Gone | End::Operand | End::Header | End::Step => {}
                 End::Choose(id) => {
                     let choice = plan.choices[id.index()];
                     if !self.placed(choice.output) || choice.kind != ChoiceKind::Whole {

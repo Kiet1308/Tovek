@@ -110,6 +110,8 @@ pub(in crate::engine) struct Workspace {
     scope: Vec<VarId>,
     now: Vec<state::Slot>,
     cells: Vec<cells::Cell>,
+    /// The cells that open inside the expression at hand, with the blocks.
+    inner: Vec<(cells::Cell, u32)>,
     tokens: Vec<state::Token>,
     carried: Vec<(u32, u32)>,
     steps: Vec<groups::Step>,
@@ -286,7 +288,7 @@ impl Checker<'_, '_> {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
         emptied!(
-            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
+            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells, inner,
             tokens, carried, steps, labels, exits, through
         );
         if ir.joins as usize != ir.values.len() {
@@ -299,9 +301,14 @@ impl Checker<'_, '_> {
         }
         work.copies.extend((0..ir.values.len() as u32).map(|value| Copied { from: ValueId(value), at: OpId::NONE }));
         for (at, block) in ir.blocks.iter().enumerate().rev() {
-            work.alive[at] = if block.live { at as u32 } else { work.alive[at + 1] };
-            self.leaving += if block.live { block.out.len() as u32 } else { 0 };
-            self.live += u32::from(block.live);
+            let gone = plan.ends.get(at) == Some(&End::Gone);
+            if gone && block.lands == at as u32 {
+                return self.wrong(ir.op(OpId(block.ops.start)).pc, "statements nothing goes on to");
+            }
+            let there = block.live && !gone;
+            work.alive[at] = if there { at as u32 } else { work.alive[at + 1] };
+            self.leaving += if there { block.out.len() as u32 } else { 0 };
+            self.live += u32::from(there);
         }
         for (at, act) in plan.acts.iter().enumerate() {
             let op = &ir.ops[at];

@@ -251,10 +251,18 @@ pub(super) struct Start {
     pub sure: OnceCell<[Far; SURE]>,
     /// It reads or writes a register in the function around the helper.
     pub inner: bool,
-    /// Somebody may have written the same code twice: only between the items
-    /// of a list, where no statement can stand, it is a copy.
-    pub item: bool,
+    pub only: Only,
     class: u8,
+}
+
+/// Where alone such code is a copy, if somebody may have written it twice.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Only {
+    No,
+    /// Between the items of a list, where no statement can stand.
+    Items,
+    /// See [`Side::fills_shared`].
+    Shared,
 }
 
 impl Start {
@@ -270,7 +278,7 @@ impl Start {
             next: u64::MAX,
             sure: OnceCell::new(),
             inner: false,
-            item: false,
+            only: Only::No,
             class: LOP_NOP as u8,
         }
     }

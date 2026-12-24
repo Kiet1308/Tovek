@@ -131,6 +131,39 @@ impl Checker<'_, '_> {
         Ok(())
     }
 
+    /// Inside an expression a closure is made on some ways only: the cells that are
+    /// open where a block begins, or behind the expression without one.
+    pub(super) fn inner_cells(&mut self, block: Option<u32>) {
+        // By block, from the first of them on: whether control gets from there to
+        // the one asked for.
+        let Some(first) = self.work.inner.iter().map(|inner| inner.1).min() else { return };
+        let mut leads = vec![false; block.map_or(0, |at| (at + 1).saturating_sub(first) as usize)];
+        if let Some(there) = leads.last_mut() {
+            *there = true;
+        }
+        for at in (0..leads.len()).rev() {
+            if leads[at] {
+                for &edge in self.ir.entries(BlockId(first + at as u32)) {
+                    let source = self.ir.edges[edge.index()].source.0;
+                    if (first..first + at as u32).contains(&source) {
+                        leads[(source - first) as usize] = true;
+                    }
+                }
+            }
+        }
+        let work = &mut *self.work;
+        work.cells.retain(|cell| !work.inner.iter().any(|inner| inner.0.reg == cell.reg));
+        for &(cell, at) in &work.inner {
+            let place = work.cells.partition_point(|other| other.reg < cell.reg);
+            if (block.is_none() || leads.get((at - first) as usize) == Some(&true))
+                && work.cells.get(place).is_none_or(|other| other.reg != cell.reg)
+            {
+                work.cells.insert(place, cell);
+            }
+        }
+        self.state = NONE;
+    }
+
     pub(super) fn close_cells(&mut self, from: Reg, at: OpId) {
         while let Some(&Cell { reg, var, .. }) = self.work.cells.last()
             && reg >= from
@@ -168,6 +201,7 @@ impl Checker<'_, '_> {
                 }
                 let place = self.work.cells.partition_point(|cell| cell.reg < reg);
                 self.work.cells.insert(place, Cell { reg, var, owed: 0 });
+                self.work.inner.push((Cell { reg, var, owed: 0 }, self.ir.op(at).block.0));
                 self.state = NONE;
                 Ok(())
             }

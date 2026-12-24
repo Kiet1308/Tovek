@@ -19,9 +19,9 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
     let guess = mode == "guess";
     let settings = super::build::settings(if guess { "misread" } else { mode }, "misread", job)?;
     Some(job.input(|VerifiedChunk { mut chunk, facts }| {
-        let found = run::in_order(&mut chunk, facts, |chunk, facts| {
+        let found = run::in_order(&mut chunk, facts, |chunk, facts, left| {
             let program = Program::with(chunk, facts, settings.key, false);
-            let (tree, names) = run::named(&program, &settings, &mut Workspace::default(), None)?;
+            let (tree, names) = run::named(&program, left, &settings, &mut Workspace::default(), None)?;
             if guess {
                 return Ok(Ok(guesses(tree, chunk)));
             }

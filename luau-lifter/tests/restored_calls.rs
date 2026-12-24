@@ -409,3 +409,28 @@ fn what_a_copy_gives_back_may_be_read_by_nothing_behind_it() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("\twhile true do\n\t\tp3 = get() == 3 -- inferred equivalent call\n\tend\n"), "{source}");
 }
+
+/// Luau makes the table of `x = { .. }` elsewhere and moves it. One that is made in
+/// a variable closures share comes from the code of a function, and they see it
+/// before it is full: no constructor does that. Built with `luau-compile --binary
+/// -O2 -g0`.
+#[test]
+fn a_table_that_closures_see_while_it_fills_is_that_of_a_call() {
+    let bytecode = include_bytes!("fixtures/table_seen_while_it_fills.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert_eq!(source.matches(" -- inferred equivalent call\n").count(), 1, "{source}");
+    assert!(source.contains("\t\tresult = fn(nil) -- inferred equivalent call\n"), "{source}");
+    let mut request = luau_lifter::engine::Request::new(bytecode, 1);
+    request.settings.frames = luau_lifter::engine::CallFrames::Preserve;
+    let source = request.execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source;
+    assert!(source.contains("\t\tresult = {}\n\t\tresult[1] = nil\n\t\tresult[2] = nil + 1\n\t\tresult.k = nil\n"), "{source}");
+}
+
+/// A copy that calls a variable closures share, right behind an `if` that stores in
+/// it: what meets there is no value of the function, since nothing reads it.
+#[test]
+fn a_copy_may_call_what_nothing_reads_by_itself() {
+    let bytecode = include_bytes!("fixtures/copy_that_calls_what_is_joined.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tend\n\t\tgive() -- inferred equivalent call\n\t\treturn give\n"), "{source}");
+}

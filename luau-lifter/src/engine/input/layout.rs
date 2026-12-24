@@ -9,7 +9,7 @@
 
 mod entries;
 
-use super::{Before, Guarded, exchange};
+use super::{Before, Guarded, exchange, settle::Regs};
 use crate::{
     deserializer::chunk::Chunk,
     instruction::Word,
@@ -21,21 +21,39 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 pub(super) const NONE: u32 = u32::MAX;
 
 /// What tells where a program goes on behind a loop: of what leaves it the most
-/// lead there, or some of it right from the loop and not from one inside. The
-/// blocks do not say which it was, but only one may leave every variable where it
-/// is read.
+/// lead there, or some of it right from the loop and not from one inside, or its
+/// condition at the end or at the start. The blocks do not say which it was, but
+/// only one may leave every variable where it is read.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub(in crate::engine) enum Behind {
     Most,
     Own,
+    Until,
+    While,
+}
+
+impl Behind {
+    /// What to try once one did not do.
+    pub fn next(self) -> Option<Self> {
+        match self {
+            Self::Most => Some(Self::Own),
+            Self::Own => Some(Self::Until),
+            Self::Until => Some(Self::While),
+            Self::While => None,
+        }
+    }
 }
 
 /// Put the blocks of a chunk in order, with the calls in them that were
-/// `guarded`. The functions that changed, as they were.
-pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guarded>, behind: Behind) -> Vec<Before<'a>> {
+/// `guarded`. The functions that changed, as they were. `behind`: by function.
+pub(in crate::engine) fn mend<'a>(
+    chunk: &mut Chunk<'a>,
+    guarded: &mut Vec<Guarded>,
+    behind: impl Fn(usize) -> Behind,
+) -> Vec<Before<'a>> {
     let mut before = Vec::new();
     for (id, function) in chunk.functions.iter().enumerate() {
-        let laid = Blocks::split(&function.instructions).and_then(|blocks| blocks.laid(behind));
+        let laid = Blocks::split(&function.instructions).and_then(|blocks| blocks.laid(behind(id)));
         let Some((instructions, from)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
         if guarded.iter().any(|call| call.caller == id) {
             let calls: FxHashMap<u32, Guarded> = guarded.extract_if(.., |call| call.caller == id).map(|call| (call.pc as u32, call)).collect();
@@ -93,6 +111,11 @@ fn turned(code: OpCode) -> Option<OpCode> {
         LOP_JUMPXEQKNIL | LOP_JUMPXEQKB | LOP_JUMPXEQKN | LOP_JUMPXEQKS => code,
         _ => return None,
     })
+}
+
+/// Whether a closure shares a variable from here on, with the function or others.
+fn shares(word: &Word) -> bool {
+    word.code == LOP_CAPTURE && word.a == 1
 }
 
 /// Where the jump of an operation goes: never into another one.
@@ -251,17 +274,27 @@ impl<'c> Blocks<'c> {
         let mut paired = vec![false; self.all.len()];
         for at in 0..self.all.len() {
             let Exit::Enter { word: head, body: first, step, out: skipped } = self.all[at].exit else { continue };
-            let step = if step == NONE { *steps.get(&(head.a, first))? } else { step };
+            let step = match steps.get(&(head.a, first)) {
+                _ if step != NONE => step,
+                Some(&step) => step,
+                // It would jump to where a body ends that is only a `return`.
+                None => (0..paired.len()).find(|&at| !paired[at] && match self.all[at].exit {
+                    Exit::Step { word, body, out } => {
+                        word.code == LOP_FORNLOOP && word.a == head.a && self.is_same(body, first) && self.is_same(out, skipped)
+                    }
+                    _ => false,
+                })? as u32,
+            };
             let Block { start, end, exit: Exit::Step { word, body, out } } = self.all[step as usize] else { return None };
             let fits = match head.code {
-                LOP_FORNPREP => word.code == LOP_FORNLOOP && body == first && self.is_same(out, skipped),
+                LOP_FORNPREP => word.code == LOP_FORNLOOP && self.is_same(body, first) && self.is_same(out, skipped),
                 _ => word.code == LOP_FORGLOOP && start == end,
             };
             if !fits || word.a != head.a || std::mem::replace(&mut paired[step as usize], true) {
                 return None;
             }
             let top = self.all.len() as u32;
-            self.all.push(Block { start: 0, end: 0, exit: Exit::Goto(body) });
+            self.all.push(Block { start: 0, end: 0, exit: Exit::Goto(if first == NONE { body } else { first }) });
             self.all[at].exit = Exit::Enter { word: head, body: top, step, out };
             self.all[step as usize].exit = Exit::Step { word, body: top, out };
         }
@@ -271,11 +304,15 @@ impl<'c> Blocks<'c> {
     /// Whether two blocks are one, or both the same `return`: Luau has one for
     /// each jump that would go to it.
     fn is_same(&self, a: u32, b: u32) -> bool {
-        let given = |at: u32| match self.all[at as usize] {
-            Block { start, end, exit: Exit::Leave } if start == end => Some(self.code[end as usize]),
+        a == b || self.given(a).is_some() && self.given(a) == self.given(b)
+    }
+
+    /// The `return` that is all there is in a block.
+    fn given(&self, at: u32) -> Option<Word> {
+        match self.all[at as usize] {
+            Block { start, end, exit: Exit::Leave } if start == end => self.code.get(end as usize).copied(),
             _ => None,
-        };
-        a == b || given(a).is_some() && given(a) == given(b)
+        }
     }
 
     /// Where control goes behind a block: what is nearest to it comes last.
@@ -372,9 +409,13 @@ impl<'c> Blocks<'c> {
                         last.c = 1;
                     }
                 }
-                Exit::Goto(_) | Exit::Leave => {
-                    if exit == Exit::Leave {
-                        out.push(*self.code.get(end as usize)?);
+                Exit::Goto(_) => {}
+                Exit::Leave => {
+                    let word = *self.code.get(end as usize)?;
+                    // `return a or b`: what stood between the two was never run.
+                    let same = |next: u32| self.given(next) == Some(word);
+                    if word.b == 1 || !next.is_some_and(same) {
+                        out.push(word);
                     }
                 }
                 Exit::Test { word, taken, next: on } => {
@@ -452,6 +493,8 @@ struct Flow {
     /// Every `for` whose body always leaves it on its first turn, by the block
     /// in front of the body, and the end that nothing leads to.
     once: Vec<(u32, u32)>,
+    /// By block: the block in front of the innermost body of such a `for` it is in.
+    body: Vec<u32>,
 }
 
 impl Flow {
@@ -465,6 +508,7 @@ impl Flow {
             into: vec![Vec::new(); count],
             inside: vec![NONE; count],
             back: vec![NONE; count],
+            body: vec![NONE; count],
             once: Vec::new(),
         };
         // Down the ways, the farther one first: the nearer one comes right
@@ -493,9 +537,13 @@ impl Flow {
         }
         this.find_above();
         for &at in &this.order {
+            if this.body[at as usize] == NONE {
+                this.body[at as usize] = this.body[this.above[at as usize] as usize];
+            }
             if let Exit::Enter { body, step, .. } = blocks.all[at as usize].exit
                 && this.place[step as usize] == NONE
             {
+                this.body[body as usize] = body;
                 this.once.push((body, step));
             }
         }
@@ -602,34 +650,62 @@ impl Flow {
     /// out leads there, and at the block that most of them lead to. Of those
     /// rather right from this loop and not from one inside, at something else than
     /// a `return`, and from the condition of the loop; and the first.
-    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32], behind: Behind) -> u32 {
+    /// `arms`: by block the innermost loop it stands in and never comes back to.
+    /// `held`: whether a variable of the loop has not ended where a block begins.
+    fn follow(
+        &self,
+        blocks: &Blocks<'_>,
+        head: u32,
+        exits: &[u32],
+        (lone, arms): (&[u32], &[u32]),
+        held: impl Fn(u32) -> bool,
+        behind: Behind,
+    ) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
             return out;
         }
-        if exits.len() < 2 {
-            return exits.first().copied().unwrap_or(NONE);
+        let within = |from: u32| {
+            let body = self.body[from as usize];
+            arms[from as usize] != NONE || body != NONE && self.is_above(head, body)
+        };
+        let leaves = |at: u32| self.into[at as usize].iter().any(|&from| self.loop_of(from) == head && !within(from));
+        // What only leaves loops inside this one leaves the function too.
+        if !exits.iter().any(|&exit| leaves(exit)) {
+            return NONE;
         }
+        if let [exit] = *exits
+            && !held(exit)
+        {
+            return exit;
+        }
+        // What closures share ends right in front of the jump back.
+        let ends_turn = |at: u32| match blocks.all.get(at as usize) {
+            Some(&Block { start, end: last, exit: Exit::Goto(to) }) if to == end => {
+                blocks.code[start as usize..last as usize].iter().all(|word| word.code == LOP_CLOSEUPVALS)
+            }
+            _ => at == end,
+        };
         // The condition of a `while` or `until`.
-        let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
-        let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
+        let is_last = |from: u32| self.is_in(head, from) && blocks.ways(from).into_iter().any(ends_turn);
         let around = self.inside[head as usize];
         let mut best = ((false, 0, 0, false, false), Reverse(NONE));
         let mut look = |at: u32, ways: u64| {
-            if lone[at as usize] != NONE {
+            if lone[at as usize] != NONE || held(at) {
                 return;
             }
             let from = &self.into[at as usize];
             let returns = matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
-            let own = u32::from(from.iter().any(|&from| self.loop_of(from) == head && !within(from)));
-            let (first, second) = if behind == Behind::Most { (ways.count_ones(), own) } else { (own, ways.count_ones()) };
-            let this = (
-                around == NONE || self.is_in(around, at),
-                first,
-                second,
-                !returns,
-                from.iter().any(|&from| is_test(from)),
-            );
+            let own = u32::from(leaves(at));
+            let until = from.iter().any(|&from| is_last(from));
+            let test = until || from.contains(&head);
+            let (first, second) = match behind {
+                Behind::Most => (ways.count_ones(), own),
+                Behind::Own => (own, ways.count_ones()),
+                Behind::Until => (until.into(), ways.count_ones()),
+                Behind::While => (from.contains(&head).into(), ways.count_ones()),
+            };
+            let this = (around == NONE || self.is_in(around, at), first, second, !returns, test);
             best = best.max((this, Reverse(self.place[at as usize])));
         };
         let mut reach: FxHashMap<u32, u64> = FxHashMap::default();
@@ -649,7 +725,7 @@ impl Flow {
             let ways = reach[&at];
             look(at, ways);
             // All that is left goes through here.
-            if next.is_empty() {
+            if next.is_empty() && !held(at) {
                 break;
             }
             for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
@@ -660,6 +736,34 @@ impl Flow {
             }
         }
         self.order.get(best.1.0 as usize).copied().unwrap_or(NONE)
+    }
+
+    /// By block the registers whose variables closures share where it begins.
+    fn open(&self, blocks: &Blocks<'_>) -> Vec<Regs> {
+        let mut open = vec![Regs::default(); blocks.all.len()];
+        if !blocks.code.iter().any(shares) {
+            return open;
+        }
+        let mut more = true;
+        while more {
+            more = false;
+            for &at in &self.order {
+                let mut now = open[at as usize];
+                let Block { start, end, .. } = blocks.all[at as usize];
+                for word in &blocks.code[start as usize..end as usize] {
+                    match word.code {
+                        LOP_CAPTURE if shares(word) => now.add(word.b.into()),
+                        LOP_CLOSEUPVALS => now = now.without(Regs::run(word.a.into(), 256)),
+                        _ => {}
+                    }
+                }
+                for to in blocks.ways(at).into_iter().filter(|&to| to != NONE) {
+                    let there = open[to as usize].with(now);
+                    more |= std::mem::replace(&mut open[to as usize], there) != there;
+                }
+            }
+        }
+        open
     }
 
     /// The blocks as Luau has them: each behind all that lead to it, and of
@@ -686,8 +790,43 @@ impl Flow {
                 wait(out, step);
             }
         }
-        for (head, exits) in self.exits(blocks) {
-            let next = self.follow(blocks, head, &exits, &lone, behind);
+        // Where a body goes that others get to as well is behind its loop.
+        for &at in &self.order {
+            for to in blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)) {
+                let mut body = self.body[at as usize];
+                while body != NONE && !self.is_above(body, to) {
+                    wait(to, lone[body as usize]);
+                    body = self.body[self.above[body as usize] as usize];
+                }
+            }
+        }
+        let mut arms = vec![NONE; count];
+        let open = self.open(blocks);
+        // By loop: the registers whose variables closures take in it.
+        let mut shared: FxHashMap<u32, Regs> = FxHashMap::default();
+        for &at in &self.order {
+            let Block { start, end, .. } = blocks.all[at as usize];
+            for word in blocks.code[start as usize..end as usize].iter().filter(|word| shares(word)) {
+                let mut lasting = self.loop_of(at);
+                while lasting != NONE {
+                    shared.entry(lasting).or_default().add(word.b.into());
+                    lasting = self.inside[lasting as usize];
+                }
+            }
+        }
+        // Inner loops first: what stands in an arm of one is not of those around it.
+        let mut loops: Vec<(u32, Vec<u32>)> = self.exits(blocks).into_iter().collect();
+        loops.sort_unstable_by_key(|(head, _)| Reverse(self.place[*head as usize]));
+        for (head, exits) in loops {
+            // What a turn leaves open is not a variable of the loop. Those of a
+            // `repeat` end right behind it.
+            let own = shared.get(&head).map(|own| own.without(open[head as usize]));
+            let ends = |at: u32| match blocks.code.get(blocks.all[at as usize].start as usize) {
+                Some(&Word { code: LOP_CLOSEUPVALS, a, .. }) => Regs::run(a.into(), 256),
+                _ => Regs::default(),
+            };
+            let held = |at: u32| own.is_some_and(|own| own != own.without(open[at as usize].without(ends(at))));
+            let next = self.follow(blocks, head, &exits, (&lone, &arms), held, behind);
             follow[head as usize] = next;
             // An arm that leaves it stands in the loop as far as nothing else
             // leads there.
@@ -701,6 +840,9 @@ impl Flow {
                 if at == next || !self.is_above(head, at) {
                     wait(at, self.back[head as usize]);
                 } else {
+                    if arms[at as usize] == NONE {
+                        arms[at as usize] = head;
+                    }
                     open.extend(blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)));
                 }
             }
@@ -783,7 +925,7 @@ mod tests {
         };
         let before = calls(&chunk);
         let mut known = before.clone();
-        assert!(!mend(&mut chunk, &mut known, Behind::Most).is_empty());
+        assert!(!mend(&mut chunk, &mut known, |_| Behind::Most).is_empty());
         assert_ne!(known, before);
         assert_eq!(known, calls(&chunk));
     }

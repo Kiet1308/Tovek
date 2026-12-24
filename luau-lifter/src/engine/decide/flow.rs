@@ -54,6 +54,8 @@ pub(in crate::engine) struct Workspace {
     skipped: Vec<tail::Skipped>,
     /// Where an `else` would begin that something in the arm above jumps into.
     flat: Vec<u32>,
+    /// See [`End::Gone`].
+    said: Vec<u32>,
     again: bool,
 }
 

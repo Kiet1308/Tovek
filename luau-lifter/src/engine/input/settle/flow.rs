@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 
 /// A set of registers.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub(super) struct Regs([u64; 4]);
+pub(in crate::engine::input) struct Regs([u64; 4]);
 
 impl Regs {
     pub fn has(&self, reg: usize) -> bool {
@@ -16,6 +16,17 @@ impl Regs {
 
     pub fn add(&mut self, reg: usize) {
         self.0[reg / 64] |= 1 << (reg % 64);
+    }
+
+    fn remove(&mut self, reg: usize) {
+        self.0[reg / 64] &= !(1 << (reg % 64));
+    }
+
+    /// Those from one up to another.
+    pub fn run(from: usize, end: usize) -> Self {
+        let mut regs = Self::default();
+        (from..end.min(REGISTERS)).for_each(|reg| regs.add(reg));
+        regs
     }
 
     pub fn with(self, other: Self) -> Self {
@@ -82,9 +93,8 @@ pub(super) struct Body<'c, 'a> {
     loose: Regs,
 }
 
-/// Where control goes on from a block, and with what in the registers; none for
-/// a way it never takes.
-type Ways<'a> = [Option<(u32, Vec<Fact<'a>>)>; 2];
+/// What a test tells of two registers, or of one.
+type Told<'a> = [(Option<u8>, Fact<'a>); 2];
 
 impl<'c, 'a> Body<'c, 'a> {
     /// `stores`: whether a function may store in an upvalue, by itself or through
@@ -147,6 +157,16 @@ impl<'c, 'a> Body<'c, 'a> {
             LOP_NOT => env[b].turned(),
             LOP_AND | LOP_OR => env[b].chosen(word.code == LOP_OR, env[c]),
             LOP_ANDK | LOP_ORK => env[b].chosen(word.code == LOP_ORK, self.constant(c)),
+            LOP_SETGLOBAL | LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUDATAKS => return Some(()),
+            LOP_GETGLOBAL | LOP_GETIMPORT | LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN | LOP_GETUDATAKS | LOP_CONCAT => Fact::ANY,
+            LOP_CALL | LOP_CALLFB => {
+                env[a..].fill(Fact::ANY);
+                return Some(());
+            }
+            LOP_NAMECALL | LOP_NAMECALLUDATA => {
+                env.get_mut(a..a + 2)?.fill(Fact::ANY);
+                return Some(());
+            }
             LOP_GETVARARGS => {
                 let end = if b == 0 { env.len() } else { a + b - 1 };
                 env[a..end].fill(Fact::ANY);
@@ -195,11 +215,7 @@ impl<'c, 'a> Body<'c, 'a> {
                 regs.add(reg.into());
                 regs
             };
-            let run = |from: usize, end: usize| {
-                let mut regs = none;
-                (from..end.min(REGISTERS)).for_each(|reg| regs.add(reg));
-                regs
-            };
+            let run = Regs::run;
             let next = pc as u32 + 1 + u32::from(word.code.has_aux());
             let plain = Use { reads: none, writes: none, frees: none, ways: [next, NONE] };
             if gone.get(pc) == Some(&true) {
@@ -266,7 +282,7 @@ impl<'c, 'a> Body<'c, 'a> {
     }
 
     /// The two values a test compares, with their registers; none for one of truth.
-    pub fn tested(&self, word: Word, env: &[Fact<'a>]) -> Option<[(Option<u8>, Fact<'a>); 2]> {
+    pub fn tested(&self, word: Word, env: &[Fact<'a>]) -> Option<Told<'a>> {
         let reg = |reg: u8| (Some(reg), env[usize::from(reg)]);
         let fixed = |value: Value<'a>| (None, Fact::of(value));
         Some(match word.code {
@@ -280,6 +296,15 @@ impl<'c, 'a> Body<'c, 'a> {
 
     /// Both ways of a test with what is known on them: first if it holds.
     pub fn test(&self, word: Word, env: &[Fact<'a>]) -> [Option<Vec<Fact<'a>>>; 2] {
+        self.tells(word, env).map(|told| {
+            let mut env = env.to_vec();
+            told?.into_iter().for_each(|(reg, fact)| if let Some(reg) = reg { env[usize::from(reg)] = fact });
+            Some(env)
+        })
+    }
+
+    /// What a test tells if it holds, and if not; none if it never does that.
+    fn tells(&self, word: Word, env: &[Fact<'a>]) -> [Option<Told<'a>>; 2] {
         let compared_as = plain(word.code);
         let sides = self.tested(word, env);
         let outcome = match sides {
@@ -288,7 +313,6 @@ impl<'c, 'a> Body<'c, 'a> {
         };
         [true, false].map(|holds| {
             (outcome != Some(!holds)).then(|| {
-                let mut env = env.to_vec();
                 let told = match sides {
                     None => [(Some(word.a), env[usize::from(word.a)].tested(holds)), (None, Fact::ANY)],
                     Some([(first, left), (second, right)]) => {
@@ -296,12 +320,7 @@ impl<'c, 'a> Body<'c, 'a> {
                         [(first, left), (second, right)]
                     }
                 };
-                for (reg, fact) in told {
-                    if let Some(reg) = reg.filter(|&reg| !self.loose.has(reg.into())) {
-                        env[usize::from(reg)] = fact;
-                    }
-                }
-                env
+                told.map(|(reg, fact)| (reg.filter(|&reg| !self.loose.has(reg.into())), fact))
             })
         })
     }
@@ -314,39 +333,53 @@ impl<'c, 'a> Body<'c, 'a> {
         (step != 0.0).then_some(if step > 0.0 { first <= limit } else { limit <= first })
     }
 
-    /// `open`: what a test asks is not looked at.
-    fn leave(&self, exit: Exit, env: Vec<Fact<'a>>, open: bool) -> Ways<'a> {
-        let turn = |head: Word, more: usize| {
-            let mut env = env.clone();
+    /// Calls `go` with every way control may take from a block: its place in the
+    /// exit, where it leads, and what is known there. `env`: what is known at the end
+    /// of the block; of no use behind that. `open`: what a test asks is not looked at.
+    fn leave(&self, exit: Exit, env: &mut [Fact<'a>], open: bool, mut go: impl FnMut(usize, u32, &mut [Fact<'a>])) {
+        let turn = |env: &mut [Fact<'a>], head: Word, more: usize| {
             let first = usize::from(head.a);
             let end = first.saturating_add(3).saturating_add(more).min(env.len());
             env[first..end].fill(Fact::ANY);
-            env
         };
         match exit {
-            Exit::Goto(to) => [Some((to, env)), None],
-            Exit::Test { taken, next, .. } if open => [Some((taken, env.clone())), Some((next, env))],
+            Exit::Goto(to) => go(0, to, env),
+            Exit::Test { taken, next, .. } if open => {
+                go(0, taken, env);
+                go(1, next, env);
+            }
             Exit::Test { word, taken, next } => {
-                let mut ways = self.test(word, &env);
+                let mut ways = self.tells(word, env);
                 // Whether it jumps if it holds.
                 if !jumps_if_true(word) {
                     ways.reverse();
                 }
-                let [jumps, goes] = ways;
-                [jumps.map(|env| (taken, env)), goes.map(|env| (next, env))]
+                for (side, (told, to)) in ways.into_iter().zip([taken, next]).enumerate() {
+                    let Some(told) = told else { continue };
+                    let before = told.map(|(reg, fact)| reg.map(|reg| (reg, std::mem::replace(&mut env[usize::from(reg)], fact))));
+                    go(side, to, env);
+                    before.into_iter().rev().flatten().for_each(|(reg, fact)| env[usize::from(reg)] = fact);
+                }
             }
-            Exit::Enter { word, body, step, .. } if body == NONE => [Some((step, turn(word, 0))), None],
+            Exit::Enter { word, body, step, .. } if body == NONE => {
+                turn(env, word, 0);
+                go(0, step, env);
+            }
             Exit::Enter { word, body, out, .. } => {
-                let enters = open || self.enters(word, &env) != Some(false);
-                [enters.then(|| (body, turn(word, 0))), Some((out, turn(word, 0)))]
+                let enters = open || self.enters(word, env) != Some(false);
+                turn(env, word, 0);
+                if enters {
+                    go(0, body, env);
+                }
+                go(1, out, env);
             }
             Exit::Step { word, body, out } => {
                 // The function that is called has its registers there.
-                let more = if word.code == LOP_FORGLOOP { REGISTERS } else { 0 };
-                let env = turn(word, more);
-                [Some((body, env.clone())), Some((out, env))]
+                turn(env, word, if word.code == LOP_FORGLOOP { REGISTERS } else { 0 });
+                go(0, body, env);
+                go(1, out, env);
             }
-            Exit::Leave => [None, None],
+            Exit::Leave => {}
         }
     }
 }
@@ -372,8 +405,9 @@ pub(super) fn jumps_if_true(word: Word) -> bool {
 /// A block, once for each set of numbers that tell states apart.
 pub(super) struct Node<'a> {
     pub block: u32,
-    /// What is known where it begins.
+    /// What is known where it begins, and of which registers: of few.
     env: Vec<Fact<'a>>,
+    some: Regs,
     /// Of its exit, in the order of its fields.
     pub ways: [u32; 2],
     /// Control gets there.
@@ -391,47 +425,64 @@ impl<'a> Flow<'a> {
     pub fn run(body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: &[bool], states: &[u8], live: &[Regs]) -> Option<Self> {
         let size = body.size();
         let most = body.most(blocks);
-        let mut nodes = vec![Node { block: 0, env: vec![Fact::ANY; size], ways: [NONE; 2], live: false }];
+        let mut nodes = vec![Node { block: 0, env: vec![Fact::ANY; size], some: Regs::default(), ways: [NONE; 2], live: false }];
+        // By block, or by block and states.
+        let mut first = vec![NONE; blocks.all.len()];
+        first[0] = 0;
         let mut known: FxHashMap<(u32, Vec<Option<Value<'a>>>), u32> = FxHashMap::default();
         known.insert((0, vec![None; states.len()]), 0);
         let mut copies = vec![0; blocks.all.len()];
         // In the order of the code: what comes in is known before a block then.
         let mut waiting = BTreeSet::from([(0, 0)]);
+        let (mut env, mut too_many) = (Vec::with_capacity(size), false);
         while let Some((_, at)) = waiting.pop_first() {
-            let node = &nodes[at as usize];
-            let ways = node.leave(body, blocks, open[node.block as usize])?;
-            nodes[at as usize].ways = [NONE; 2];
-            for (side, way) in ways.into_iter().enumerate() {
-                let Some((block, mut env)) = way else { continue };
-                let key: Vec<_> = states.iter().map(|&state| {
-                    let state = usize::from(state);
-                    if !live[block as usize].has(state) {
-                        env[state] = Fact::ANY;
-                    }
-                    env[state].known()
-                }).collect();
+            let node = &mut nodes[at as usize];
+            node.ways = [NONE; 2];
+            env.clear();
+            env.extend_from_slice(&node.env);
+            let block = node.block as usize;
+            body.run(blocks, blocks.all[block], &mut env)?;
+            body.leave(blocks.all[block].exit, &mut env, open[block], |side, block, env| {
+                let kept: Vec<Fact<'a>> = states.iter().map(|&state| env[usize::from(state)]).collect();
+                for state in states.iter().map(|&state| usize::from(state)).filter(|&state| !live[block as usize].has(state)) {
+                    env[state] = Fact::ANY;
+                }
                 let new = nodes.len() as u32;
-                let to = *known.entry((block, key)).or_insert(new);
+                let to = match states {
+                    [] => &mut first[block as usize],
+                    _ => known.entry((block, states.iter().map(|&state| env[usize::from(state)].known()).collect())).or_insert(NONE),
+                };
+                if *to == NONE {
+                    *to = new;
+                }
+                let to = *to;
                 nodes[at as usize].ways[side] = to;
                 if to == new {
                     copies[block as usize] += 1;
                     // A state has a block of its own, so these are none.
-                    if nodes.len() == most || copies[block as usize] > blocks.all.len() {
-                        return None;
-                    }
-                    nodes.push(Node { block, env, ways: [NONE; 2], live: false });
+                    too_many |= nodes.len() == most || copies[block as usize] > blocks.all.len();
+                    let mut some = Regs::default();
+                    env.iter().enumerate().filter(|(_, fact)| **fact != Fact::ANY).for_each(|(reg, _)| some.add(reg));
+                    nodes.push(Node { block, env: env.to_vec(), some, ways: [NONE; 2], live: false });
                     waiting.insert((block, new));
-                    continue;
+                } else {
+                    let mut more = false;
+                    let node = &mut nodes[to as usize];
+                    for reg in node.some.below(size) {
+                        let met = node.env[reg].meet(env[reg]);
+                        more |= std::mem::replace(&mut node.env[reg], met) != met;
+                        if met == Fact::ANY {
+                            node.some.remove(reg);
+                        }
+                    }
+                    if more {
+                        waiting.insert((block, to));
+                    }
                 }
-                let there = &mut nodes[to as usize].env;
-                let mut more = false;
-                for (old, new) in there.iter_mut().zip(env) {
-                    let met = old.meet(new);
-                    more |= std::mem::replace(old, met) != met;
-                }
-                if more {
-                    waiting.insert((block, to));
-                }
+                states.iter().zip(kept).for_each(|(&state, fact)| env[usize::from(state)] = fact);
+            });
+            if too_many {
+                return None;
             }
         }
         let mut open = vec![0_u32];
@@ -511,13 +562,11 @@ impl<'a> Node<'a> {
         env[usize::from(reg)] = value.map_or(Fact::ANY, Fact::of);
         let block = blocks.all[self.block as usize];
         let known = body.run(blocks, block, &mut env).is_some();
-        let ways = body.leave(block.exit, env, !known);
-        let held = move |env: &[Fact<'a>]| env[usize::from(reg)].known().filter(|_| known);
-        ways.into_iter().zip(self.ways).filter(|&(_, way)| way != NONE).filter_map(move |(way, _)| way.map(|(to, env)| (to, held(&env))))
-    }
-
-    fn leave(&self, body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: bool) -> Option<Ways<'a>> {
-        Some(body.leave(blocks.all[self.block as usize].exit, self.end(body, blocks)?, open))
+        let mut ways = [None; 2];
+        body.leave(block.exit, &mut env, !known, |side, to, env| {
+            ways[side] = Some((to, env[usize::from(reg)].known().filter(|_| known))).filter(|_| self.ways[side] != NONE);
+        });
+        ways.into_iter().flatten()
     }
 
     /// Whether its exit goes one way only that has two.

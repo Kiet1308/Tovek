@@ -33,6 +33,15 @@ fn locals_of_many_names_keep_their_names_in_do_blocks() {
     assert!(source.contains("\ndo\n\tlocal item1 = f(1)\n\tt[1] = g(1) + item1\nend\n"), "{source}");
 }
 
+/// `local kept, short = make()` with two blocks of 120 locals below: no block can
+/// begin at the second name of a statement and leave the first outside.
+#[test]
+fn a_block_takes_all_a_statement_declares() {
+    let source = decompile(include_bytes!("fixtures/results_above_many_locals.luaubc"));
+    assert!(source.contains("local v, v2 = make()\nprint(v2)\n\ndo\n\tlocal result = make()\n"), "{source}");
+    assert!(source.ends_with("end\n\nprint(v)"), "{source}");
+}
+
 #[test]
 fn retry_analysis_is_deterministic_and_does_not_leak_between_calls() {
     let options = luau_lifter::DecompileOptions {

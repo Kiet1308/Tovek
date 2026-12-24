@@ -4,7 +4,7 @@
 //! holds another variable.
 
 use super::{Operands, webs::Webs};
-use crate::engine::ssa::*;
+use crate::{engine::ssa::*, op_code::OpCode::*};
 
 #[derive(Default)]
 pub(super) struct Cells {
@@ -15,13 +15,16 @@ pub(super) struct Cells {
     /// (a value of it, first block of the loop): all turns of the loop share
     /// the cell, so the variable is declared above.
     pub kept: Vec<(ValueId, BlockId)>,
+    /// Operations that make a table right in a cell that is open.
+    pub tables: Vec<OpId>,
 }
 
 /// Mark what is in a cell, and join the values of each.
 pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells: &mut Cells) {
-    let Cells { regs, open, kept } = cells;
+    let Cells { regs, open, kept, tables } = cells;
     regs.clear();
     kept.clear();
+    tables.clear();
     regs.extend(ir.captures.iter().filter_map(|capture| match *capture {
         Capture::Shared(value) => Some(ir.value(value).reg),
         _ => None,
@@ -73,7 +76,7 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
                     enter(&mut now[place], join, webs);
                 }
             }
-            for op in &ir.ops[block.ops.range()] {
+            for (op, id) in ir.ops[block.ops.range()].iter().zip(block.ops.start..) {
                 if let Effect::Close(low) = op.effect {
                     now[regs.partition_point(|&reg| reg < low)..].fill(ValueId::NONE);
                 }
@@ -82,6 +85,9 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
                         && now[place].known()
                     {
                         enter(&mut now[place], ValueId(value as u32), webs);
+                        if matches!(op.code, LOP_NEWTABLE | LOP_DUPTABLE) {
+                            tables.push(OpId(id));
+                        }
                     }
                 }
                 if op.closure.known() {

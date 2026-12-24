@@ -390,7 +390,7 @@
           "benchmarks/FairComparison.bench/UltraJanitor18/init.luau": ["unknown", "unknown", "unknown"],
           "benchmarks/FairComparison.bench/init.luau": ["unknown", "unknown", "unknown"],
           "benchmarks/UnfairComparison.bench/Janitor18/init.luau": ["unknown", "unknown", "unknown"],
-          "benchmarks/UnfairComparison.bench/Troveitor/init.luau": ["different", "different", "proved"],
+          "benchmarks/UnfairComparison.bench/Troveitor/init.luau": ["different", "different", "different"],
           "benchmarks/UnfairComparison.bench/init.luau": ["unknown", "unknown", "unknown"],
           "luau/run-package-tests.luau": ["unknown", "unknown", "unknown"],
           "src/__tests__/Janitor.test.luau": ["unknown", "unknown", "unknown"],

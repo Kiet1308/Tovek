@@ -105,7 +105,6 @@ impl Flow<'_, '_> {
         if first >= end {
             return None;
         }
-        self.work.reached[first as usize] = true;
         self.work.skipped.push(Skipped { around: list, first, end, next });
         self.tail(from, first, end, how)
     }

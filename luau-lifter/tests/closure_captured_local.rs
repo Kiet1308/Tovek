@@ -66,3 +66,39 @@ fn a_table_made_anew_in_a_closure_is_read_where_it_is_used() {
     assert!(out.contains("\n\t\tfn(getFloors())\n\n\t\tfor i = 1, #list do\n\t\t\tprint(list[i])\n"), "{out}");
     assert!(!out.contains(" = list\n"), "{out}");
 }
+
+/// `closure_in_a_chosen_arm`: the register of the variable is written in the arm
+/// where the closure is not made.
+#[test]
+fn a_closure_shares_a_variable_only_on_its_way() {
+    let bytecode = include_bytes!("fixtures/closure_in_a_chosen_arm.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tthen (function()\n\t\t\tv = limit\n\t\tend)(p)\n\t\telse nil\n\ttake(v2)\n"), "{source}");
+}
+
+/// `captured_target_stored_early`: what runs behind such a target gets a name first.
+/// Where nothing runs, a swap is one statement.
+#[test]
+fn a_captured_target_waits_for_no_call() {
+    let bytecode = include_bytes!("fixtures/captured_target_stored_early.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\t\tlocal difference = i - fn(v)\n\t\t\tp, v = v, difference\n"), "{source}");
+    assert!(source.contains("\tp, p2, p3 = p2, p3, p\n\tfn()\n\tp2, p = p, p2\n"), "{source}");
+}
+
+/// `zero_beside_a_minus_zero`: which literal was the variable a function takes.
+#[test]
+fn zero_is_not_the_minus_zero_a_closure_takes() {
+    let bytecode = include_bytes!("fixtures/zero_beside_a_minus_zero.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tprint(n, 0, b)\n\t\treturn v\n"), "{source}");
+}
+
+/// `one_copy_twice_in_a_table`: `{ a, a }` leads twice to the one copy that has to
+/// stand above the call.
+#[test]
+fn a_copy_read_twice_in_a_table_gets_its_name() {
+    let bytecode = include_bytes!("fixtures/one_copy_twice_in_a_table.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\tlocal v = p\n\ttake(p, { v, v })\n"), "{source}");
+}

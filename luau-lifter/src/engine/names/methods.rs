@@ -322,7 +322,7 @@ const MEMBERS: u32 = FIELDS | any(&[Kind::Receiver]);
 
 /// What Roblox calls by itself: `remote.OnServerInvoke = function(player) end`.
 /// None gets the object it is stored in.
-fn is_callback(name: &[u8]) -> bool {
+pub(super) fn is_callback(name: &[u8]) -> bool {
     matches!(
         name,
         b"OnInvoke"
@@ -443,10 +443,11 @@ impl Script {
                 _ => {}
             }
         }
-        // `event:Connect(T.m)`: it gets what the event gives.
-        for &call in &census.connections {
-            if let Some(&given) = namer.arguments(call).first()
-                && let Expr::Field { base, name } = namer.bare(given)
+        // `event:Connect(T.m)`, `remote.OnServerInvoke = T.m`: it gets what the event
+        // gives.
+        let handlers = census.connections.iter().filter_map(|&call| namer.arguments(call).first());
+        for &given in handlers.chain(&census.callbacks) {
+            if let Expr::Field { base, name } = namer.bare(given)
                 && namer.on.fields.any(name)
             {
                 self.on_others.extend(namer.path(base).map(|path| joined(path, name.0)));
@@ -732,6 +733,11 @@ impl Script {
                 match name {
                     _ if let Some(takes) = metamethod(name) => Some(takes),
                     w::new | w::New | w::create | w::Create if !by_colon => Some(false),
+                    // `function T.Kick(player) player:Kick() end`: else it never ends. An
+                    // object may have a reason to begin again.
+                    _ if !class && !private() && api::of_roblox(name) && uses.iter().any(|used| used.kind == Kind::Receiver && used.name == definition.name) => {
+                        Some(false)
+                    }
                     _ if by_colon || (class || !other) && sibling() => {
                         proven = true;
                         Some(true)

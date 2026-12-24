@@ -82,3 +82,21 @@ fn nothing_skips_the_store_that_until_reads() {
     assert!(!source.contains("continue"), "{source}");
     assert!(source.contains(" or object2.last\n\tuntil object2.closed or object == p\n"), "{source}");
 }
+
+/// `returned_from_two_loops`: behind the loops a `return` gives the same register,
+/// but not the variable of the outer one.
+#[test]
+fn a_return_of_an_outer_variable_leaves_both_loops() {
+    let bytecode = include_bytes!("fixtures/returned_from_two_loops.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\tfor i = 0, 1 do\n\t\tfor _ in items do\n\t\t\tcallback()\n\t\t\treturn i\n\t\tend\n\tend\n"), "{source}");
+    assert!(source.ends_with("\treturn true\nend"), "{source}");
+}
+
+/// `loop_left_by_its_else`: the `break` of the `else` is the test of the loop, and
+/// nothing is left of it that a flag would have to skip.
+#[test]
+fn a_break_that_the_test_says_is_nowhere_else() {
+    let source = decompile(include_bytes!("fixtures/loop_left_by_its_else.luaubc"));
+    assert!(source.ends_with("\twhile p <= 0 do\n\t\tcallback(p)\n\t\tp = 1\n\tend\nend"), "{source}");
+}
