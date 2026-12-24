@@ -93,3 +93,12 @@ fn zero_is_not_the_minus_zero_a_closure_takes() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("\t\tprint(n, 0, b)\n\t\treturn v\n"), "{source}");
 }
+
+/// `one_copy_twice_in_a_table`: `{ a, a }` leads twice to the one copy that has to
+/// stand above the call.
+#[test]
+fn a_copy_read_twice_in_a_table_gets_its_name() {
+    let bytecode = include_bytes!("fixtures/one_copy_twice_in_a_table.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\tlocal v = p\n\ttake(p, { v, v })\n"), "{source}");
+}
