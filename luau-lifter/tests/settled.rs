@@ -42,6 +42,7 @@ fn the_arms_of_a_machine_follow_each_other() {
         assert!(source.contains("\t-- never runs, left out: report(\"junk\")\n"), "{source}");
         let halves = "\tif p > 3 then\n\t\treport(\"large\")\n\t\treport(\"skip\")\n\telse\n\t\treport(\"tiny\")\n\t\tp += #list\n\tend\n\n\treport(\"end\", p)\n";
         assert!(source.contains(halves), "{source}");
+        assert!(source.contains("\tif p > 3 then\n\t\treport(\"big\")\n\telse\n\t\treport(\"small\")\n\tend\n\n\treport(\"last\", p)\n"), "{source}");
         let leaves = "\t\tlocal count2 = 0\n\t\twhile count2 < p2 do\n\t\t\tcount2 += 1\n\t\t\tif count * count2 == 6 then\n\t\t\t\treport(\"six\", count, count2)\n\t\t\t\treturn count\n\t\t\tend\n\t\tend\n\n\t\treport(\"turn\", count)\n\tuntil count == p2\n";
         assert!(source.contains(leaves), "{source}");
         assert!(source.contains("\t\t\tif p < 0 then\n\t\t\t\treport(\"below\")\n\t\t\t\tbreak\n\t\t\tend\n\n\t\t\tp -= 1\n"), "{source}");

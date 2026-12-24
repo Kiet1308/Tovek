@@ -47,7 +47,7 @@ enum Known {
 /// Where a value comes from.
 struct Sources {
     constants: Vec<Known>,
-    /// It may be what it was a turn of a loop before.
+    /// It comes from the turn of a loop before.
     round: bool,
 }
 
@@ -125,6 +125,7 @@ impl Builder<'_, '_> {
             },
             (_, [Some(_)]) => true,
             (LOP_JUMPIF | LOP_JUMPIFNOT, _) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, true),
+            (_, [None]) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, false),
             (code, [None]) => before.known() && self.is_told(test, before, above) || code == LOP_JUMPXEQKN && self.is_state(first),
             _ => false,
         };
@@ -171,13 +172,14 @@ impl Builder<'_, '_> {
             let mut follow = |value: ValueId| {
                 if seen.insert(value) {
                     open.push(value);
-                } else {
-                    sources.round = true;
                 }
             };
             match self.ir.value(value).definition {
                 Definition::Parameter => return None,
-                Definition::Join { .. } => self.ir.inputs(value).iter().for_each(|&input| follow(input)),
+                Definition::Join { block, .. } => {
+                    sources.round |= self.ir.entries(block).iter().any(|edge| self.ir.edges[edge.index()].source >= block);
+                    self.ir.inputs(value).iter().for_each(|&input| follow(input));
+                }
                 Definition::Result(op) => {
                     let code = self.ir.op(op).code;
                     if code == LOP_MOVE || steps && STEPS.has(code) {
