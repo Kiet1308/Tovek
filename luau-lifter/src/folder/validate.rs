@@ -110,7 +110,7 @@ pub fn run(
         }
     }
     let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None,
-        game: scripts.game.as_ref(), among: None, helped: Default::default() };
+        game: scripts.game.as_ref(), helped: Default::default() };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .enumerate()

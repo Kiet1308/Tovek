@@ -123,10 +123,8 @@ pub fn run_with_cache(
     if let Err(code) = made {
         return code;
     }
-    // Only what is kept beyond this run asks which scripts it was.
-    let among = (emit_upvalue_analysis || cache.is_some()).then(|| scripts.digest()).flatten();
     if let Some(cache) = &mut cache {
-        cache.among.clone_from(&among);
+        cache.among = scripts.game.as_ref().map(|game| sha256_hex(&serde_json::to_vec(game).expect("a list")));
     }
     if emit_upvalue_analysis || !work.is_empty() {
         if let Err(error) = invalidate_analysis_manifest(locked_out_root) {
@@ -155,7 +153,6 @@ pub fn run_with_cache(
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
         game: scripts.game.as_ref(),
-        among: among.as_deref(),
         helped: Default::default(),
     };
     // The size and hash of what was read of it, and how it went.
@@ -380,11 +377,6 @@ impl Scripts {
     fn take(&self, work: &[Work], index: usize) -> Script {
         let kept = self.kept[index].lock().unwrap().take();
         kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Vec::new()))
-    }
-
-    /// Of all that they tell each other.
-    fn digest(&self) -> Option<String> {
-        self.game.as_ref().map(|game| sha256_hex(&serde_json::to_vec(game).expect("a list")))
     }
 }
 

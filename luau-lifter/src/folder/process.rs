@@ -33,10 +33,8 @@ pub(super) struct Run<'a> {
     /// Where the analysis of each script goes, if it is asked for.
     pub analysis: Option<&'a Path>,
     pub cache: Option<&'a Cache>,
-    /// All the scripts, if they are those of one game, and what they are to
-    /// whoever keeps a result.
+    /// All the scripts, if they are those of one game.
     pub game: Option<&'a Game>,
-    pub among: Option<&'a str>,
     /// How many scripts others of the game gave names to.
     pub helped: AtomicUsize,
 }
@@ -244,7 +242,7 @@ pub(super) fn script(
         });
         return Done { outcome: Outcome::Ok, entry: None, unavailable, record: record(bytecode) };
     }
-    let (key, DecompileArtifact { source, upvalue_analysis, helped, .. }) = match decompile(run, work, bytecode, memo) {
+    let (key, DecompileArtifact { source, upvalue_analysis, .. }) = match decompile(run, work, bytecode, memo) {
         Ok(artifact) => artifact,
         Err(reason) => return Done::failed(reason),
     };
@@ -262,7 +260,7 @@ pub(super) fn script(
     }
     let (mut entry, mut unavailable) = (None, None);
     if let Some(root) = run.analysis {
-        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, bytecode, &source, &analysis, helped)) {
+        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, bytecode, &source, &analysis)) {
             Some(Ok(written)) => entry = Some(written),
             Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
             None => {
@@ -387,7 +385,6 @@ fn write_analysis_sidecar(
     bytecode: &[u8],
     source_bytes: &[u8],
     analysis: &ScriptUpvalueAnalysis,
-    helped: bool,
 ) -> Result<AnalysisManifestEntry, String> {
     // The contained writer keeps the sidecar inside the root; the run checked
     // the root itself once.
@@ -408,9 +405,6 @@ fn write_analysis_sidecar(
     analysis_hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     analysis_hasher.update(analysis.schema_version.to_le_bytes());
     analysis_hasher.update(run.options.bits().to_le_bytes());
-    if helped && let Some(among) = run.among {
-        analysis_hasher.update(among.as_bytes());
-    }
     let analysis_id = format!("sha256:{}", hex_digest(analysis_hasher.finalize()));
     let sidecar = ScriptSidecar {
         export_id: &export_id,

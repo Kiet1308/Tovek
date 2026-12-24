@@ -55,7 +55,7 @@ fn write_manifest_of(
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
     let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None,
-        game: None, among: None, helped: Default::default() };
+        game: None, helped: Default::default() };
     let bytecode = match Script::read(work, false, &mut Vec::new()).bytecode {
         Ok(bytecode) => bytecode,
         Err(reason) => return Done::failed(reason),

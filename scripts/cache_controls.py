@@ -104,7 +104,7 @@ def main():
     candidates = []
     for path in cache.glob('*.json'):
         entry = json.loads(path.read_text(encoding='utf-8'))
-        if entry['key']['option_bits'] == 8 and entry['key']['bytecode_sha256'] == hashlib.sha256(original).hexdigest():
+        if entry['key']['option_bits'] == 8 and entry['key']['among'] and entry['key']['bytecode_sha256'] == hashlib.sha256(original).hexdigest():
             candidates.append((path, entry))
     assert candidates
     path, entry = candidates[0]
