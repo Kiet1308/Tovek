@@ -699,6 +699,7 @@ impl Checker<'_, '_> {
             }
             End::Header => self.condition_of_loop(at),
             End::Operand | End::Choose(_) => self.fault(last, "a part of no expression"),
+            End::Gone => self.fault(last, "statements nothing goes on to"),
         }
     }
 

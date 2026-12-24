@@ -94,7 +94,7 @@ fn text(ir: &Ir<'_>, plan: &Plan) -> String {
             },
         };
         match plan.ends[at as usize] {
-            End::Next | End::Operand | End::Header | End::Step => {}
+            End::Next | End::Gone | End::Operand | End::Header | End::Step => {}
             End::Choose(id) => out += &format!("[{}]", node(plan.choices[id.index()].tree)),
             End::If { test, split, after, .. } => {
                 out += &format!("if({}){{", node(test));

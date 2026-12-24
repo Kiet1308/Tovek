@@ -675,7 +675,7 @@ impl Builder<'_, '_> {
             }
         }
         match end {
-            End::Next | End::Operand | End::Step => {}
+            End::Next | End::Gone | End::Operand | End::Step => {}
             // The lines of a test are none of the first statement below it.
             End::Header => self.begins(self.ir.op(self.op).end),
             End::Choose(id) => {

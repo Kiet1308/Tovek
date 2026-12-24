@@ -92,3 +92,11 @@ fn a_return_of_an_outer_variable_leaves_both_loops() {
     assert!(source.contains("\tfor i = 0, 1 do\n\t\tfor _ in items do\n\t\t\tcallback()\n\t\t\treturn i\n\t\tend\n\tend\n"), "{source}");
     assert!(source.ends_with("\treturn true\nend"), "{source}");
 }
+
+/// `loop_left_by_its_else`: the `break` of the `else` is the test of the loop, and
+/// nothing is left of it that a flag would have to skip.
+#[test]
+fn a_break_that_the_test_says_is_nowhere_else() {
+    let source = decompile(include_bytes!("fixtures/loop_left_by_its_else.luaubc"));
+    assert!(source.ends_with("\twhile p <= 0 do\n\t\tcallback(p)\n\t\tp = 1\n\tend\nend"), "{source}");
+}

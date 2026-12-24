@@ -87,6 +87,7 @@ impl Flow<'_, '_> {
             let alive = self.ir.blocks[at as usize].live && !work.said.contains(&at);
             work.alive[at as usize] = if alive { at } else { work.alive[at as usize + 1] };
         }
+        work.said.iter().for_each(|&at| self.plan.ends[at as usize] = End::Gone);
     }
 
     fn walk(&mut self, count: u32) -> Result<(), Fault> {
@@ -117,8 +118,9 @@ impl Flow<'_, '_> {
                 top.range = self.enter(top);
             }
             if !self.work.skipped.is_empty() && at < top.end && self.skips_from(at) {
-                // Each jump to a `return` is one already, and nothing falls into it.
-                if !self.work.reached[at as usize] && self.ir.lands(BlockId(at)) >= END {
+                // Each way to a `return` or a `break` is one itself, and nothing falls
+                // into it.
+                if !self.work.reached[at as usize] && self.ir.lands(BlockId(at)) != at {
                     self.work.said.push(at);
                     self.work.again = true;
                     return Err(self.fault(at, "a jump past what nothing gets to"));

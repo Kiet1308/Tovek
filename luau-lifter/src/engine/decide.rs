@@ -109,6 +109,8 @@ pub(in crate::engine) enum Leave {
 pub(in crate::engine) enum End {
     /// Goes on with the next statement. Nothing to write.
     Next,
+    /// A jump or a `return` that every way to it says itself: nothing is there.
+    Gone,
     /// Part of a condition or choice that began above.
     Operand,
     /// The first test of a choice.

@@ -260,6 +260,10 @@ impl Oracle<'_, '_> {
                 self.see(at, at + 1)?;
                 if out.is_empty() { Ok(at + 1) } else { Err(format!("block {at} does not return")) }
             }
+            End::Gone => {
+                self.see(at, at + 1)?;
+                Ok(at + 1)
+            }
             End::Next => {
                 self.see(at, at + 1)?;
                 if out.len() != 1 {
