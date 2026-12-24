@@ -43,6 +43,7 @@ mod final_ast_presentation;
 mod fresh_closure_o1_gate;
 mod folder_runs;
 mod functions_nothing_creates;
+mod game_names;
 mod game_script_failures;
 mod generic_for_local;
 mod grouped_call_after_table;

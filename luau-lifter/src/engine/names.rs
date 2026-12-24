@@ -6,7 +6,8 @@
 //! strongest evidence gives, strongest first: what the bytecode recorded, what
 //! its value calls itself ([`own`]), what is done with it ([`roles`],
 //! [`state`]), what calls say of each other ([`links`]), what other sources
-//! call such a variable ([`learned`]). None takes one that says it is of
+//! call such a variable ([`learned`]). In a run over a whole game the other
+//! scripts of it are asked too ([`game`]). None takes one that says it is of
 //! another kind than it is ([`kinds`]). At last each name is spelled so that it
 //! means its variable wherever it is printed ([`spell`]); this alone could
 //! make a program wrong, and [`misread`] checks it on its own.
@@ -17,6 +18,7 @@
 mod api;
 mod callee;
 mod check;
+pub(in crate::engine) mod game;
 mod host;
 mod kinds;
 mod learned;
@@ -42,7 +44,8 @@ pub(in crate::engine) use types::{recorded, type_hint};
 pub use words::script_module_hint;
 
 use self::{
-    own::{Is, Values},
+    game::Game,
+    own::{Is, MEANINGFUL, Values},
     pool::{Own, Pool, Source, Word},
     uses::{Census, Home, Kind, Place, bare},
     vocabulary as w,
@@ -57,6 +60,8 @@ pub(in crate::engine) struct Names {
     pub of: Vec<Text>,
     /// [`Input::vector3`], which these names go with.
     pub vector3: bool,
+    /// [`Input::others`] told some of them.
+    pub helped: bool,
     said: Vec<(Reason, u8)>,
 }
 
@@ -87,6 +92,8 @@ pub(in crate::engine) enum Reason {
     Call,
     /// Other sources call such a variable that.
     Habit,
+    /// Another script of the game has its methods.
+    Elsewhere,
 }
 
 pub(in crate::engine) struct Input<'a> {
@@ -99,6 +106,8 @@ pub(in crate::engine) struct Input<'a> {
     pub vector3: bool,
     /// The bytecode is one of the game's: there a vector is a `Vector3`.
     pub game: bool,
+    /// The scripts it is one of, if they may tell what its objects are called.
+    pub others: Option<&'a Game>,
     /// [`Names::reason`] will be asked for.
     pub reasons: bool,
 }
@@ -138,6 +147,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     if input.reasons {
         said.extend(namer.on.named.iter().map(|named| (named.why, named.rank)));
     }
+    let helped = input.others.is_some() && namer.on.named.iter().any(|named| named.why == Reason::Elsewhere);
     // The words of the script go along as one text.
     let base = tree.texts.append(pool.texts());
     let mut new = |word: Word| {
@@ -158,7 +168,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     for function in methods {
         tree.functions[function.index()].method = true;
     }
-    Ok(Names { of, vector3: input.vector3, said })
+    Ok(Names { of, vector3: input.vector3, helped, said })
 }
 
 /// What the evidence says of every variable. `silent`: names that say nothing.
@@ -192,6 +202,11 @@ fn guessed<'w>(
     namer.facts();
     links::meet(&mut namer);
     namer.decide();
+    if let Some(others) = input.others
+        && game::objects(&mut namer, others)
+    {
+        namer.decide_again();
+    }
     let before = namer.on.now;
     links::follow(&mut namer);
     namer.decide_again();
@@ -406,7 +421,7 @@ impl<'w> Namer<'w> {
 
     fn name(&mut self, local: Local) -> (Word, u8) {
         let named = self.on.named[local.index()];
-        if named.rank < own::MEANINGFUL {
+        if named.rank < MEANINGFUL {
             self.asked.note(local);
         }
         (named.name, named.rank)
@@ -587,7 +602,7 @@ impl<'w> Namer<'w> {
             if self.on.named[local.index()].rank < FUNCTION {
                 self.judge(local);
             }
-            if self.on.named[local.index()].rank < own::MEANINGFUL {
+            if self.on.named[local.index()].rank < MEANINGFUL {
                 self.on.open.push(local);
             }
             if self.binding(local).has(uses::ONE_OF) {
@@ -600,7 +615,7 @@ impl<'w> Namer<'w> {
     fn decide_again(&mut self) {
         let open = std::mem::take(&mut self.on.open);
         for &local in &open {
-            if self.on.named[local.index()].rank < own::MEANINGFUL
+            if self.on.named[local.index()].rank < MEANINGFUL
                 && self.on.waits[local.index()].has_news(local, &self.on.renamed)
             {
                 self.judge(local);
@@ -724,7 +739,7 @@ impl<'w> Namer<'w> {
             Home::Counter(_) => return Some((Own::new(w::i, 40), why)),
             Home::Each(statement, index) => self.element(local, statement, index, &mut best),
         }
-        if best.rank() < own::MEANINGFUL + 15 {
+        if best.rank() < MEANINGFUL + 15 {
             let known = best.rank();
             self.used(local, &mut best);
             if best.rank() != known {

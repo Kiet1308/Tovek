@@ -24,7 +24,7 @@ pub(super) fn settings<'a>(mode: &str, name: &str, job: &Job<'a>) -> Option<Sett
     let mut with = mode.strip_prefix(name)?.split('+');
     let mut settings = Settings {
         key: job.key, script: job.name, calls: true, frames: Default::default(), replaceable: false, no_nan: false,
-        unique: false, compact: false, longest: usize::MAX, library: super::library::table(),
+        unique: false, compact: false, longest: usize::MAX, library: super::library::table(), game: job.game,
     };
     if with.next() != Some("") {
         return None;
@@ -67,7 +67,7 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
         let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
         WORK.set(work);
         TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
-        done.map_err(refusal)
+        done.map(|(text, _)| text).map_err(refusal)
     }))
 }
 

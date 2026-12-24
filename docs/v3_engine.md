@@ -111,6 +111,16 @@ Its licence has to be known, and only names go into the table, never text or com
 `docs/library/roblox.json`, the scripts Roblox itself puts into every game, is not in it.
 Every score that compares names with a public source runs with `--no-library-names`.
 
+## The scripts of a game
+
+A script on its own is all that any stage sees, with one exception. `names/game.rs` holds
+which script of a game stores a function under which name, and a variable without a good
+name on which such methods are called takes the name of the one script that has them. The
+caller reads every script once for it (`Told::read`), puts that together (`Game::new`) and
+gives it with every `Request`. `decompile-folder`, `validate-folder` and the library function
+`decompile_game` do; `decompile_batch`, the server and a single file do not, and pay the
+test of an `Option`. `LAB_GAME=1` makes a list of the lab one game.
+
 ## The data
 
 * `Ir`, `Plan` and `Tree` are flat arrays. A node is a small value that names

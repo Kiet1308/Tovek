@@ -44,7 +44,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         settled: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, game: true, reasons: false }, &mut Workspace::default())
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, game: true, others: None, reasons: false }, &mut Workspace::default())
         .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");

@@ -596,14 +596,6 @@ pub(super) fn of_message(message: &str) -> Option<(String, u8)> {
 /// folder, without the endings of files. Its first letter is that of the file.
 /// Part of the cache key.
 pub fn script_module_hint(script: &str) -> Option<String> {
-    fn stem(mut name: &str) -> &str {
-        while let Some((rest, end)) = name.rsplit_once('.')
-            && matches!(end.to_ascii_lowercase().as_str(), "lua" | "luau" | "client" | "server" | "module")
-        {
-            name = rest;
-        }
-        name.trim()
-    }
     let script = script.trim();
     let mut parts = script.split(['\\', '/']).filter(|part| !part.trim().is_empty())
         .flat_map(|part| stem(part.trim()).split('.').filter(|part| !part.trim().is_empty())).rev();
@@ -623,6 +615,24 @@ pub fn script_module_hint(script: &str) -> Option<String> {
         return None;
     }
     if small { kept(&uncapitalized(&name)).or_else(|| kept(&name)) } else { kept(&name) }
+}
+
+/// The name of a file without the endings of scripts.
+fn stem(mut name: &str) -> &str {
+    while let Some((rest, end)) = name.rsplit_once('.')
+        && matches!(end.to_ascii_lowercase().as_str(), "lua" | "luau" | "client" | "server" | "module")
+    {
+        name = rest;
+    }
+    name.trim()
+}
+
+/// Whether a class can have the [`script_module_hint`] of this script: it is
+/// not put together from a file that is called something else, `Turret v1.2`.
+pub(super) fn class_file(script: &str, hint: &str) -> bool {
+    let mut files = script.split(['\\', '/']).rev().map(|part| stem(part.trim())).filter(|file| !file.is_empty());
+    let file = files.find(|file| !file.eq_ignore_ascii_case("init"));
+    type_like(hint) && file.is_some_and(|file| legal(file.as_bytes()))
 }
 
 const IRREGULAR: [(&str, &str); 15] = [

@@ -34,6 +34,8 @@ pub(in crate::engine) struct Settings<'a> {
     /// The functions of public libraries, if those of the script that are one of
     /// them take their names from there.
     pub library: Option<library::Table<'a>>,
+    /// See [`super::Request::game`].
+    pub game: Option<&'a names::game::Game>,
 }
 
 /// So many blocks one in the other are the most Luau's parser takes.
@@ -353,8 +355,8 @@ fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk,
     write(chunk, Facts { guarded, ..facts })
 }
 
-/// The source of a chunk.
-pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<String, Stop> {
+/// The source of a chunk, and [`names::Names::helped`].
+pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings, work: &mut Workspace) -> Result<(String, bool), Stop> {
     let program = timed(Stage::Facts, || Program::with(chunk, facts, settings.key, settings.replaceable));
     let (tree, names) = named(&program, settings, work, None)?;
     let text = timed(Stage::Print, || {
@@ -362,7 +364,7 @@ pub(in crate::engine) fn source(chunk: &Chunk, facts: Facts, settings: &Settings
         print::print(&tree, &names, &chunk.string_table, chunk.bytes, &spelling, settings.longest, &mut work.print).ok_or(Stop::TooLong)
     });
     work.tree = tree.emptied();
-    text
+    Ok((text?, names.helped))
 }
 
 /// The same source, and all that [`super::report`] tells of it. `brief`:
@@ -398,7 +400,7 @@ pub(in crate::engine) fn named(
         });
     }
     let vector3 = !tree.vectors.is_empty() && program.is_game() && program.is_library(b"Vector3");
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, game: program.is_game(), reasons };
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, game: program.is_game(), others: settings.game, reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());

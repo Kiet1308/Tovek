@@ -409,6 +409,85 @@ pub(super) fn of_roblox(method: Word) -> bool {
             | w::ClearAllChildren | w::Lerp | w::Dot | w::Cross | w::Inverse | w::GetPlayers | w::GetTagged)
 }
 
+/// The other methods of the objects of Roblox, for the few who ask of names
+/// that no rule knows. In order.
+const FURTHER: [&str; 357] = [
+    "AddAccessory", "AddCustomEmote", "AddEmote", "AddItem", "AddPersistentPlayer", "AddToFilter", "AdjustSpeed",
+    "AdjustWeight", "AdvanceToNextPageAsync", "AllowTeleport", "ApplyAngularImpulse", "ApplyDescription",
+    "ApplyDescriptionReset", "ApplyImpulse", "ApplyImpulseAtPosition", "AreFriends", "BanAsync",
+    "BatchGetPlaceInfo", "BindAction", "BindActionAtPriority", "BindActivate", "BindToClose", "BindToRenderStep",
+    "Blockcast", "BreakJoints", "BulkMoveTo", "CanChatWith", "CanCollideWith", "CaptureFocus", "CellCenterToWorld",
+    "CellCornerToWorld", "ChangeState", "Chat", "Clear", "ClosestPoint", "CollisionGroupSetCollidable",
+    "CollisionGroupsAreCollidable", "ConnectParallel", "CopyRegion", "CreateCollisionGroup", "CreateEditableImage",
+    "CreateEditableImageAsync", "CreateEditableMesh", "CreateEditableMeshAsync",
+    "CreateHumanoidModelFromDescription", "CreateHumanoidModelFromUserId", "CreatePlaceAsync",
+    "CreatePlaceInPlayerInventoryAsync", "DeleteCollisionGroup", "DistanceFromCharacter", "DrawCircle",
+    "DrawImage", "DrawImageTransformed", "DrawLine", "DrawRectangle", "EquipTool", "FillBall", "FillBlock",
+    "FillCylinder", "FillRegion", "FillWedge", "FilterStringAsync", "FilterStringForBroadcast", "FindPartOnRay",
+    "FindPartOnRayWithIgnoreList", "FindPartOnRayWithWhitelist", "FindPartsInRegion3",
+    "FindPartsInRegion3WithIgnoreList", "FindPartsInRegion3WithWhiteList", "FormatLocalTime",
+    "FormatUniversalTime", "GenerateGUID", "GetAccessories", "GetActor", "GetAllBoundActionInfo",
+    "GetAllCollisionGroups", "GetAllTags", "GetAnimationClipAsync", "GetAppliedDescription",
+    "GetAssetIdsForPackage", "GetAsync", "GetAttributeChangedSignal", "GetAttributes", "GetBadgeInfoAsync",
+    "GetBatchAsync", "GetBoundActionInfo", "GetBundleDetailsAsync", "GetCharacterAppearanceAsync",
+    "GetCharacterAppearanceInfoAsync", "GetCollisionGroupId", "GetCollisionGroupName", "GetConnectedGamepads",
+    "GetConnectedParts", "GetConnectedWires", "GetCoreGuiEnabled", "GetCountryRegionForPlayerAsync",
+    "GetCurrentPage", "GetDataStore", "GetDebugId", "GetDeviceAcceleration", "GetDeviceGravity",
+    "GetDeviceRotation", "GetEmotes", "GetEquippedEmotes", "GetExtentsSize", "GetFocusedTextBox",
+    "GetFriendsAsync", "GetFriendsOnline", "GetFriendsOnlineAsync", "GetGamepadConnected", "GetGamepadState",
+    "GetGlobalDataStore", "GetGroupInfoAsync", "GetGroupsAsync", "GetGuiInset", "GetGuiObjectsAtPosition",
+    "GetHumanoidDescriptionFromOutfitId", "GetHumanoidDescriptionFromUserId", "GetImageForKeyCode", "GetInputPins",
+    "GetInstanceAddedSignal", "GetInstanceRemovedSignal", "GetJoinData", "GetJoints", "GetKeyframeSequenceAsync",
+    "GetKeyframes", "GetKeysPressed", "GetLastForce", "GetLastInputType", "GetMarkerReachedSignal", "GetMarkers",
+    "GetMemoryUsageMbForTag", "GetMinutesAfterMidnight", "GetModelCFrame", "GetModelSize", "GetMoonDirection",
+    "GetMoonPhase", "GetMouse", "GetMouseButtonsPressed", "GetMouseDelta", "GetMouseLocation", "GetMoveVelocity",
+    "GetNameFromUserIdAsync", "GetNavigationGamepads", "GetNetworkOwner", "GetNetworkOwnershipAuto",
+    "GetNetworkPing", "GetNextPageAsync", "GetNoCollisionConstraints", "GetOrderedDataStore", "GetOutputPins",
+    "GetPartBoundsInBox", "GetPartBoundsInRadius", "GetPartsInPart", "GetPartsObscuringTarget",
+    "GetPlayerByUserId", "GetPlayerFromCharacter", "GetPlayerPlaceInstanceAsync", "GetPlayingAnimationTracks",
+    "GetPrimaryPartCFrame", "GetProductInfo", "GetProductInfoAsync", "GetRankInGroup", "GetRankInGroupAsync",
+    "GetRealPhysicsFPS", "GetReceiveAgeSeconds", "GetRenderCFrame", "GetRequestBudgetForRequestType",
+    "GetRoleInGroup", "GetRoleInGroupAsync", "GetRootPart", "GetScale", "GetServerTimeNow", "GetService",
+    "GetSortedAsync", "GetState", "GetStateEnabled", "GetStringForKeyCode", "GetStyled", "GetSunDirection",
+    "GetSupportedGamepadKeyCodes", "GetTeams", "GetTeleportSetting", "GetTextBoundsAsync", "GetTextSize",
+    "GetTimeOfKeyframe", "GetTotalMemoryUsageMb", "GetTouchingParts", "GetTranslationForLocale", "GetTranslator",
+    "GetTranslatorForLocaleAsync", "GetTranslatorForPlayer", "GetTranslatorForPlayerAsync", "GetUserCFrame",
+    "GetUserIdFromNameAsync", "GetUserThumbnailAsync", "GetVelocityAtPosition", "GetVersionAsync", "GetWaypoints",
+    "HasAppearanceLoaded", "HttpGet", "IncrementAsync", "InsertAsync", "IntersectAsync", "Intersects",
+    "InvokeClient", "IsBestFriendsWith", "IsClient", "IsEdit", "IsFocused", "IsFriendsWith", "IsFriendsWithAsync",
+    "IsGamepadButtonDown", "IsGrounded", "IsInGroup", "IsInGroupAsync", "IsKeyDown", "IsLoaded",
+    "IsMouseButtonPressed", "IsNavigationGamepad", "IsRunMode", "IsRunning", "IsServer", "IsStudio",
+    "IsTenFootInterface", "IsVerified", "JSONDecode", "JSONEncode", "JumpToIndex", "JumpToTime", "ListKeysAsync",
+    "ListVersionsAsync", "LoadAsset", "LoadAssetAsync", "LoadCharacter", "LoadCharacterAsync",
+    "LoadCharacterWithHumanoidDescription", "LoadCharacterWithHumanoidDescriptionAsync", "MakeJoints", "Move",
+    "NextInteger", "NextNumber", "NextUnitVector", "PlayEmote", "PlayEmoteAndGetAnimTrackById", "PlayLocalSound",
+    "PlaySoundAsync", "PostAsync", "PreloadAsync", "PromptBulkPurchase", "PromptBundlePurchase",
+    "PromptGameInvite", "PromptGamePassPurchase", "PromptPremiumPurchase", "PromptProductPurchase",
+    "PromptPurchase", "PromptSubscriptionPurchase", "PublishAsync", "QueryDescendants", "ReadVoxelChannels",
+    "ReadVoxels", "RecenterUserHeadCFrame", "RegisterCollisionGroup", "ReleaseFocus", "RemoveAccessories",
+    "RemoveAsync", "RemovePersistentPlayer", "RenameCollisionGroup", "RequestAsync", "RequestStreamAroundAsync",
+    "ReserveServer", "ReserveServerAsync", "ResetPropertyToDefault", "SavePlaceAsync", "ScreenPointToRay",
+    "ScrollToTop", "SendNotification", "SetAccessories", "SetAsync", "SetCameraPanMode", "SetCollisionGroup",
+    "SetCore", "SetCoreGuiEnabled", "SetDesiredAngle", "SetEmotes", "SetEquippedEmotes", "SetInsertPoint",
+    "SetKeyframes", "SetMinutesAfterMidnight", "SetMouseCursor", "SetNavigationGamepad", "SetNetworkOwner",
+    "SetNetworkOwnershipAuto", "SetPrimaryPartCFrame", "SetStateEnabled", "SetTeleportGui", "SetTeleportSetting",
+    "Shapecast", "Spherecast", "SubscribeAsync", "SubtractAsync", "Teleport", "TeleportAsync",
+    "TeleportPartyAsync", "TeleportToPlaceInstance", "TeleportToPrivateServer", "ToEulerAngles", "ToIsoDate",
+    "ToLocalTime", "ToUniversalTime", "ToWorldCFrame", "TranslateBy", "TranslateByKey", "TweenPosition",
+    "TweenSize", "TweenSizeAndPosition", "UnbanAsync", "UnbindAction", "UnbindActivate", "UnbindFromRenderStep",
+    "UnequipTools", "UnionAsync", "UnregisterCollisionGroup", "UpdateAsync", "UrlEncode", "UserHasBadgeAsync",
+    "UserOwnsGamePassAsync", "ViewportPointToRay", "WhisperChat", "WorldToCell", "WorldToCellPreferEmpty",
+    "WorldToCellPreferSolid", "WorldToScreenPoint", "WorldToViewportPoint", "WriteVoxelChannels", "WriteVoxels",
+    "ZoomToExtents", "breakJoints", "children", "clone", "components", "connect", "destroy", "disconnect",
+    "findFirstChild", "findPartOnRay", "getChildren", "getMass", "getPlayerFromCharacter", "getPlayers",
+    "getService", "isA", "isDescendantOf", "loadAnimation", "remove", "takeDamage", "wait",
+];
+
+/// Whether Luau or Roblox has a method of this name.
+pub(super) fn is_host(method: Word, text: &str) -> bool {
+    kinds(method) != 0 || of_roblox(method) || FURTHER.binary_search(&text).is_ok()
+}
+
 const fn has_instance(method: Word) -> bool {
     matches!(method, w::FindFirstChild | w::FindFirstChildOfClass | w::FindFirstChildWhichIsA | w::FindFirstAncestor
         | w::WaitForChild | w::GetChildren | w::GetDescendants | w::GetPivot | w::PivotTo | w::Clone | w::Destroy

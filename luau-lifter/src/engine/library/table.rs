@@ -143,7 +143,7 @@ pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String>
     let Input::Program(VerifiedChunk { mut chunk, facts }) = input else { return Err("it does not compile".into()) };
     let settings = Settings {
         key: 1, script: None, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false,
-        compact: false, longest: usize::MAX, library: None,
+        compact: false, longest: usize::MAX, library: None, game: None,
     };
     let mut work = run::Workspace::default();
     let refused = |stop| match stop {

@@ -556,6 +556,7 @@ fn run_single_file() {
         script_name: script_name.as_deref(),
         settings,
         analysis: false,
+        game: None,
     }.execute().map_err(|error| error.message);
     // Without -e nobody said anything of a key.
     let (own, result) = saved::by_key(&bytecode, key, decompile);

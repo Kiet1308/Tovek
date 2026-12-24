@@ -41,6 +41,9 @@ pub struct DecompileArtifact {
     /// Behind the script stands another one, which is not in the source.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub second_script: bool,
+    /// Another script of the game told what an object is called.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub helped: bool,
 }
 
 /// Why a script was refused, for a program to read.
@@ -185,7 +188,7 @@ pub fn try_decompile_bytecode_with_settings(
     script_name: Option<&str>,
     settings: EngineOptions,
 ) -> Result<String, String> {
-    let request = Request { bytecode, encode_key, script_name, settings, analysis: false };
+    let request = Request { bytecode, encode_key, script_name, settings, analysis: false, game: None };
     request.source().map_err(|error| error.message)
 }
 
@@ -216,7 +219,7 @@ pub fn try_decompile_bytecode_artifact_with_diagnostics(
     script_name: Option<&str>,
     options: DecompileOptions,
 ) -> Result<DecompileArtifact, DecompileFailure> {
-    Request { bytecode, encode_key, script_name, settings: options.into(), analysis: true }.execute()
+    Request { bytecode, encode_key, script_name, settings: options.into(), analysis: true, game: None }.execute()
 }
 
 /// The upvalues of all functions as the bytecode has them, without any source.
@@ -271,9 +274,34 @@ pub fn decompile_batch_with_limits(
     settings: EngineOptions,
     limits: engine::BatchLimits,
 ) -> Vec<Result<String, String>> {
+    batch(items, settings, limits, None)
+}
+
+/// Decompile the scripts of one game side by side.
+///
+/// Unlike in [`decompile_batch`], a script may come out other than on its own:
+/// an object that only one other script has the methods of is called after that
+/// script. Nothing but names depends on it, and they are the same in whatever
+/// order the scripts come and on however many threads.
+pub fn decompile_game(items: &[BatchInput<'_>], settings: EngineOptions) -> Vec<Result<String, String>> {
+    let sizes: Vec<usize> = items.iter().map(|item| item.bytecode.len()).collect();
+    let told = par_by_size(&sizes, |index| {
+        let BatchInput { bytecode, encode_key, script_name } = items[index];
+        engine::Told::read(bytecode, encode_key, script_name.unwrap_or_default()).ok()
+    });
+    let game = engine::Game::new(told.into_iter().flatten());
+    batch(items, settings, engine::BatchLimits::default(), Some(&game))
+}
+
+fn batch(
+    items: &[BatchInput<'_>],
+    settings: EngineOptions,
+    limits: engine::BatchLimits,
+    game: Option<&engine::Game>,
+) -> Vec<Result<String, String>> {
     let request = |index: usize| {
         let BatchInput { bytecode, encode_key, script_name } = items[index];
-        Request { bytecode, encode_key, script_name, settings, analysis: false }
+        Request { bytecode, encode_key, script_name, settings, analysis: false, game }
     };
     if items.len() < 2 || requires_fresh_decompilation() {
         return engine::schedule::requests(items.len(), limits, request);

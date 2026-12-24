@@ -275,7 +275,7 @@ fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&Duplicat
     let analysis = run.analysis.is_some();
     let script = work.script();
     let compute = |encode_key| {
-        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis };
+        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game: None };
         request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
     };
     let cached = |key| match run.cache {

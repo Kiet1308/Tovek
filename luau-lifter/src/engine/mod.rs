@@ -37,6 +37,7 @@ pub use budget::Limits;
 pub(crate) use input::validate_graph;
 #[doc(hidden)]
 pub use names::script_module_hint;
+pub use names::game::{Game, Told};
 pub(crate) use program::is_name;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
 pub(crate) use run::forget_storage;
@@ -53,6 +54,9 @@ pub struct Request<'a> {
     pub settings: EngineOptions,
     /// Whether to analyze the upvalues too.
     pub analysis: bool,
+    /// The scripts it is one of. An object whose methods only one of them has is
+    /// called after that one, so the names depend on more than this script.
+    pub game: Option<&'a Game>,
 }
 
 impl<'a> Request<'a> {
@@ -63,6 +67,7 @@ impl<'a> Request<'a> {
             script_name: None,
             settings: EngineOptions::default(),
             analysis: false,
+            game: None,
         }
     }
 

@@ -194,6 +194,7 @@ impl Seen {
                     Reason::Giver => "what_gives_it",
                     Reason::Call => "other_side_of_a_call",
                     Reason::Habit => "usual_name_for_such_uses",
+                    Reason::Elsewhere => "another_script",
                 },
             })
         });

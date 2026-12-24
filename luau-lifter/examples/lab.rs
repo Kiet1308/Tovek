@@ -2,8 +2,8 @@
 //! lab MODE=OTHER LIST.tsv          run two and compare their texts
 //! lab MODE,OTHER,.. LIST.tsv       the least time of each over 12 turns; `lab new, LIST` for one; with LAB_THREADS=1
 //! LIST: tab separated, `_ name path key`. Errors are counted by text without digits; LAB_THREADS=1 to time,
-//! LAB_STACK=bytes for each thread.
-use luau_lifter::engine::lab;
+//! LAB_STACK=bytes for each thread. LAB_GAME=1: the files are the scripts of one game.
+use luau_lifter::engine::{Game, Told, lab};
 use rayon::prelude::*;
 use std::{collections::BTreeMap, fs, time::Instant};
 
@@ -28,11 +28,19 @@ fn main() {
     if std::env::var_os("LAB_PANIC").is_none() {
         std::panic::set_hook(Box::new(|_| {}));
     }
+    let game = std::env::var_os("LAB_GAME").map(|_| {
+        let start = Instant::now();
+        let told: Vec<_> = pool.install(|| files.par_iter().filter_map(|(name, _, bytes, key)| Told::read(bytes, *key, name).ok()).collect());
+        let read = start.elapsed().as_secs_f64();
+        let game = Game::new(told);
+        println!("the game read in {read:.4} s, put in order in {:.4} s", start.elapsed().as_secs_f64() - read);
+        game
+    });
     let all = |mode: &str| -> Vec<Out> {
         let start = Instant::now();
         let done: Vec<Out> = pool.install(|| {
             files.par_iter().map(|(name, _, bytes, key)| {
-                std::panic::catch_unwind(|| lab::run(mode, bytes, *key, Some(name))).unwrap_or_else(|payload| {
+                std::panic::catch_unwind(|| lab::run(mode, bytes, *key, Some(name), game.as_ref())).unwrap_or_else(|payload| {
                     Err(format!("panic: {}", payload.downcast_ref::<String>().map(String::as_str)
                         .or(payload.downcast_ref::<&str>().copied()).unwrap_or("?")))
                 })
@@ -58,7 +66,7 @@ fn main() {
         let mut least = BTreeMap::new();
         for mode in std::iter::repeat_n(args[1].split(',').filter(|mode| !mode.is_empty()), 12).flatten() {
             let start = Instant::now();
-            pool.install(|| files.par_iter().for_each(|(name, _, bytes, key)| drop(lab::run(mode, bytes, *key, Some(name)))));
+            pool.install(|| files.par_iter().for_each(|(name, _, bytes, key)| drop(lab::run(mode, bytes, *key, Some(name), game.as_ref()))));
             let (time, report) = (start.elapsed().as_secs_f64(), lab::report());
             let best = least.entry(mode).or_insert((f64::MAX, None));
             if time < best.0 {

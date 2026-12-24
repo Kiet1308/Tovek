@@ -56,6 +56,7 @@ fn begin<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Re
         compact: options.compact_style,
         longest: limits.output_bytes,
         library: library::PUBLIC.filter(|_| !request.settings.no_library_names).map(library::Table::read),
+        game: request.game,
     }))
 }
 
@@ -69,8 +70,8 @@ pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepare
     let done = run::with_storage(facts.expansion.words, |work| {
         run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, work))
     });
-    let source = done.map_err(refusal)?;
-    Ok(DecompileArtifact { source, second_script: key_of(chunk.rest).is_some(), ..Default::default() })
+    let (source, helped) = done.map_err(refusal)?;
+    Ok(DecompileArtifact { source, second_script: key_of(chunk.rest).is_some(), helped, ..Default::default() })
 }
 
 pub(super) fn run<'a>(
@@ -109,7 +110,12 @@ pub(super) fn run<'a>(
     }
     let raw = request.analysis.then(|| RawUpvalueAnalysis::build(&chunk));
     let upvalue_analysis = raw.map(|raw| seen.analysis(&chunk, raw, options.emit_binding_provenance));
-    Ok(DecompileArtifact { source: seen.text, upvalue_analysis, second_script: key_of(chunk.rest).is_some() })
+    Ok(DecompileArtifact {
+        source: seen.text,
+        upvalue_analysis,
+        second_script: key_of(chunk.rest).is_some(),
+        helped: seen.names.helped,
+    })
 }
 
 /// Whether code names getfenv or setfenv, as a global or as a key

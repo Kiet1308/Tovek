@@ -366,6 +366,7 @@ fn decoded_windows_keep_every_slot_and_diagnostic_across_mixed_budgets() {
                     script_name: item.script_name,
                     settings,
                     analysis: false,
+                    game: None,
                 }
                 .execute_with_limits(limits.request, None)
                 .map(|r| r.source)
