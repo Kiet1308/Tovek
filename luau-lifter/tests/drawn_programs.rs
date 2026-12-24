@@ -151,3 +151,12 @@ fn a_loop_written_out_counts_down_from_zero_without_a_sign() {
     // Nor is `0` the same as `-0`.
     assert!(source.contains("Emit(0)\nEmit(-0)\nEmit(-0)"), "{source}");
 }
+
+/// `log(key) and nil and { 1, 2 } or { 3 }`: Luau keeps the code of the first
+/// table, which nothing reaches. Compiled at `-O2 -g1`.
+#[test]
+fn a_table_nothing_reaches_fills_no_other() {
+    let bytecode = include_bytes!("fixtures/table_never_made.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\tlog(key)\n\tlocal list2 = { { 3 }, nil }\n\tlist[1] = list2\n"), "{source}");
+}
