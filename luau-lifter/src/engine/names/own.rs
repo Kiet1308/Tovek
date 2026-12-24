@@ -453,6 +453,13 @@ fn asked_for<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Word
     })
 }
 
+/// What a text or the end of a path calls the thing it leads to.
+pub(super) fn told_by_path<S: Values>(of: &mut S, path: S::Value) -> Option<Word> {
+    let key = string(of, Some(path)).or_else(|| string(of, of.last_item(path)))?;
+    let pool = of.pool();
+    words::of_lookup(pool.str(key)).map(|name| pool.word(&name))
+}
+
 /// The same as a name.
 fn looked_up<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Word> {
     let key = asked_for(of, call, count)?;
@@ -855,7 +862,7 @@ fn method<S: Values>(
     match method {
         w::Connect | w::Once | w::ConnectParallel | w::connect => return own(connection(of, object), 60),
         w::LoadAnimation => return own(w::track, 60),
-        w::Clone => return own(w::clone, 60),
+        w::Clone => return own(cloned(of, value).unwrap_or(w::clone), 60),
         w::Raycast => return own(w::raycastResult, 60),
         // `Create` is a common constructor: only that of TweenService makes one.
         w::Create if tweens(of, value, object) => return own(w::tween, 60),
@@ -925,6 +932,18 @@ fn method<S: Values>(
         return at(of, object, depth + 1).map(|own| Own { rank: own.rank.min(40), ..own });
     }
     of.pool().gives(By::Method, method)
+}
+
+/// `spinTrailClone` of `effects.SpinTrail:Clone()`; of a `part` or a `template`
+/// it is just the `clone`.
+fn cloned<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
+    let name = source(of, value)?;
+    let pool = of.pool();
+    let vague = matches!(
+        words::uncounted(pool.str(name)).trim_end_matches('_'),
+        "child" | "part" | "model" | "template" | "item" | "clone" | "frame" | "folder" | "descendant" | "effect" | "obj"
+    );
+    if vague { None } else { qualified(pool, name, w::clone) }
 }
 
 /// `touchedConnection` of `part.Touched:Connect(...)`.
@@ -1309,6 +1328,9 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
         Is::Or(first, _) if !matches!(of.is(first), Is::Or(..)) => return source(of, first),
         Is::Field { base, .. } => base,
         Is::Method { name: w::Create, object, .. } if tweens(of, value, object) => of.argument(value, 0)?,
+        // `trove:Clone(script.Beam)`
+        Is::Method { name: w::Clone, count: 1, .. } => of.argument(value, 0)?,
+        Is::Method { name: w::Add | w::add | w::Give | w::give, .. } => return source(of, of.argument(value, 0)?),
         Is::Method { object, .. } => object,
         // `DirectoryEggs` and `TypesEggs`, two modules called `Eggs`.
         Is::Call { .. } if loads(of, value) => match of.is(of.argument(value, 0)?) {
@@ -1321,6 +1343,7 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
     let (name, rank) = match of.is(from) {
         Is::Variable => of.called(from)?,
         Is::Field { key, .. } => (key, 60),
+        Is::Method { name, .. } if finds(of.pool(), name) => (string(of, of.argument(from, 0))?, 60),
         _ => return None,
     };
     let pool = of.pool();
@@ -1329,6 +1352,7 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
     } else {
         pool.camel(name)
     }?;
+    let name = pool.uncloned(name);
     (rank >= 40
         && !super::weak(name)
         && !pool.is(name, GENERATED)

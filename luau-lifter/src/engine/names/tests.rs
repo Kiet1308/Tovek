@@ -171,6 +171,8 @@ fn a_value_is_called_what_it_is_read_from() {
     check_all(&[
         ("local a = x.Humanoid print(a)", "humanoid"),
         ("local a = x._light print(a)", "light"),
+        ("local a = x.SpinTrail:Clone() print(a) local b = x.Part:Clone() print(b)", "spinTrailClone clone"),
+        ("local a = trove:Clone(x.SpinTrail) print(a) local function f(b) print(b) end f(a)", "spinTrailClone f spinTrail"),
         ("local a = x:FindFirstChild(\"UIListLayout\") print(a)", "uiListLayout"),
         ("local a = x:GetAttribute(\"OwnerId\") print(a)", "ownerId"),
         ("local a = x:GetChildren() print(a)", "children"),
@@ -583,6 +585,8 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("x:Observe({ \"Event\", \"GateOpen\" }, function(a) if a then f() end end)", "gateOpen"),
+        ("x.observeTag(\"Gate\", function(a) if a then f() end end)", "flag"),
         ("local a = if x then 1 else -1 local b = y and -1 or 1 print(a, b)", "sign sign2"),
         ("local a = 1 - x.Alpha print(a, a)", "remaining"),
         ("local a = 360 / #x local b = 1 / y.TickRate print(a, b)", "step interval"),
@@ -981,6 +985,21 @@ fn objects_of_constructors() {
     check("local T = {} function T.new() local a = setmetatable({}, T) return a end", "class self");
     check("local T = {} function T.new() local a = {} a.x = 1 return setmetatable(a, T) end", "class self");
     check("local a = setmetatable({}, T) return f(a)", "object");
+}
+
+/// `setHidden(true)`: only the function knows what is true.
+#[test]
+fn a_flag_is_the_state_its_function_sets() {
+    let names = |name: &str| {
+        let source = format!("function {name}(a, b) f(a, b) end");
+        let done = run_typed(&source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_BOOLEAN]]);
+        done.names()
+    };
+    assert_eq!(names("setCursorHidden"), "p hidden");
+    assert_eq!(names("ToggleEffects"), "p enabled");
+    assert_eq!(names("setCursor"), "p cursor");
+    check("function set_rate(a) f(a) end", "rate");
+    check("function settle(a) f(a) end", "p");
 }
 
 /// Luau records a table for the `self` nobody wrote, and nothing for one that
