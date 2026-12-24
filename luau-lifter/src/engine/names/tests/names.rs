@@ -16,6 +16,8 @@ fn what_a_script_returns_is_called_as_the_script() {
     check_in("client/Lamp.lua", component, "Lamp");
     check_in("Lamp", "local a = Base:extend(\"Light\") function a.f() end return a", "Lamp");
     check_in("Lamp", "local a = Class(\"Light\") a.f = function() end return table.freeze(a)", "Lamp");
+    check_in("Lamp", "local a, b = Class(\"Light\", x) function a.f() return b.f() end return a", "Lamp v");
+    check_in("Lamp", "local b, a = Class(\"Light\", x) function a.f() return b.f() end return a", "v v2");
     // A name that says nothing, or none at all, is no better.
     check_in("init.client.lua", component, "component");
     assert_eq!(run(component, None, false).names(), "component");
@@ -119,6 +121,8 @@ fn a_parameter_of_several_kinds_has_the_name_of_none() {
     check_all(&[
         (either, "value"),
         ("function f(a) if typeof(a) == \"CFrame\" then y:PivotTo(a) elseif typeof(a) == \"Vector3\" then y(a.X) end end", "value"),
+        // Other sources call what has a `UserId` a player.
+        ("function f(a) if typeof(a) == \"Instance\" then y(a.UserId) elseif typeof(a) == \"number\" then y(a) end end", "value"),
         // One kind alone names it.
         ("function f(a) if typeof(a) == \"CFrame\" then y:PivotTo(a) end end", "cframe"),
         ("function f(a) if typeof(a) == \"Instance\" and a:IsA(\"BasePart\") then y(a) end end", "part"),
@@ -160,6 +164,7 @@ fn what_one_class_alone_has_names_the_thing() {
         ("local a = x:Clone() a:ScaleTo(2)", "clone"),
         ("local a = x:Clone() a.CanQuery = false", "clone"),
         ("local a = x.Hat a.CanQuery = false", "hat"),
+        ("local a = Player.RightShoulder(x) y(a.C0)", "rightShoulder"),
     ]);
 }
 

@@ -43,7 +43,7 @@ pub use words::script_module_hint;
 use self::{
     own::{Is, Values},
     pool::{Own, Pool, Source, Word},
-    uses::{Census, Home, Place, bare},
+    uses::{Census, Home, Kind, Place, bare},
     vocabulary as w,
 };
 use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary, Variable};
@@ -539,16 +539,22 @@ impl<'w> Namer<'w> {
         }
         let local = self.local(value)?;
         let binding = self.binding(local);
-        if binding.only == NONE || binding.home != (Home::Local { top: true }) {
+        if binding.stores != 1 || binding.home != (Home::Local { top: true }) {
             return None;
         }
-        let made = match self.tree.expr(binding.only) {
+        // `local Lamp, super = Class("Lamp", Light)`.
+        let result = |used: &&uses::Use| used.kind == Kind::Set && used.has(uses::RESULT) && used.slot == 0;
+        let value = match binding.only {
+            NONE => self.census.uses(local).iter().find(result)?.node,
+            only => only,
+        };
+        let made = match self.tree.expr(value) {
             Expr::Table { .. } => Made::Table,
             Expr::Function(_) => Made::Function,
-            Expr::Call { .. } | Expr::Method { .. } => match self.callee(binding.only) {
+            Expr::Call { .. } | Expr::Method { .. } => match self.callee(value) {
                 Some((w::NOTHING, w::setmetatable | w::newproxy)) => Made::Table,
                 // It has the name of what it loads.
-                _ if own::loads(self, binding.only) => return None,
+                _ if own::loads(self, value) => return None,
                 _ => {
                     let within = |place| matches!(place, Place::Field(base, _) if self.local(base) == Some(local));
                     if !self.census.functions.iter().any(|made| within(made.place)) {
