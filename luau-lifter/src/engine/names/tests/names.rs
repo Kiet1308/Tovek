@@ -202,6 +202,8 @@ fn what_others_have_too_names_nothing() {
 fn what_a_function_gives_is_not_what_it_takes() {
     check_all(&[
         ("function FindPlayer(a) return x[a.Parent] end", "p"),
+        // It gives what it was given.
+        ("function FindPlayer(a) if a.Parent then return a end return x[a.Parent] end", "player"),
         ("function getHumanoid(a) return x[a.Name] end", "p"),
         ("function RemovePlayer(a) x[a.Name] = nil end", "player"),
     ]);

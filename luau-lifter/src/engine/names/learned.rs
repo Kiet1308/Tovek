@@ -615,6 +615,8 @@ impl Namer<'_> {
         let method = parameters.first().is_some_and(|&first| {
             self.on.receivers[function.index()] != Receiver::None || self.name(first).0 == w::SELF
         });
+        // `getRelativeVelocity(root, velocity)` may give what it takes.
+        let returned = parameters.get(index).is_some_and(|&local| self.binding(local).has(any(&[Kind::Returned])));
         let Some(index) = index.checked_sub(method.into()) else { return };
         let count = parameters.len() - usize::from(method);
         let place = self.census.functions[function.index()].place;
@@ -627,7 +629,7 @@ impl Namer<'_> {
         });
         if let Some(name) = name.filter(|name| *name != w::NOTHING) {
             poll.hear(poll.kind(OF).name(self.pool, name).map(|usage| usage.next().number(index)));
-            let given = self.pool.of_giver(name).map(|given| self.pool.str(given)).and_then(|given| words::words(given).last());
+            let given = self.pool.of_giver(name).filter(|_| !returned).map(|given| self.pool.str(given)).and_then(|given| words::words(given).last());
             let mut last = None;
             for word in words::words(self.pool.str(name)) {
                 last = Some(word);
