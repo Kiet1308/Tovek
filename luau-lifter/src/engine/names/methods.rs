@@ -357,7 +357,7 @@ const OWN: u32 = 1;
 const FUNCTION: u32 = 2;
 /// What is called with a colon on the table, or by a function of it on its parameter.
 const CALLED: u32 = 4;
-/// A field that methods have in common.
+/// What a method uses of its object.
 const KEPT: u32 = 8;
 
 impl Script {
@@ -529,8 +529,8 @@ impl Script {
     /// on a record it is given looks like it: it stores fields, private ones too,
     /// and calls what is named like a function beside it on something else. But a
     /// method is called on the table, calls another one on its parameter, is
-    /// called so by another one, or uses a field that the table has or that such
-    /// a method uses.
+    /// called so by another one, or uses a field that the table has or something
+    /// that such a method uses.
     fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
         let mut known = judged.contains(&Receiver::Method);
         let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
@@ -573,7 +573,7 @@ impl Script {
                 proven = true;
                 judged[at] = Receiver::Method;
                 // That one field is called like another says nothing of the rest.
-                let kinds = if called { FIELDS } else { any(&[Kind::FieldSet]) };
+                let kinds = if called { MEMBERS } else { any(&[Kind::FieldSet]) };
                 for used in namer.census.uses(receiver).iter().filter(|used| kinds & any(&[used.kind]) != 0) {
                     // That two functions call a third is no sign of an object.
                     if !self.is_marked(used.name, FUNCTION) {

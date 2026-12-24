@@ -47,6 +47,11 @@ fn a_method_uses_what_its_table_has() {
          function T.name(a) return a:id() .. a.data.name end function T.count(a) return a.total end return T",
         "id setId name",
     );
+    // The same with what they call and the table has not.
+    check_methods(
+        "local T = {} function T.a(p) p:b() p:Save(1) end function T.b(p) return p.x end function T.c(p) p:Save(2) end function T.d(p) p:Load() end",
+        "a b c",
+    );
     // The table has a `maid` by chance, which says nothing of `effect`.
     check_methods(
         "local T = {} T.maid = 1 function T.show(a) return a.maid, a.effect end function T.hide(a) return a.effect end return T",
