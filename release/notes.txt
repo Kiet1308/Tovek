@@ -9,8 +9,10 @@ Tovek V3 has one engine for every function. The Beta gave about a tenth of the f
 - A short loop that `-O2` wrote out is a loop again.
 - Classes, private members and `export` of Luau 0.751 are printed as such. In Luau they are still behind flags.
 - Two kinds of scripts the Beta refused are read: those whose calls the VM had rewritten while they ran (`CMPPROTO`), and those whose blocks somebody put in another order.
+- A function flattened into a state machine is printed in the order it runs. A branch behind a test the code answers itself is left out; if it did anything, a comment says what.
 - Functions that no code creates any more, because the compiler dropped the branch around them, are printed too.
 - More parameters are called `self`, or after the field they are stored in. Counters, sums, last values and lists have names of their own.
+- A variable whose type the bytecode recorded for native code says it where nothing else does: `local size: vector = p.size`.
 - The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no parentheses around them any more.
 - In bytecode that is not Roblox's, a folded vector stands where it is used, not in a `createVector` at the top of the script.
 - Compiled again at the levels of its input, the output makes a new function or one object where the script did, and tables of the same size. So `==` between functions and the order of `pairs` agree.

@@ -40,6 +40,10 @@ impl Ops {
         Self(bits)
     }
 
+    pub const fn with(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     pub fn has(self, code: OpCode) -> bool {
         self.0 >> code as u8 & 1 != 0
     }
@@ -90,7 +94,8 @@ pub(in crate::engine) struct Proto {
     /// The last of them is known to be that of its `end`: one that falls off
     /// its end returns there.
     pub ends: bool,
-    /// Types are recorded for its variables.
+    /// Types are recorded for its variables, or for those that functions in it
+    /// share with it.
     pub typed: bool,
     /// The first place that makes it, in the function it was written in.
     creation: u32,
@@ -437,6 +442,11 @@ impl<'a> Program<'a> {
             work.recycle(*ir);
         }
         held
+    }
+
+    /// Whether the game compiled it.
+    pub fn is_game(&self) -> bool {
+        self.key == 203
     }
 
     /// Whether an import (the word behind GETIMPORT) or a global is a standard
@@ -887,12 +897,12 @@ mod tests {
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
         let mut chunk = read.chunk;
         let far = [(1i32 << 30).to_le_bytes()];
-        chunk.functions[0].lines.as_mut().unwrap().steps = &far;
+        chunk.functions[0].lines.as_mut().unwrap().steps = far[..].into();
         assert!(Program::new(&chunk, 1, false).lines(ProtoId(0)).iter().all(|&line| line == 0));
         // The third function on the lines of the first.
         let Ok(Input::Program(read)) = Input::read(SHAPES, 1, Default::default()) else { panic!("no program") };
         let mut chunk = read.chunk;
-        let steps = chunk.functions[0].lines.unwrap().steps;
+        let steps = chunk.functions[0].lines.clone().unwrap().steps;
         chunk.functions[2].lines.as_mut().unwrap().steps = steps;
         assert!(Program::new(&chunk, 1, false).protos[2].shares_lines);
     }

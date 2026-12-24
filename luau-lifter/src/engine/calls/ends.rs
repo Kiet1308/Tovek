@@ -9,7 +9,7 @@
 use super::{
     compare::*,
     constant::{Const, Pool},
-    side::{Ask, Held},
+    side::{Ask, At, Held},
 };
 use crate::{engine::{decide::framed, ssa::*}, op_code::OpCode::*};
 
@@ -257,8 +257,40 @@ impl<'a> Compare<'_, 'a, '_> {
                 results.found[index] = (ir.value(value).reg, value);
             }
         }
+        self.shown(end, meet, &ways, &mut results)?;
         let keeps = self.changed_cells(end, meet, &ways, &results)?;
         Some(Fit { end, results: results.done()?, keeps })
+    }
+
+    /// A result in a variable that only closures read is no value anything reads
+    /// here.
+    fn shown(&mut self, end: OpId, meet: OpId, ways: &[u32], results: &mut Results) -> Option<()> {
+        let caller = self.caller;
+        if !caller.shares() {
+            return Some(());
+        }
+        let at = caller.before(meet);
+        for value in &caller.ir.values[self.made_before(end)] {
+            if self.foreign(value.reg, at, results) {
+                let seen = ways.iter().map(|&way| self.content(value.reg, at, way)).collect::<Option<Vec<_>>>()?;
+                results.place(self, value.reg, seen[0].raw, &seen)?;
+            }
+        }
+        Some(())
+    }
+
+    /// The values the copy makes, up to where it ends.
+    fn made_before(&self, end: OpId) -> std::ops::Range<usize> {
+        let ir = &self.caller.ir;
+        ir.op(self.start).writes.start as usize..ir.op(end).writes.start as usize
+    }
+
+    /// Whether closures see a register that the function has nothing to do with.
+    fn foreign(&self, reg: Reg, at: At, results: &Results) -> bool {
+        !self.cells.iter().any(|cell| cell.1 == reg)
+            && !results.has(reg)
+            && !self.now.opened.iter().any(|pair| pair.1 == reg)
+            && self.caller.shared(reg, at)
     }
 
     /// An argument that the function returns: `{ sealed(make()) }` leaves it where
@@ -418,26 +450,17 @@ impl<'a> Compare<'_, 'a, '_> {
             self.stored(self.now.exits[at].spot.cells, caller.before(meet), way)?;
         }
         // Closures would see a store that no function does.
-        if caller.shares() {
-            let ir = &caller.ir;
-            let made = ir.op(self.start).writes.start..ir.op(end).writes.start;
-            let foreign = made.map(|value| ir.values[value as usize].reg).any(|reg| {
-                !self.cells.iter().any(|cell| cell.1 == reg)
-                    && !results.has(reg)
-                    && !self.now.opened.iter().any(|pair| pair.1 == reg)
-                    && caller.shared(reg, caller.before(meet))
-            });
-            if foreign {
-                return None;
-            }
+        let made = &caller.ir.values[self.made_before(end)];
+        if caller.shares() && made.iter().any(|value| self.foreign(value.reg, caller.before(meet), results)) {
+            return None;
         }
         Some(self.stored_cells(end))
     }
 
     fn stored_cells(&self, end: OpId) -> Vec<Reg> {
         let ir = &self.caller.ir;
-        let made = ir.op(self.start).writes.start as usize..ir.op(end).writes.start as usize;
-        let written = |reg: Reg| ir.values[made.clone()].iter().any(|value| value.reg == reg);
+        let made = &ir.values[self.made_before(end)];
+        let written = |reg: Reg| made.iter().any(|value| value.reg == reg);
         let mut stored: Vec<Reg> = self.cells.iter().map(|cell| cell.1).filter(|&reg| written(reg)).collect();
         // Calls that are back store in them as well, and a function of the
         // caller, handed over and called here, in others.

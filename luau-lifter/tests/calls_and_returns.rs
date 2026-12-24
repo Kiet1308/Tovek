@@ -196,7 +196,7 @@ fn a_loop_that_returns_its_shared_variable_is_one_region() {
     let source = Request::new(BYTECODE, 1).execute_with_report(&mut report).unwrap().source;
     assert!(report.functions.iter().all(|row| row.path == "region"), "{source}");
     assert!(source.contains("\t\titem = item:await()\n\t\treturn item\n\tend\n"), "{source}");
-    assert!(source.contains("\t\titem = 1\n\t\tif item then return item end\n"), "{source}");
+    assert!(source.contains("\t\titem = 1\n\t\treturn item\n"), "{source}");
     // The older path, which takes `-g2`, proved no cell for the `return`.
     outputs(BYTECODE, |source| assert!(source.contains(" = item:await()\n\t\treturn item\n"), "{source}"));
 }
@@ -208,7 +208,7 @@ fn a_loop_that_returns_its_shared_variable_is_one_region() {
 fn arguments_of_a_copy_in_native_code_are_no_variables() {
     outputs(include_bytes!("fixtures/arguments_of_native_copies.luaubc"), |source| {
         assert!(source.contains(" = pretty and \"\\n\" .. indent(data.char, data.size, data.depth) or \"\" -- inferred equivalent call\n"), "{source}");
-        assert!(source.contains("\tlocal size = data.size\n"), "{source}");
+        assert!(source.contains("\tlocal size: number = data.size\n"), "{source}");
         assert!(!source.contains("local char") && !source.contains("local depth"), "{source}");
     });
 }

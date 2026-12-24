@@ -20,6 +20,7 @@ mod select;
 mod shape;
 mod store;
 mod table;
+mod types;
 mod value;
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
@@ -349,6 +350,7 @@ impl Builder<'_, '_> {
                 debug: ir.ranges.get(var.range.index()).map_or(0, |range| range.name),
                 parameter: var.home == Home::Parameter,
                 loops: matches!(var.home, Home::Loop(_)),
+                captured: var.shared,
                 invented: var.invented,
                 register: if var.invented { u8::MAX } else { var.reg.0 },
                 ..Variable::default()
@@ -417,6 +419,7 @@ impl Builder<'_, '_> {
         if !self.program.proto(self.ir.proto()).typed {
             return;
         }
+        self.annotate();
         let types = self.program.function(self.ir.proto()).type_info.as_ref();
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {
@@ -838,9 +841,26 @@ impl Builder<'_, '_> {
             if self.tree.expr(self.work.list[base + 2]) == Expr::Number(1.0) {
                 self.work.list[base + 2] = NONE;
             }
+        } else if self.calls_next(header, base) {
+            self.work.list[base + 2] = self.tree.add(Expr::One(self.work.list[base + 2]));
         }
         let values = self.take_list(base);
         self.work.open.push(Open::For { header, latch, start: self.work.drafts.len(), values });
+    }
+
+    /// Whether a loop is over `next, t, nil`. For `next, t` the VM walks through the
+    /// table by itself, and here it calls `next` each turn: another order, and
+    /// other turns, if the loop stores in the table.
+    fn calls_next(&self, header: OpId, base: usize) -> bool {
+        let op = self.ir.op(header);
+        let next = |id: Id| match self.tree.expr(id) {
+            Expr::Global(name) => self.bytes(name) == b"next",
+            _ => false,
+        };
+        op.code == LOP_FORGPREP
+            && self.program.optimized
+            && matches!(self.work.list[base..], [first, _, last] if next(first) && self.tree.expr(last) == Expr::Nil)
+            && self.ir.maker(self.ir.operands(header)[0]).is_some_and(|maker| self.ir.op(maker).effect == Effect::Pure)
     }
 
     fn close_for(&mut self, header: OpId, start: usize, values: List) {

@@ -20,7 +20,7 @@ fn a_comparison_nobody_reads_asks_for_no_order() {
 #[test]
 fn a_table_may_stand_in_the_condition_of_a_loop() {
     let source = output(include_bytes!("fixtures/combined_table_in_condition.luaubc"));
-    assert!(source.contains("while not { a = Next() } do\n"), "{source}");
+    assert!(source.contains("while #{ a = Next() } ~= count do\n"), "{source}");
 }
 
 /// -O0 and -O2, -g0. The key of an entry whose value is chosen, a chosen value
@@ -124,7 +124,7 @@ fn words_that_make_nothing_are_no_arguments() {
 #[test]
 fn a_chosen_operand_goes_to_the_end_of_the_function() {
     let source = output(include_bytes!("fixtures/combined_choice_handed_to_a_return.luaubc"));
-    assert!(source.contains("\t\tp %= if wide then p2 else Limit\n"), "{source}");
+    assert!(source.contains("\tp %= if wide then p2 else Limit\n"), "{source}");
 }
 
 /// -O1 -g1. The walk goes back to the first of several targets, where nothing
@@ -132,7 +132,7 @@ fn a_chosen_operand_goes_to_the_end_of_the_function() {
 #[test]
 fn an_assignment_may_be_the_first_thing_taken_back() {
     let source = output(include_bytes!("fixtures/combined_targets_of_an_assignment.luaubc"));
-    assert!(source.contains("\tprint(v4, v2, v3)\n\tlocal _ = v4 - 0\n"), "{source}");
+    assert!(source.contains("\tprint(v4, v, v4)\n\tlocal _ = v + v4 * v4\n\treturn v\n"), "{source}");
 }
 
 /// -O2 -g1. A copy of a copy reads the shared variable where the first one does,

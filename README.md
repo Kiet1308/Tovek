@@ -40,10 +40,14 @@ is the lifter for Lua 5.1.
 - Classes, private members and `export` of Luau 0.751 are printed as such.
 - Two kinds of scripts the Beta refused are read: those whose calls the VM had rewritten while
   they ran (`CMPPROTO`), and those whose blocks somebody put in another order.
+- A function flattened into a state machine is printed in the order it runs. A branch behind a
+  test the code answers itself is left out; if it did anything, a comment says what.
 - Functions that no code creates any more, because Luau dropped the branch around them, are
   printed too.
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
   sums, last values and lists have names of their own.
+- A variable whose type the bytecode recorded for native code says it where nothing else does:
+  `local size: vector = p.size`.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
@@ -131,7 +135,7 @@ for scope, methodology and remaining regressions.
 ### What it does
 
 - **Names.** A variable is called after what the bytecode recorded, what its value
-  calls itself (`game:GetService("Players")` is `Players`, `:Clone()` a `clone`), what is
+  calls itself (`game:GetService("Players")` is `Players`, `script.Door:Clone()` a `doorClone`), what is
   done with it (a counter is `count`, a sum `sum`, a table of texts `texts`), or what calls
   say of each other. Where nothing tells, it stays `v` or `p` with a number.
 - **Calls come back.** Luau `-O2` copies small functions into the code that calls them,

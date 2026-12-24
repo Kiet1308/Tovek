@@ -303,6 +303,13 @@ def common_subsequence(a, b):
     return pairs[::-1]
 
 
+def spelled(tokens, names):
+    """{variable: name}, without case and underscores: `_Types` is `Types`.
+    A variable nobody reads may be called `_` and is left out then."""
+    places = collections.Counter(token[2] for token in tokens if token[0] == "binding")
+    return {number: name.lower().replace("_", "") for number, name in names.items() if name != "_" or places[number] > 1}
+
+
 def likeness(source, output):
     """How alike two syntax trees are, each 0..1:
     * `struct`: the share of tokens both have in the same order. A variable
@@ -321,8 +328,8 @@ def likeness(source, output):
             partner[i] = j
             taken.add(j)
     same = sum(x[0] != "binding" or partner.get(x[2]) == y[2] for x, y in matched)
-    declared = [sum(name != "_" for name in names.values()) for names in (a_names, b_names)]
-    equal = sum(a_names[i].lower() == b_names[j].lower() != "_" for i, j in partner.items())
+    wanted, given = spelled(a, a_names), spelled(b, b_names)
+    equal = sum(i in wanted and wanted[i] == given.get(j) for i, j in partner.items())
     return dict(struct=2 * same / (len(a) + len(b)),
-                names=2 * equal / sum(declared) if declared[0] else None,
+                names=2 * equal / (len(wanted) + len(given)) if wanted else None,
                 paired=len(partner) / len(a_names) if a_names else None)

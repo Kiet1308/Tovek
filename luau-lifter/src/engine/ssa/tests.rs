@@ -57,7 +57,7 @@ fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>)
         main: 0,
         userdata_type_names: Vec::new(),
         classes: Vec::new(),
-        first_classes: false,
+        first_classes: false, settled: false,
     }
 }
 
@@ -89,7 +89,7 @@ fn all_fixtures_agree_with_the_oracle() {
             let mut chunk = program.chunk;
             // The driver puts moved code back once a script was refused.
             if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
-                assert!(mend(&mut chunk), "{path:?}");
+                assert!(!mend(&mut chunk, &mut Vec::new()).is_empty(), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {

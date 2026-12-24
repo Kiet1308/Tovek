@@ -22,6 +22,8 @@ pub struct Chunk<'a> {
     /// They are of the first kind: `class A` is a constant that all of the script
     /// sees, and `A.new` makes an object.
     pub first_classes: bool,
+    /// Its tests were looked at that the code itself answers, or need not be.
+    pub settled: bool,
 }
 
 /// A class of the source. Copies of the code around it make it again.
@@ -72,6 +74,6 @@ impl<'a> Chunk<'a> {
         let main = reader.number()?;
         let first_classes = version == FIRST_CLASSES;
         let version = if first_classes { CLASSES } else { version };
-        Ok(Self { version, bytes, string_table, functions, main, userdata_type_names, classes: Vec::new(), first_classes })
+        Ok(Self { version, bytes, string_table, functions, main, userdata_type_names, classes: Vec::new(), first_classes, settled: false })
     }
 }

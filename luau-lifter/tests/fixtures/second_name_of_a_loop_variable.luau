@@ -2,7 +2,7 @@
 -- the two names stand for one value. The copy made of it below is then no
 -- reason to take the variable of the `for` for another variable.
 local function walk(limit)
-	for index = 3, 1 do
+	for index = 3, limit do
 		while ready() do
 		end
 		repeat

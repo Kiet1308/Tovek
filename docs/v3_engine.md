@@ -58,7 +58,17 @@ In `input`, before the first stage:
   `names/private.rs` calls them something, `print/class.rs` writes the class.
 * **Moved blocks** (`layout.rs`). Only once a script was refused: blocks that somebody
   put in another order go back to where the compiler has them, and the script is read
-  again. A loop with two entries has no such order and stays refused.
+  again. A loop that control enters at two places has no such order: the code between
+  the other entry and its first block (`layout/entries.rs`) stands in front of it once
+  more, if that is little. Otherwise the script stays refused.
+
+* **Tests the code answers itself** (`settle.rs`). A test of a constant, or of what an
+  earlier test has told, goes with the code that can never run; a comment says what that
+  code did, if it did anything. A flattened function, a loop that only asks a number which
+  of its arms comes next, becomes its arms in the order they run. `ssa/asks.rs` notes such
+  tests on its walk, and only then the script is read again. Old and new code are run side
+  by side; without a proof the old code stays. Copies of a function are left alone, so that
+  their calls can be put back, and so is code with calls the VM rewrote.
 
 In `build`, on the finished statements:
 

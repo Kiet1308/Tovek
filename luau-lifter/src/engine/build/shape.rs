@@ -12,11 +12,13 @@
 #[cfg(test)]
 mod again;
 mod alike;
+mod steps;
 #[cfg(test)]
 pub(super) mod tests;
 
 use super::{select::*, *};
 use alike::{Alike, LONE, find_repeats};
+use steps::{find_steps, is_chain};
 
 #[derive(Default)]
 pub(in crate::engine) struct Scratch {
@@ -598,18 +600,24 @@ impl Shaper<'_> {
         let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
         // Without lines only a look at them tells.
         let mut again = self.tree.expr_lines.is_empty() && range.len() >= LONE && !self.full;
+        let mut chains = false;
         for &Draft { stmt, row, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
             again |= span.known() && span.first <= body.span.last && !self.full;
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
+            chains |= is_chain(self.tree, stmt);
             self.tree.say_with(stmt, row);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
         let until = std::mem::replace(&mut self.until, NONE);
         if again && let Some(list) = find_repeats(self.tree, self.closed, body.list, above, until) {
+            body.list = list;
+            body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
+        }
+        if chains && !self.full && let Some(list) = find_steps(self.tree, self.closed, body.list, until) {
             body.list = list;
             body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
         }

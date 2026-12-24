@@ -1,4 +1,5 @@
 use super::{Read, Reader, chunk::Chunk};
+use crate::classes;
 
 #[derive(Debug)]
 pub enum Bytecode<'a> {
@@ -23,10 +24,14 @@ impl<'a> Bytecode<'a> {
             // adds FASTPCALL (no serialization change beyond v12/v13).
             version @ 4..=14 => Chunk::parse(&mut reader, encode_key, version).map(Self::Chunk),
             CLASSES => {
-                let first = reader.clone();
-                Chunk::parse(&mut reader, encode_key, CLASSES)
-                    .or_else(|err| Chunk::parse(&mut first.clone(), encode_key, FIRST_CLASSES).map_err(|_| err))
-                    .map(Self::Chunk)
+                // A small class of the first form may read as one of the other,
+                // but not as one its methods fit.
+                let read = |version| Chunk::parse(&mut reader.clone(), encode_key, version);
+                match read(CLASSES) {
+                    Ok(chunk) if classes::are_declared(&chunk) => Ok(chunk),
+                    other => read(FIRST_CLASSES).or(other),
+                }
+                .map(Self::Chunk)
             }
             _ => Err(&"no version of Luau bytecode that is known"),
         }

@@ -147,6 +147,8 @@ struct Walk<'c> {
     /// Loops that are prepared for `next` or `ipairs`.
     prepared: Vec<usize>,
     names: Vec<usize>,
+    /// Types are recorded for variables of a function up to here.
+    typed: bool,
 }
 
 /// Look at every function of a chunk.
@@ -191,6 +193,7 @@ pub(in crate::engine) fn walk(chunk: &Chunk<'_>) -> Checked<Facts> {
         headers: Vec::new(),
         prepared: Vec::new(),
         names: Vec::new(),
+        typed: false,
     };
     for (id, function) in functions.iter().enumerate() {
         walk.function(id, function)?;
@@ -238,6 +241,10 @@ impl<'c> Walk<'c> {
         self.facts.slots.resize(slots + usize::from(function.num_upvalues), Slot::default());
         let (lines, shares_lines) = self.lines();
         let jumps = self.facts.jumps.len();
+        let types = function.type_info.as_ref();
+        // What a function shares is recorded with that, and stands before the one
+        // it is made in.
+        self.typed |= types.is_some_and(|types| types.local_types.len() + types.upvalue_types.len() != 0);
         let mut reach = Lines::default();
         let mut ends = false;
         if let Some(last) = self.facts.lines[lines.range()].last() {
@@ -250,7 +257,7 @@ impl<'c> Walk<'c> {
             shares_lines,
             reach,
             ends,
-            typed: function.type_info.as_ref().is_some_and(|types| !types.local_types.is_empty()),
+            typed: self.typed,
             slots: Span::between(slots, self.facts.slots.len()),
             ..Proto::EMPTY
         };
@@ -328,14 +335,14 @@ impl<'c> Walk<'c> {
         for constant in &self.function.constants {
             last = last.max(if let Constant::String(name) = *constant { name } else { 0 });
             odd |= if let Constant::Number(value) = *constant { value.is_nan() } else { false };
-            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..));
+            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..) | Constant::String(0));
         }
         if last <= strings && !odd {
             return Ok(());
         }
         for constant in &self.function.constants {
             match *constant {
-                Constant::String(name) if name > strings => return Err(self.of_function("invalid string index")),
+                Constant::String(name) if name == 0 || name > strings => return Err(self.of_function("invalid string index")),
                 Constant::Number(_) | Constant::Vector(..) | Constant::VectorD(..) if !spelled::number(constant) => {
                     return Err(spelled::refused(format!(
                         "a NaN constant whose payload no source spelling makes, in prototype {}",
@@ -357,7 +364,7 @@ impl<'c> Walk<'c> {
         let Some(lines) = &self.function.lines else { return (Span::between(start, start), false) };
         let own = self.id as u32 + 1;
         let (mut base, mut offset, mut shares) = (0i32, 0u8, false);
-        for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(lines.steps) {
+        for (words, step) in lines.offsets.chunks(1 << lines.gap).zip(&*lines.steps) {
             base = base.wrapping_add(i32::from_le_bytes(*step));
             if !(0..=LAST_LINE).contains(&base) {
                 offset = words.iter().fold(offset, |sum, &delta| sum.wrapping_add(delta));
@@ -390,7 +397,7 @@ impl<'c> Walk<'c> {
         self.function.constants.get(index).ok_or_else(|| self.error(pc, "constant index"))
     }
 
-    /// The number of a string, 0 for one that is not there.
+    /// The number of a string, from 1 on.
     fn string(&self, pc: usize, index: usize) -> Checked<usize> {
         match *self.constant(pc, index)? {
             Constant::String(name) => Ok(name),

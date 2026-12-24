@@ -11,7 +11,7 @@ fn ad(code: OpCode, a: u8, d: i32, aux: u32) -> Word {
 fn chunk(instructions: Vec<Word>, constants: Vec<Constant>) -> Chunk<'static> {
     let is_vararg = instructions[0].code == LOP_PREPVARARGS;
     Chunk { version: 9, main: 0, bytes: &[], string_table: vec![b"assert", b"pcall"], userdata_type_names: vec![],
-        classes: vec![], first_classes: false,
+        classes: vec![], first_classes: false, settled: false,
         functions: vec![Function { max_stack_size: 8, is_vararg, instructions, constants, ..Function::default() }] }
 }
 
@@ -47,6 +47,7 @@ fn refuses_what_the_vm_takes_for_granted() {
     refused(&forged, "upvalues, which nothing gives");
     refused(&chunk(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 9, 0, 0), bc(LOP_RETURN, 9, 0, 0)], vec![]), "register");
     refused(&chunk(vec![bc(LOP_NEWTABLE, 0, 0, 0).with_aux(1 << 27), bc(LOP_NOP, 0, 0, 0), ret()], vec![]), "table size");
+    refused(&chunk(vec![ret()], vec![Constant::String(0)]), "string index");
     refused(&chunk(vec![bc(LOP_ADDK, 0, 0, 0), ret()], vec![Constant::String(1)]), "number constant");
     let template = |pairs| vec![Constant::String(1), Constant::String(1), Constant::Number(1.0), Constant::TableWithConstants(pairs)];
     refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, -1), (1, 2)])), "a name twice");

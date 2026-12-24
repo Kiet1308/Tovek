@@ -28,6 +28,7 @@ pub(super) fn parse(source: &'static str) -> Parsed {
         lines: Lines::default(),
         ends: false,
         restored: 0,
+        left_out: 0,
     });
     let body = parser.block();
     parser.space();

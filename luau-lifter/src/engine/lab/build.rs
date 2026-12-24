@@ -5,6 +5,7 @@ use super::Job;
 use crate::engine::{
     input::VerifiedChunk,
     run::{self, Settings, Stop, Workspace},
+    ssa,
 };
 use std::{
     cell::RefCell,
@@ -32,13 +33,22 @@ pub(super) fn refusal(stop: Stop) -> String {
     match stop {
         Stop::Refused(proto, fault) => format!("prototype {}, pc {}: {}", proto.0, fault.pc.0, fault.reason),
         Stop::TooLong => "too long".into(),
+        Stop::Asks(_) => ssa::ASKS.into(),
     }
 }
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
-    let settings = settings(mode, "new", job)?;
-    Some(job.input(|VerifiedChunk { mut chunk, facts }| {
+    let settle = mode == "settle";
+    let settings = settings(if settle { "new" } else { mode }, "new", job)?;
+    Some(job.input(|VerifiedChunk { mut chunk, mut facts }| {
         let start = Instant::now();
+        if settle {
+            let some = !super::super::input::settle(&mut chunk, &[]).is_empty();
+            if !some && std::env::var_os("ALL").is_none() {
+                return Ok(String::new());
+            }
+            facts = super::super::program::facts(&chunk).map_err(|refused| format!("SETTLED {}", refused.message))?;
+        }
         // What a panic leaves behind is no good for the next file.
         let mut work = WORK.take();
         let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));

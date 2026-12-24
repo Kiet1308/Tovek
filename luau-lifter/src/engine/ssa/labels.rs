@@ -178,7 +178,8 @@ impl Builder<'_, '_> {
             if self.region(pc).is_some() {
                 return (pc, LOP_CALL);
             }
-            let word = code[pc as usize];
+            // The last loop may never end.
+            let Some(&word) = code.get(pc as usize) else { return (pc, LOP_NOP) };
             let words = match word.code {
                 code if is_nothing(code) => 1 + u32::from(code.has_aux()),
                 LOP_JUMP if is_trampoline(code, pc as usize + 1) => 2,
@@ -303,6 +304,10 @@ impl Builder<'_, '_> {
     /// Keep the loops around a word on a stack, going down the code.
     fn go_on(&self, around: &mut Vec<Loop>, next: &mut usize, pc: u32) {
         while let Some(lasting) = self.work.loops.get(*next).filter(|lasting| lasting.head <= pc) {
+            // One that ended above it would stay below it on the stack.
+            while around.last().is_some_and(|before| before.latch < lasting.head) {
+                around.pop();
+            }
             around.push(*lasting);
             *next += 1;
         }
@@ -553,7 +558,9 @@ impl Builder<'_, '_> {
                 && line(to) != line(pc)
                 && !variable(last)
                 && word(made).a == word(to).a;
-            if !variable(at) || computes {
+            // `return nil` at the end: nobody stores that for a `return` below.
+            let nothing = made > pc && word(made).code == LOP_LOADNIL && word(made).a == word(to).a;
+            if !variable(at) || computes || nothing {
                 return Stood::No;
             }
         }
@@ -650,13 +657,18 @@ impl Builder<'_, '_> {
     /// Which `return`s give variables that were there before the block they
     /// end: the register held something nobody had read yet, or something reads
     /// it behind the `return` before it is written again. The register of a
-    /// value only computed to be returned is new.
+    /// value only computed to be returned is new, and a variable that is declared
+    /// in the arm that returns it is one of that arm alone.
     fn find_variables(&mut self) {
         let mut touch = Touch {
             registers: std::mem::take(&mut self.work.touched),
             block: 1,
             at: 0,
             found: std::mem::take(&mut self.work.variable),
+            tests: false,
+            constant: None,
+            here: Known { held: Registers::below(self.function.num_parameters), ..Known::default() },
+            over: Vec::new(),
         };
         touch.registers.clear();
         touch.registers.resize(256, Touched::default());
@@ -667,12 +679,30 @@ impl Builder<'_, '_> {
             if self.leads(op.pc.0) {
                 touch.block += 1;
             }
+            while let Some((_, known)) = touch.over.pop_if(|over| over.0 <= op.pc.0) {
+                touch.here = known;
+            }
             let word = self.ir.code[op.pc.index()];
+            let jump = self.work.jumps.get(touch.at as usize).filter(|jump| jump.pc == op.pc.0);
+            if matches!(op.code, LOP_CALL | LOP_NAMECALL) {
+                // Its frame is all there is from there on.
+                let below = Registers::below(word.a);
+                touch.here = Known { held: touch.here.held.and(below), read: touch.here.read.and(below), own: touch.here.own.and(below) };
+            }
+            touch.tests = matches!(op.code, LOP_JUMPIF | LOP_JUMPIFNOT);
             operands(self.ir.code, &op, word.a, &mut touch);
+            // No variable has the constant of a comparison.
+            if let Some(reg) = touch.constant.filter(|&reg| asks::TWO.has(word.code) && u32::from(reg) == word.aux) {
+                touch.here.held.set(reg, false);
+            }
+            touch.constant = matches!(op.code, LOP_LOADN | LOP_LOADK).then_some(word.a);
+            if let Some(jump) = jump {
+                touch.leap(jump);
+            }
             if let Form::Restored(call) = op.form {
                 self.ir.restored[call as usize].results.iter().for_each(|reg| touch.write(reg.0));
             }
-            if self.work.jumps.get(touch.at as usize).is_some_and(|jump| jump.pc == op.pc.0) {
+            if jump.is_some() {
                 if op.code == LOP_RETURN && word.b > 1 {
                     touch.leave(word.a, word.b - 1);
                 }
@@ -715,12 +745,55 @@ impl Frame for Lowest {
     }
 }
 
+#[derive(Clone, Copy, Default)]
+struct Registers([u64; 4]);
+
+impl Registers {
+    fn below(reg: u8) -> Self {
+        let bits = |at: u8| u64::MAX.checked_shr(64 - u32::from(reg.saturating_sub(at * 64).min(64))).unwrap_or(0);
+        Self([bits(0), bits(1), bits(2), bits(3)])
+    }
+
+    fn and(self, other: Self) -> Self {
+        Self(std::array::from_fn(|at| self.0[at] & other.0[at]))
+    }
+
+    fn has(self, reg: u8) -> bool {
+        self.0[usize::from(reg / 64)] >> (reg % 64) & 1 != 0
+    }
+
+    fn set(&mut self, reg: u8, to: bool) {
+        let word = &mut self.0[usize::from(reg / 64)];
+        *word = *word & !(1 << (reg % 64)) | u64::from(to) << (reg % 64);
+    }
+}
+
+/// What is so of the registers on every way to a place.
+#[derive(Clone, Copy, Default)]
+struct Known {
+    /// Something was stored there.
+    held: Registers,
+    /// And was read since.
+    read: Registers,
+    /// And read again: an expression computes nothing twice, so it is a variable.
+    own: Registers,
+}
+
 struct Touch {
     registers: Vec<Touched>,
     block: u32,
     /// The next jump.
     at: u32,
     found: Vec<bool>,
+    /// The operation at hand asks whether a value is true, as `a or b` does before
+    /// it gives it.
+    tests: bool,
+    /// The register that the one before it loaded a number or a text to.
+    constant: Option<u8>,
+    here: Known,
+    /// The jumps forwards over the operation at hand: where they land, and what
+    /// is known where they start.
+    over: Vec<(u32, Known)>,
 }
 
 impl Touch {
@@ -736,10 +809,26 @@ impl Touch {
         }
     }
 
+    fn leap(&mut self, jump: &Jump) {
+        if jump.target == NOWHERE || jump.target <= jump.pc {
+            return;
+        }
+        // Behind an arm that jumps over its `else` all is as in front of the arm.
+        if jump.code == LOP_JUMP
+            && let Some((_, known)) = self.over.pop_if(|over| over.0 == jump.end)
+        {
+            self.here = known;
+        }
+        self.over.push((jump.target, self.here));
+    }
+
     fn leave(&mut self, first: u8, count: u8) {
+        let above = self.over.last().map_or(self.here, |over| over.1);
+        let own = (first..first + count).any(|reg| self.here.own.has(reg) && !above.held.has(reg));
         let returned = &mut self.registers[usize::from(first)..][..usize::from(count)];
         let mut new = returned.iter_mut().filter(|register| !register.variable);
         match (new.next(), new.next()) {
+            _ if own => {}
             (None, _) => self.found[self.at as usize] = true,
             (Some(register), None) => register.waits = Some(self.at),
             _ => {}
@@ -752,9 +841,15 @@ impl Touch {
 impl Frame for Touch {
     fn read(&mut self, reg: u8) {
         self.touch(reg, false);
+        if !self.tests {
+            self.here.own.set(reg, self.here.own.has(reg) || self.here.read.has(reg));
+            self.here.read.set(reg, true);
+        }
     }
 
     fn write(&mut self, reg: u8) {
         self.touch(reg, true);
+        self.here.held.set(reg, true);
+        self.here.read.set(reg, false);
     }
 }
