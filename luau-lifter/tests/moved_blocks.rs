@@ -25,3 +25,14 @@ fn loops_that_are_left_early_end_where_they_did() {
     assert!(source.contains("\t\tfor _ = 1, count do\n\t\t\treturn items.first\n\t\tend\n\tuntil ready()\n"), "{source}");
     assert_eq!(output(include_bytes!("fixtures/moved_loops_all.luaubc")), source);
 }
+
+/// Control enters each loop at its test and in its body: what runs up to the
+/// test stands in front of the loop once more, as it did in the source.
+#[test]
+fn a_loop_entered_at_two_places_gets_one_entry() {
+    let source = output(include_bytes!("fixtures/moved_loops_entered_twice.luaubc"));
+    let drain = "\tif flag then\n\t\tstate.size -= 1\n\t\treport(\"taken\", state.size)\n\tend\n\n\twhile p < state.size do\n\t\treport(\"next\", state.first)\n\t\tstate.size -= 1\n\t\treport(\"taken\", state.size)\n\tend\n";
+    assert!(source.contains(drain), "{source}");
+    let rows = "\t\t\tsum += 3\n\t\tend\n\n\t\twhile sum < list[i] and not ready(sum) do\n\t\t\tfor j = 1, 3 do\n\t\t\t\treport(i, j)\n\t\t\tend\n\n\t\t\tsum += 3\n\t\tend\n";
+    assert!(source.contains(rows), "{source}");
+}

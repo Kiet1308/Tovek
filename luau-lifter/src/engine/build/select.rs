@@ -237,7 +237,7 @@ pub(super) fn add(tree: &mut Tree, expr: Expr) -> Id {
     tree.push(expr, Lines::default())
 }
 
-fn list(tree: &mut Tree, ids: &[Id]) -> List {
+pub(super) fn list(tree: &mut Tree, ids: &[Id]) -> List {
     let start = tree.args.len() as u32;
     tree.args.extend_from_slice(ids);
     List { start, len: ids.len() as u32 }
