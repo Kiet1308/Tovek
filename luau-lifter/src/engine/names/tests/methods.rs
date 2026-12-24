@@ -100,6 +100,9 @@ fn a_table_nobody_reads_is_written_with_colons() {
         "local T = React.Component:extend(\"T\") function T.validateProps(a, b) return b end function T.render(a) return 1 end",
         "render",
     );
+    // Roblox calls these, and not with the object.
+    check_methods("local a = x.Remote a.OnServerInvoke = function(b, c) return c end a.OnInvoke = function(b) b.Seen = 1 end", "");
+    check_methods("local T = {} T.__index = T function T.OnInvoke(a, b) a.handler = b end", "OnInvoke");
     // `self` is a name of the script here.
     check_methods("local T = {} function T.Double(a, b) return self * b end", "");
 }

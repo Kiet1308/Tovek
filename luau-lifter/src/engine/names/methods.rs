@@ -77,6 +77,9 @@ pub(super) fn receivers(namer: &mut Namer<'_>) {
     // Functions that take nothing, by their table.
     let mut empty = Vec::new();
     definitions.retain(|definition| {
+        if is_callback(namer.source.bytes(definition.name)) && script.classes.binary_search(&definition.owner).is_err() {
+            return false;
+        }
         let takes = namer.receiver(definition.function).is_some();
         if !takes {
             empty.push((definition.owner, definition.name));
@@ -316,6 +319,22 @@ impl Namer<'_> {
 
 const FIELDS: u32 = any(&[Kind::Field, Kind::FieldSet]);
 const MEMBERS: u32 = FIELDS | any(&[Kind::Receiver]);
+
+/// What Roblox calls by itself: `remote.OnServerInvoke = function(player) end`.
+/// None gets the object it is stored in.
+fn is_callback(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"OnInvoke"
+            | b"OnServerInvoke"
+            | b"OnClientInvoke"
+            | b"OnIncomingMessage"
+            | b"OnBubbleAdded"
+            | b"OnChatWindowAdded"
+            | b"ShouldDeliverCallback"
+            | b"ProcessReceipt"
+    )
+}
 
 /// Whether what Luau calls by itself under a name gets the object, or either of two.
 fn metamethod(name: Word) -> Option<bool> {
