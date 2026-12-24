@@ -171,8 +171,8 @@ pub(super) fn objects(namer: &mut Namer<'_>, game: &Game) -> bool {
         }
         let class = namer.pool.word(game.without_prefix(class));
         let Some(mut name) = namer.pool.camel(class) else { continue };
-        // What `NPCs` makes is one of them. Of a longer name nobody knows:
-        // `LifecycleHooks` are one thing, `EggCmds` make eggs.
+        // What `Turrets` makes is one of them. Of a longer name nobody knows:
+        // `RangeLimits` are one thing, `TurretTools` make turrets.
         if let Some(one) = namer.pool.singular(name) {
             match namer.pool.str(name) {
                 "settings" | "options" | "stats" | "controls" => {}
