@@ -47,6 +47,7 @@ fn refuses_what_the_vm_takes_for_granted() {
     refused(&forged, "upvalues, which nothing gives");
     refused(&chunk(vec![bc(LOP_PREPVARARGS, 0, 0, 0), bc(LOP_GETVARARGS, 9, 0, 0), bc(LOP_RETURN, 9, 0, 0)], vec![]), "register");
     refused(&chunk(vec![bc(LOP_NEWTABLE, 0, 0, 0).with_aux(1 << 27), bc(LOP_NOP, 0, 0, 0), ret()], vec![]), "table size");
+    refused(&chunk(vec![ret()], vec![Constant::String(0)]), "string index");
     refused(&chunk(vec![bc(LOP_ADDK, 0, 0, 0), ret()], vec![Constant::String(1)]), "number constant");
     let template = |pairs| vec![Constant::String(1), Constant::String(1), Constant::Number(1.0), Constant::TableWithConstants(pairs)];
     refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, -1), (1, 2)])), "a name twice");

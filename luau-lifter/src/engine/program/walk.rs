@@ -328,14 +328,14 @@ impl<'c> Walk<'c> {
         for constant in &self.function.constants {
             last = last.max(if let Constant::String(name) = *constant { name } else { 0 });
             odd |= if let Constant::Number(value) = *constant { value.is_nan() } else { false };
-            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..));
+            odd |= matches!(constant, Constant::Vector(..) | Constant::VectorD(..) | Constant::String(0));
         }
         if last <= strings && !odd {
             return Ok(());
         }
         for constant in &self.function.constants {
             match *constant {
-                Constant::String(name) if name > strings => return Err(self.of_function("invalid string index")),
+                Constant::String(name) if name == 0 || name > strings => return Err(self.of_function("invalid string index")),
                 Constant::Number(_) | Constant::Vector(..) | Constant::VectorD(..) if !spelled::number(constant) => {
                     return Err(spelled::refused(format!(
                         "a NaN constant whose payload no source spelling makes, in prototype {}",
@@ -390,7 +390,7 @@ impl<'c> Walk<'c> {
         self.function.constants.get(index).ok_or_else(|| self.error(pc, "constant index"))
     }
 
-    /// The number of a string, 0 for one that is not there.
+    /// The number of a string, from 1 on.
     fn string(&self, pc: usize, index: usize) -> Checked<usize> {
         match *self.constant(pc, index)? {
             Constant::String(name) => Ok(name),
