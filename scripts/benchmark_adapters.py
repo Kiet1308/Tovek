@@ -10,6 +10,8 @@ import time
 import urllib.error
 import urllib.request
 
+from roadmap_v2 import own_names
+
 ENDPOINT = 'https://api.lua.expert/decompile'
 MAX_RESPONSE = 16 * 1024 * 1024
 
@@ -81,8 +83,9 @@ class Expert:
 class Native:
     def __init__(self, binary, timeout=30):
         self.binary, self.timeout = Path(binary).resolve(strict=True), timeout
+        self.own = own_names(self.binary)
         self.identity = dict(kind='local_cli', binary=str(self.binary), sha256=digest(self.binary.read_bytes()),
-                             arguments=['<identical raw bytecode>'], threads=1,
+                             arguments=['<identical raw bytecode>', *self.own], threads=1,
                              timing='process wall time including startup and I/O; warm filesystem cache')
 
     def invoke(self, bytecode, retry=True):
@@ -90,7 +93,7 @@ class Native:
         env['RAYON_NUM_THREADS'] = '1'
         start = time.perf_counter()
         try:
-            result = subprocess.run([str(self.binary), str(bytecode.resolve())], capture_output=True,
+            result = subprocess.run([str(self.binary), str(bytecode.resolve()), *self.own], capture_output=True,
                                     timeout=self.timeout, env=env)
             body, error = result.stdout, result.stderr.decode('utf-8', errors='replace')
             status = classify_body(body) if result.returncode == 0 else 'process_error'

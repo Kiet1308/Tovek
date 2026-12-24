@@ -20,7 +20,7 @@ import sys
 import tempfile
 import time
 
-from roadmap_v2 import sha256
+from roadmap_v2 import own_names, sha256
 
 
 def tree_hash(root, pattern):
@@ -90,7 +90,7 @@ def main():
         if not separator or not label or any(c in label for c in "/\\:") or label in binaries:
             parser.error("--lifter needs unique simple labels")
         binaries[label] = pathlib.Path(path).resolve(strict=True)
-    lifter_args = {label: [] for label in binaries}
+    lifter_args = {label: own_names(binaries[label]) for label in binaries}
     for spec in args.lifter_arg:
         label, separator, argument = spec.partition('=')
         if not separator or label not in binaries or not argument:

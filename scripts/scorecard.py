@@ -41,6 +41,7 @@ import sys
 import tempfile
 
 from bytecode_roundtrip import OP_INDEX, BytecodeError, parse_chunk
+from roadmap_v2 import own_names
 
 DEFAULT_SAMPLES = pathlib.Path("D:/Medal/v22-work/tmp/deinline-research")
 
@@ -275,7 +276,7 @@ def decompile(lifter: str, samples: pathlib.Path, index: list, out: pathlib.Path
     """Write ``out/<name>.luau`` for every sample; return each one's stats,
     or ``None`` for a lifter without ``--stats-json``."""
     out.mkdir(parents=True, exist_ok=True)
-    with_stats = supports_stats(lifter)
+    with_stats, own = supports_stats(lifter), own_names(lifter)
     stats = {}
     with tempfile.TemporaryDirectory(prefix="scorecard-") as scratch:
         scratch = pathlib.Path(scratch)
@@ -284,7 +285,7 @@ def decompile(lifter: str, samples: pathlib.Path, index: list, out: pathlib.Path
             (scratch / "in").mkdir()
             for name in corpus:
                 shutil.copy(samples / "corpus" / name / "input.lua", scratch / "in" / f"{name}.lua")
-            report = ["--stats-json", scratch / "corpus.json"] if with_stats else []
+            report = [*own, *(["--stats-json", scratch / "corpus.json"] if with_stats else [])]
             subprocess.run([lifter, "decompile-folder", scratch / "in", scratch / "out", "--key", "203", *report],
                            capture_output=True)
             if (scratch / "corpus.json").exists():
@@ -299,7 +300,7 @@ def decompile(lifter: str, samples: pathlib.Path, index: list, out: pathlib.Path
                 continue
             name = x["name"]
             report = scratch / f"{name}.json"
-            run = subprocess.run([lifter, samples / "public" / name / "input.bin",
+            run = subprocess.run([lifter, samples / "public" / name / "input.bin", *own,
                                   *(["--stats-json", report] if with_stats else [])], capture_output=True)
             text = run.stdout.decode("utf-8", "replace").replace("\r\n", "\n")
             if run.returncode != 0:
