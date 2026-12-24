@@ -452,6 +452,21 @@ impl<'a> Side<'a> {
             && self.in_list(id)
     }
 
+    /// Whether an operation makes a table with entries where a shared variable is
+    /// by then. Luau makes that of `x = { .. }` elsewhere, and only what a function
+    /// returns whose code it copied right there.
+    pub fn fills_shared(&self, id: OpId) -> bool {
+        let op = self.ir.op(id);
+        makes_filled(&self.ir, id) && self.shares() && self.shared(self.ir.values[op.writes.start as usize].reg, self.before(id))
+    }
+
+    /// Whether a function returns a table that it makes for that.
+    pub fn gives_table(&self) -> bool {
+        self.ir.ops.iter().filter(|op| op.code == LOP_RETURN).any(|op| {
+            self.ir.reads[op.reads.range()].first().and_then(|&value| self.ir.maker(value)).is_some_and(|maker| makes_filled(&self.ir, maker))
+        })
+    }
+
     /// What a register that closures share holds at some point: a value, or
     /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
@@ -626,6 +641,12 @@ impl<'a> Side<'a> {
         };
         Some(Question { asks, jumps_if: holds, value })
     }
+}
+
+/// Whether an operation makes a table for some entries.
+fn makes_filled(ir: &Ir<'_>, id: OpId) -> bool {
+    let word = ir.word(id);
+    word.code == LOP_DUPTABLE || word.code == LOP_NEWTABLE && (word.b != 0 || word.aux != 0)
 }
 
 /// See [`Side::below`].

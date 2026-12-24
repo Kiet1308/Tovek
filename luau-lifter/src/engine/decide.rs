@@ -485,7 +485,7 @@ pub(in crate::engine) fn control(program: &Program<'_>, ir: &Ir<'_>, work: &mut 
         operands.exports(ir, plan);
     }
     if !operands.tables.is_empty() {
-        tables.find(program, ir, operands, plan);
+        tables.find(program, ir, &cells.tables, operands, plan);
     }
     flow::flow(ir, operands, flow, plan, ranges)
 }

@@ -251,6 +251,14 @@ impl Table {
         if named && below && program.optimized && names(program, ir, stores) <= hash { 0 } else { sizes.count }
     }
 
+    /// Whether other code may run before the last entry is there. Luau made the
+    /// table in the variable itself only because it copied a function there, and a
+    /// constructor would be stored when it is full.
+    fn is_filled_late(&self, ir: &Ir<'_>, entries: &[OpId]) -> bool {
+        let acts = |id: u32| ir.op(OpId(id)).effect.acts() && entries.binary_search(&OpId(id)).is_err();
+        entries.last().is_some_and(|last| (self.op.0 + 1..last.0).any(acts))
+    }
+
     /// Whether the names stored to account for the size alone, and `[1] = a`,
     /// `[2] = b` for the array.
     fn sized_by_names(&self, program: &Program<'_>, ir: &Ir<'_>, stores: &[OpId], (hash, array): (usize, f64)) -> bool {
@@ -341,7 +349,8 @@ fn place(ir: &Ir<'_>, table: OpId, name: usize, last: u8) -> Option<u8> {
 
 impl Tables {
     /// Find the literals and take their stores from the uses of the tables.
-    pub(super) fn find(&mut self, program: &Program<'_>, ir: &Ir<'_>, operands: &mut Operands, plan: &mut Plan) {
+    /// `seen`: tables that closures have from the start.
+    pub(super) fn find(&mut self, program: &Program<'_>, ir: &Ir<'_>, seen: &[OpId], operands: &mut Operands, plan: &mut Plan) {
         self.collect(ir, operands, plan);
         self.sort();
         // The table made first is the outer one. One whose stores are statements
@@ -357,6 +366,9 @@ impl Tables {
                 && matches!(ir.op(reader).code, LOP_SETTABLEKS | LOP_SETLIST)
                 && ir.operands(reader)[0] != ValueId(value as u32);
             table.owned = table.entries(program, ir, stores, direct, inside) as u32;
+            if seen.contains(&table.op) && table.is_filled_late(ir, &stores[..table.owned as usize]) {
+                table.owned = 0;
+            }
             if operands.of[value].uses > table.owned + 1 || operands.of[value].captured {
                 statement = table.op;
             }

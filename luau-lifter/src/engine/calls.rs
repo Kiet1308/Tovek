@@ -34,7 +34,7 @@ use compare::{Compare, Functions, Scratch, Variable, plain};
 use constant::{Const, Pool};
 use ends::{Found, Handed};
 use side::{Held, Side, Taken};
-use start::{Needs, Operand, Prints, Shape, Start, Starts, Walk, calls_out, mark, places};
+use start::{Needs, Only, Operand, Prints, Shape, Start, Starts, Walk, calls_out, mark, places};
 use std::cell::{OnceCell, RefCell};
 
 /// What the chunk gets back.
@@ -398,8 +398,12 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if lines {
                 starts.retain(|start| program.is_shared(start.line, id));
             } else {
-                let common = !this.stands_out(id) && !this.is_left_over(id);
-                starts.iter_mut().for_each(|start| start.item = common);
+                let only = match () {
+                    _ if this.stands_out(id) || this.is_left_over(id) => Only::No,
+                    _ if this.stores(id) => Only::Items,
+                    _ => Only::Shared,
+                };
+                starts.iter_mut().for_each(|start| start.only = only);
                 starts.extend(this.stores(id).then(|| Start::bare(0, id)));
             }
             starts
@@ -694,7 +698,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             && function.num_parameters <= MOST_PARAMETERS
             && function.instructions.len() <= MOST_WORDS
             && self.program.made_once(id)
-            && (self.lines || self.stands_out(id) || self.stores(id) || self.is_left_over(id))
+            && (self.lines || self.stands_out(id) || self.stores(id) || self.is_left_over(id) || self.raw(id).is_some_and(Side::gives_table))
             && (self.has_name(id) || self.lines && self.member(id).is_some())
     }
 
@@ -887,7 +891,11 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         while let Some(start) = row.next().filter(|start| start.helper < id) {
             let home = self.site(start.helper).is_some_and(|site| site.home == id);
             let needs = start.needs;
-            if start.item && !side.in_list(here) || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
+            let proves = match start.only {
+                Only::No => true,
+                only => only == Only::Items && side.in_list(here) || side.fills_shared(here),
+            };
+            if !proves || start.helper == tried || if home { start.inner } else { needs.home } || needs.vectors && !vectors {
                 continue;
             }
             if start.next != u64::MAX {
