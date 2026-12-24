@@ -59,8 +59,12 @@ impl Builder<'_, '_> {
         let mut tags: Vec<(VarId, u8)> = tagged.filter(|(var, _)| var.known()).collect();
         tags.sort_unstable();
         tags.dedup();
+        if tags.is_empty() {
+            return;
+        }
         let known = |value: usize| (self.plan.variable[value], value);
-        let mut values: Vec<(VarId, usize)> = (0..self.ir.joins as usize).map(known).filter(|(var, _)| var.known()).collect();
+        let is_told = |(var, _): &(VarId, usize)| tags.binary_search_by_key(var, |tag| tag.0).is_ok();
+        let mut values: Vec<(VarId, usize)> = (0..self.ir.joins as usize).map(known).filter(is_told).collect();
         values.sort_unstable();
         for at in 0..tags.len() {
             let (var, tag) = tags[at];

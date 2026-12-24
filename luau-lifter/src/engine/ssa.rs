@@ -818,6 +818,7 @@ pub(in crate::engine) struct Workspace {
     constructs: Vec<(OpId, values::Held)>,
     /// The tests that might have an answer.
     suspects: Vec<asks::Suspect>,
+    sources: asks::Seen,
     /// By register, see [`asks::Tested`]. `turn` tells functions apart.
     tested: Box<[asks::Tested]>,
     turn: u32,
