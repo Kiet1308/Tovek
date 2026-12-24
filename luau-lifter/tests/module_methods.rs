@@ -25,7 +25,7 @@ fn decompile(bytecode: &[u8]) -> String {
 fn a_returned_table_of_functions_is_a_module() {
     let source = decompile(include_bytes!("fixtures/module_of_functions.luaubc"));
     assert!(source.contains("local Module = {}\nModule.LIMIT = 3\n"), "{source}");
-    assert!(source.contains("\nfunction Module:open(") && source.contains("\nfunction Module:close("), "{source}");
+    assert!(source.contains("\nfunction Module.open(self)") && source.contains("\nfunction Module.close(self)"), "{source}");
     assert!(source.trim_end().ends_with("return Module"), "{source}");
 }
 

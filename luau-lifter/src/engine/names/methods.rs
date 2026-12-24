@@ -12,7 +12,10 @@ use super::{
     uses::{Home, Kind, Place, Use, any},
     vocabulary as w, words,
 };
-use crate::engine::tree::{Expr, FnId, Id, Key, Local, NONE, Text};
+use crate::{
+    deserializer::function::{LBC_TYPE_ANY, LBC_TYPE_TABLE},
+    engine::tree::{Expr, FnId, Id, Key, Local, NONE, Text},
+};
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(super) enum Receiver {
@@ -20,6 +23,9 @@ pub(super) enum Receiver {
     None,
     /// Called `self`, but not written with a colon.
     Named,
+    /// Works on what it is given, and nothing shows that this is the table:
+    /// called `self` for want of a better name.
+    Worked,
     Method,
 }
 
@@ -68,24 +74,42 @@ pub(super) fn receivers(namer: &mut Namer<'_>) {
     let mut objects: Vec<_> =
         script.objects.iter().filter_map(|&(object, class)| Some((object, class?))).collect();
     let mut methods = Vec::new();
-    definitions.retain(|definition| namer.receiver(definition.function).is_some());
+    // Functions that take nothing, by their table.
+    let mut empty = Vec::new();
+    definitions.retain(|definition| {
+        if is_callback(namer.source.bytes(definition.name)) && script.classes.binary_search(&definition.owner).is_err() {
+            return false;
+        }
+        let takes = namer.receiver(definition.function).is_some();
+        if !takes {
+            empty.push((definition.owner, definition.name));
+        }
+        takes
+    });
+    empty.sort_unstable();
     definitions.sort_by_key(|definition| definition.owner);
     for group in definitions.chunk_by(|a, b| a.owner == b.owner) {
         let class = script.real_class(group[0].owner);
-        let judged = match class {
+        let takes = match class {
             Some(class) => script.judge_class(namer, group, class),
             None => script.judge(namer, group),
         };
-        for (definition, takes) in group.iter().zip(judged) {
-            let receiver = if !takes && (class.is_some() || !namer.has_private(definition.function)) {
-                Receiver::None
-            } else if takes && namer.written_with_colon(definition.function) {
-                Receiver::Method
-            } else {
-                Receiver::Named
+        let mut judged: Vec<_> =
+            takes.into_iter().map(|takes| if takes { Receiver::Method } else { Receiver::None }).collect();
+        if class.is_none() {
+            if let Some(table) = script.plain_table(namer, group) {
+                script.judge_plain(namer, group, table, &mut judged);
+            }
+            script.judge_unread(namer, group, &empty, &mut judged);
+        }
+        for (definition, judged) in group.iter().zip(judged) {
+            let receiver = match judged {
+                Receiver::None if class.is_none() && namer.has_private(definition.function) => Receiver::Named,
+                Receiver::Worked | Receiver::Method if !namer.written_with_colon(definition.function) => Receiver::Named,
+                judged => judged,
             };
             namer.on.receivers[definition.function.index()] = receiver;
-            if receiver != Receiver::None {
+            if !matches!(receiver, Receiver::None | Receiver::Worked) {
                 objects.extend(namer.receiver(definition.function).map(|object| (object, definition.owner)));
                 if class.is_some() {
                     methods.push(definition.function);
@@ -293,7 +317,34 @@ impl Namer<'_> {
     }
 }
 
-const MEMBERS: u32 = any(&[Kind::Field, Kind::FieldSet, Kind::Receiver]);
+const FIELDS: u32 = any(&[Kind::Field, Kind::FieldSet]);
+const MEMBERS: u32 = FIELDS | any(&[Kind::Receiver]);
+
+/// What Roblox calls by itself: `remote.OnServerInvoke = function(player) end`.
+/// None gets the object it is stored in.
+fn is_callback(name: &[u8]) -> bool {
+    matches!(
+        name,
+        b"OnInvoke"
+            | b"OnServerInvoke"
+            | b"OnClientInvoke"
+            | b"OnIncomingMessage"
+            | b"OnBubbleAdded"
+            | b"OnChatWindowAdded"
+            | b"ShouldDeliverCallback"
+            | b"ProcessReceipt"
+    )
+}
+
+/// Whether what Luau calls by itself under a name gets the object, or either of two.
+fn metamethod(name: Word) -> Option<bool> {
+    match name {
+        w::__index | w::__newindex | w::__call | w::__tostring | w::__len | w::__iter | w::__unm | w::__close => Some(true),
+        w::__eq | w::__lt | w::__le | w::__add | w::__sub | w::__mul | w::__div | w::__idiv | w::__mod | w::__pow
+        | w::__concat => Some(false),
+        _ => None,
+    }
+}
 
 /// What the calls and stores of the script say of its tables.
 #[derive(Default)]
@@ -312,7 +363,21 @@ struct Script {
     made_with: Vec<(u64, Text)>,
     /// What `setmetatable` gave a class.
     objects: Vec<(Local, Option<u64>)>,
+    /// By text: what the name is in the table looked at last that has it, and
+    /// above that which one it is.
+    marks: Vec<u32>,
+    /// The number of tables so far.
+    tables: u32,
 }
+
+/// A field of the table, no function.
+const OWN: u32 = 1;
+/// A function of the table.
+const FUNCTION: u32 = 2;
+/// What is called with a colon on the table, or by a function of it on its parameter.
+const CALLED: u32 = 4;
+/// What a method uses of its object.
+const KEPT: u32 = 8;
 
 impl Script {
     fn classes(&mut self, namer: &Namer<'_>) {
@@ -327,6 +392,7 @@ impl Script {
             self.objects(namer);
         }
         self.called.resize(namer.source.strings.len() + namer.tree.texts.len(), 0);
+        self.marks.resize(self.called.len(), 0);
         for &(call, _) in &census.calls {
             match namer.tree.expr(call) {
                 // `StarterGui:SetCore(...)` says nothing of a `SetCore` of the script.
@@ -424,6 +490,11 @@ impl Script {
         real_class(&self.real, path)
     }
 
+    /// Whether some call with a dot passes the function something else than its table.
+    fn is_on_others(&self, definition: &Definition) -> bool {
+        self.on_others.binary_search(&joined(definition.owner, definition.name.0)).is_ok()
+    }
+
     /// Which functions of a class of Luau take an object. All of them write it as
     /// a parameter, and most do.
     fn judge_class(&self, namer: &mut Namer<'_>, group: &[Definition], class: u32) -> Vec<bool> {
@@ -450,7 +521,7 @@ impl Script {
                 w::__add | w::__sub | w::__mul | w::__div | w::__idiv | w::__mod | w::__pow | w::__concat | w::__eq | w::__lt
                 | w::__le => false,
                 _ if text.starts_with("__") || self.called[definition.name.index()] & COLON != 0 || uses.iter().any(own) => true,
-                _ if self.on_others.binary_search(&joined(definition.owner, definition.name.0)).is_ok()
+                _ if self.is_on_others(definition)
                     || self.static_calls.contains(&definition.name) =>
                 {
                     false
@@ -468,14 +539,143 @@ impl Script {
         group.iter().map(takes).collect()
     }
 
-    /// Which functions of one table are methods.
-    fn judge(&self, namer: &mut Namer<'_>, group: &[Definition]) -> Vec<bool> {
+    /// The variable of a table that is made here, is no class and gets functions
+    /// under names: they are called with the table or with something else.
+    fn plain_table(&self, namer: &Namer<'_>, group: &[Definition]) -> Option<Local> {
+        let stored = group.iter().find(|definition| !definition.entry)?;
+        let Place::Field(base, _) = namer.census.functions[stored.function.index()].place else { return None };
+        let table = namer.local(base)?;
+        let made = matches!(namer.bare(namer.binding(table).only), Expr::Table { .. });
+        (made && self.classes.binary_search(&stored.owner).is_err()).then_some(table)
+    }
+
+    /// Which functions of such a table that look like methods are. One that works
+    /// on a record it is given looks like it: it stores fields, private ones too,
+    /// and calls what is named like a function beside it on something else. But a
+    /// method is called on the table, calls another one on its parameter, is
+    /// called so by another one, or uses a field that the table has or something
+    /// that such a method uses.
+    fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
+        // `judge` has marked the functions of this table.
+        let mut known = judged.contains(&Receiver::Method);
+        let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
+        let uses = namer.census.uses(table).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0);
+        for (name, what) in entries.chain(uses.map(|used| (used.name, if used.kind == Kind::Receiver { CALLED } else { OWN }))) {
+            if namer.on.fields.any(name) == (what == CALLED) {
+                known = true;
+                self.mark(name, what);
+            }
+        }
+        if !known {
+            return;
+        }
+        // The functions that may take the table: the place of each, what it takes,
+        // and whether what it does with that is what a method does.
+        let mut open = Vec::with_capacity(group.len());
+        for (at, definition) in group.iter().enumerate() {
+            let Some(receiver) = namer.receiver(definition.function).filter(|&local| namer.can_be_self(local)) else { continue };
+            let name = namer.text(definition.name);
+            if self.is_on_others(definition) || metamethod(name).is_some() {
+                continue;
+            }
+            let (mut calls, mut shares) = (false, false);
+            for used in namer.census.uses(receiver).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0) {
+                shares |= self.is_marked(used.name, OWN);
+                if used.kind == Kind::Receiver && used.name != definition.name && self.is_marked(used.name, FUNCTION) {
+                    self.mark(used.name, CALLED);
+                    calls = true;
+                }
+            }
+            let makes = matches!(name, w::new | w::New | w::create | w::Create);
+            // A function that places a frame is no method of the frame.
+            shares = shares && !makes && !namer.like_an_instance(receiver);
+            open.push((at, receiver, calls && !makes, shares));
+        }
+        let mut proven = false;
+        open.retain(|&(at, receiver, calls, shares)| {
+            let called = calls || self.is_marked(group[at].name, CALLED);
+            if called || shares {
+                proven = true;
+                judged[at] = Receiver::Method;
+                // That one field is called like another says nothing of the rest.
+                let kinds = if called { MEMBERS } else { any(&[Kind::FieldSet]) };
+                for used in namer.census.uses(receiver).iter().filter(|used| kinds & any(&[used.kind]) != 0) {
+                    // That two functions call a third is no sign of an object.
+                    if !self.is_marked(used.name, FUNCTION) {
+                        self.mark(used.name, KEPT);
+                    }
+                }
+            }
+            !(called || shares)
+        });
+        for (at, receiver, ..) in open {
+            let reads = namer.binding(receiver).kinds != 0;
+            let like_them = if reads { namer.members(receiver).any(|name| self.is_marked(name, KEPT)) } else { proven };
+            if like_them && !namer.stands_apart(group[at].name) {
+                judged[at] = Receiver::Method;
+            } else if reads && judged[at] == Receiver::Method && namer.tree.locals[receiver.index()].debug == 0 {
+                judged[at] = Receiver::Worked;
+            }
+        }
+    }
+
+    fn mark(&mut self, name: Text, what: u32) {
+        let mark = &mut self.marks[name.index()];
+        if *mark >> 4 != self.tables {
+            *mark = self.tables << 4;
+        }
+        *mark |= what;
+    }
+
+    fn is_marked(&self, name: Text, what: u32) -> bool {
+        let mark = self.marks[name.index()];
+        mark >> 4 == self.tables && mark & what != 0
+    }
+
+    /// Where no function of a table reads what it takes but the methods, the
+    /// author wrote them all with a colon.
+    fn judge_unread(&self, namer: &mut Namer<'_>, group: &[Definition], empty: &[(u64, Text)], judged: &mut [Receiver]) {
+        let mut open = Vec::new();
+        for (at, definition) in group.iter().enumerate() {
+            if judged[at] == Receiver::Method {
+                continue;
+            }
+            let receiver = namer.receiver(definition.function).expect("the others are gone");
+            if namer.stands_apart(definition.name) {
+                continue;
+            }
+            if namer.binding(receiver).kinds != 0 || !namer.can_be_self(receiver) || self.is_on_others(definition) {
+                return;
+            }
+            // One the author wrote, he wrote behind a dot.
+            if !definition.entry && !namer.is_of(receiver, LBC_TYPE_ANY) {
+                open.push(at);
+            }
+        }
+        let owner = group[0].owner;
+        let empty = &empty[empty.partition_point(|&(table, _)| table < owner)..];
+        if open.is_empty()
+            || empty.iter().take_while(|&&(table, _)| table == owner).any(|&(_, name)| !namer.stands_apart(name))
+        {
+            return;
+        }
+        for at in open {
+            if namer.written_with_colon(group[at].function) {
+                judged[at] = Receiver::Method;
+            }
+        }
+    }
+
+    /// Which functions of one table are methods, or look like it.
+    fn judge(&mut self, namer: &mut Namer<'_>, group: &[Definition]) -> Vec<bool> {
+        self.tables += 1;
+        for definition in group {
+            self.mark(definition.name, FUNCTION);
+        }
         let owner = group[0].owner;
         let component = self.components.binary_search(&owner).is_ok();
         let class = component || self.classes.binary_search(&owner).is_ok();
         let mut takes: Vec<Option<bool>> = Vec::with_capacity(group.len());
-        let mut names: Vec<Text> = group.iter().map(|definition| definition.name).collect();
-        names.sort_unstable();
         let mut proven = false;
         let mut shared: Vec<Text> = Vec::new();
         let mut kept: Vec<Text> = Vec::new();
@@ -490,18 +690,14 @@ impl Script {
             let uses = namer.census.uses(receiver);
             let answer = {
                 let sibling = || {
-                    uses.iter().any(|used| used.kind == Kind::Receiver && names.binary_search(&used.name).is_ok())
+                    uses.iter().any(|used| used.kind == Kind::Receiver && self.is_marked(used.name, FUNCTION))
                 };
                 let private = || namer.members(receiver).any(|name| namer.source.bytes(name).starts_with(b"_"));
-                let other = self.on_others.binary_search(&joined(owner, definition.name.0)).is_ok();
+                let other = self.is_on_others(definition);
                 // `emitter:Emit(5)` says nothing of an `Emit` of the script.
                 let by_colon = called == COLON && (class || !api::of_roblox(name));
                 match name {
-                    w::__index | w::__newindex | w::__call | w::__tostring | w::__len | w::__iter | w::__unm | w::__close => {
-                        Some(true)
-                    }
-                    w::__eq | w::__lt | w::__le | w::__add | w::__sub | w::__mul | w::__div | w::__idiv | w::__mod | w::__pow
-                    | w::__concat => Some(false),
+                    _ if let Some(takes) = metamethod(name) => Some(takes),
                     w::new | w::New | w::create | w::Create if !by_colon => Some(false),
                     _ if by_colon || (class || !other) && sibling() => {
                         proven = true;
@@ -548,7 +744,7 @@ impl Script {
         let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
         shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));
         // That two functions call a third is no sign of an object.
-        shared.retain(|field| names.binary_search(field).is_err());
+        shared.retain(|&field| !self.is_marked(field, FUNCTION));
         shared.sort_unstable();
         let mut answers = Vec::with_capacity(group.len());
         for (definition, takes) in group.iter().zip(takes) {
@@ -584,13 +780,23 @@ impl Namer<'_> {
         self.tree.bindings[parameters.range()].first().copied()
     }
 
+    /// Whether a function says nothing of those beside it: what makes an object,
+    /// and what Luau or React calls by itself.
+    fn stands_apart(&mut self, name: Text) -> bool {
+        self.source.bytes(name).starts_with(b"__")
+            || matches!(
+                self.text(name),
+                w::new | w::New | w::create | w::Create | w::getDerivedStateFromProps | w::validateProps
+            )
+    }
+
     /// A parameter that is stored into again, was called something else or has a
-    /// type to be written is no `self`.
+    /// type is no `self`: that of a method is recorded as any table.
     fn can_be_self(&mut self, local: Local) -> bool {
         let recorded = self.tree.locals[local.index()].debug;
         self.binding(local).stores == 1
             && (recorded == 0 || self.text(Text(recorded - 1)) == w::SELF)
-            && self.annotation(local).is_none()
+            && matches!(self.tag(local), None | Some(LBC_TYPE_TABLE | LBC_TYPE_ANY))
     }
 
     /// A function in a field whose first parameter has private fields takes an

@@ -151,7 +151,12 @@ fn spell_all(namer: &mut Namer<'_>, work: &mut Workspace, unique: bool, vector3:
         if binding.home == Home::Parameter(0) {
             let function = FnId(binding.function);
             let receiver = speller.namer.on.receivers[function.index()];
-            if receiver != Receiver::None && speller.try_take(local, w::SELF, true) {
+            let is_self = match receiver {
+                Receiver::None => false,
+                Receiver::Worked => speller.namer.on.named[local.index()].rank < own::MEANINGFUL,
+                Receiver::Named | Receiver::Method => true,
+            };
+            if is_self && speller.try_take(local, w::SELF, true) {
                 if receiver == Receiver::Method {
                     methods.push(function);
                 }

@@ -71,7 +71,7 @@ fn a_power_the_vm_computed_keeps_its_last_bit() {
 #[test]
 fn a_function_without_a_name_gets_none_where_names_are_read() {
     outputs(include_bytes!("fixtures/unnamed_functions.luaubc"), |source| {
-        for line in ["local fn = function(_) end", ".field = function(_) end", "function functions.named(_) end", "local function name("] {
+        for line in ["local fn = function(_) end", ".field = function(_) end", "function functions:named() end", "local function name("] {
             assert!(source.contains(line), "{line} missing:\n{source}");
         }
     });
