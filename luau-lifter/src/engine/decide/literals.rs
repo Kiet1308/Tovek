@@ -193,6 +193,10 @@ impl Table {
         let (hash, array) = (hash as usize, f64::from(array));
         let key = |store: &OpId| store_key(ir, *store);
         if owned != 0 {
+            // Nothing follows all results of a call.
+            if ir.op(stores[owned - 1]).consumes.known() {
+                return owned;
+            }
             // Keyed entries can follow the last item.
             let before = stores[..owned].iter().filter(|store| ir.op(**store).code != LOP_SETLIST).count();
             // The hash part is explained: more may be statements, but not in

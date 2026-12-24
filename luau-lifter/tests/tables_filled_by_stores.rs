@@ -130,3 +130,12 @@ fn a_list_a_loop_goes_over_stays_in_its_head() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.starts_with("for a, x in { 4, 5, 6 } do\nend\n"), "{source}");
 }
+
+/// `{ [0] = 1, Name = 1, [1] = 1, make(2) }` has room for one more name, which the
+/// store below it is not.
+#[test]
+fn nothing_follows_open_results_in_a_table() {
+    let bytecode = include_bytes!("fixtures/store_behind_open_results.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("local v = { [0] = 1, Name = 1, [1] = 1, make(2) }\nv.value = 1\n"), "{source}");
+}
