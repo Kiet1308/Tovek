@@ -41,3 +41,10 @@ fn a_clamped_parameter_is_reassigned_in_place() {
     assert_eq!(local_copies(clamp), ["value = low", "value = high"], "{clamp}");
     assert!(!clamp.contains("else\n"), "{clamp}");
 }
+
+/// The same bytecode without what version 4 brought: flags and types of functions.
+#[test]
+fn version_3_of_the_bytecode_is_read_as_well() {
+    let old = include_bytes!("fixtures/register_phi_webs_version_3.luaubc");
+    assert_eq!(luau_lifter::try_decompile_bytecode_with_options(old, 1, None, Default::default()), Ok(source()));
+}

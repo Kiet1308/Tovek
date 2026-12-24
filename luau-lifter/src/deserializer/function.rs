@@ -208,8 +208,9 @@ fn name_templates(code: &mut [Word], templates: &[(usize, usize)]) -> Read<()> {
 
 impl<'a> Function<'a> {
     pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
-        let [max_stack_size, num_parameters, num_upvalues, is_vararg, flags] = reader.array()?;
-        let type_info = FunctionTypeInfo::parse(reader.string()?);
+        let [max_stack_size, num_parameters, num_upvalues, is_vararg] = reader.array()?;
+        let (flags, type_info) =
+            if version > 3 { (reader.byte()?, FunctionTypeInfo::parse(reader.string()?)) } else { (0, None) };
         let words = reader.number()?;
         if words == 0 {
             return Err(&"a function without code");

@@ -17,12 +17,13 @@ impl<'a> Bytecode<'a> {
         let mut reader = Reader::new(input);
         match reader.byte()? {
             0 => Ok(Self::Error(String::from_utf8_lossy(reader.rest()).into_owned())),
-            // 4..=14: bytecode versions 4 through 14. v10 adds
+            // 3..=14: bytecode versions 3 through 14, as the VM runs them. v4
+            // adds the flags and types of functions; v10 adds
             // LBC_CONSTANT_CLASS_SHAPE + NEWCLASSMEMBER; v11 adds CALLFB/CMPPROTO
             // and a per-proto feedback-vector section; v12 adds size-prefixed
             // prototypes, v13 adds double-precision vector constants and v14
             // adds FASTPCALL (no serialization change beyond v12/v13).
-            version @ 4..=14 => Chunk::parse(&mut reader, encode_key, version).map(Self::Chunk),
+            version @ 3..=14 => Chunk::parse(&mut reader, encode_key, version).map(Self::Chunk),
             CLASSES => {
                 // A small class of the first form may read as one of the other,
                 // but not as one its methods fit.

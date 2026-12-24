@@ -46,7 +46,7 @@ impl<'a> Chunk<'a> {
     }
 
     pub(crate) fn parse(reader: &mut Reader<'a>, encode_key: u8, version: u8) -> Read<Self> {
-        let types_version = reader.byte()?;
+        let types_version = if version > 3 { reader.byte()? } else { 0 };
         if types_version > 3 {
             return Err(&"no version of type information that is known");
         }
