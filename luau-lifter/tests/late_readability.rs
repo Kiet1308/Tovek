@@ -396,7 +396,7 @@ fn nested_and_adjacent_copies_are_all_calls() {
     assert!(source.contains("local result2 = vec(nextNumber(-4, 4), nextNumber(-4, 4), nextNumber(-4, 4)) -- inferred equivalent call\n"), "{source}");
     // A copy opening with copies inside it, its own first line folded away.
     assert!(source.contains("return p + result.x + result2.z, wobble(p, 3) -- inferred equivalent call\n"), "{source}");
-    assert!(source.contains("local function nextNumber(a, b) -- 7 equivalent calls inferred from this helper
+    assert!(source.contains("local function nextNumber(min, max) -- 7 equivalent calls inferred from this helper
 "), "{source}");
 }
 
@@ -429,9 +429,9 @@ fn copies_folding_a_type_tested_default_are_calls() {
 #[test]
 fn a_select_with_truthy_arms_keeps_its_condition_and_is_a_call() {
     let source = decompile(TRUTHY_ARMS);
-    assert!(source.contains("return p + (p2 + getRandom(p3)) * 2, p - (p2 + getRandom(p3)), (p2 + getRandom(p3)) / 2 -- inferred equivalent call
+    assert!(source.contains("return p + (p2 + getRandom(max)) * 2, p - (p2 + getRandom(max)), (p2 + getRandom(max)) / 2 -- inferred equivalent call
 "), "{source}");
-    assert!(!source.contains("not p3 and 0"), "{source}");
+    assert!(!source.contains("not max and 0"), "{source}");
 }
 
 #[test]
@@ -471,7 +471,7 @@ fn guards_joined_across_nested_copies_are_calls() {
 #[test]
 fn an_argument_temp_goes_into_a_call_inside_an_expression() {
     let source = decompile(ARGUMENT_TEMP_INTO_HOST);
-    assert!(source.contains("local v = math.max(hashInt(p.Id, 3) % 10000 / 10000 - 0.5, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
+    assert!(source.contains("local clamped = math.max(hashInt(p.Id, 3) % 10000 / 10000 - 0.5, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(!source.contains("local id"), "{source}");
 }
@@ -842,5 +842,5 @@ fn a_value_the_helper_captures_stays_a_local() {
     const CAPTURED: &[u8] = include_bytes!("fixtures/captured_argument.luaubc");
     let source = decompile(CAPTURED);
     assert!(!source.contains("UNNAMED"), "{source}");
-    assert!(source.contains("\tlocal v = 1 - config.a or 2\n"), "{source}");
+    assert!(source.contains("\tlocal remaining = 1 - config.a or 2\n"), "{source}");
 }

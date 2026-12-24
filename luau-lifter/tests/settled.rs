@@ -71,3 +71,26 @@ fn what_looks_like_a_test_may_be_none() {
     let source = output(include_bytes!("fixtures/settled_corners_O1.luaubc"));
     assert!(source.contains("\t\twhile true do\n\t\t\tif v ~= 3 and v == 1 then\n\t\t\t\tv = 5\n"), "{source}");
 }
+
+/// `settled_ends`: a loop with one turn is none, and one without an end may be
+/// the last thing in a function.
+#[test]
+fn a_loop_whose_test_goes_keeps_no_jump_back() {
+    for bytecode in [&include_bytes!("fixtures/settled_ends_O0.luaubc")[..], include_bytes!("fixtures/settled_ends_O1.luaubc")] {
+        let source = output(bytecode);
+        assert!(source.contains("\tif p then\n\t\treport(v, p)\n\tend\n\treturn dict[v]\nend\n"), "{source}");
+        assert!(source.contains("\twhile true do\n\t\treport(\"again\", p)\n\tend\nend\n"), "{source}");
+        assert!(source.contains("\treturn if ready then 1 elseif ready then other else 1\n"), "{source}");
+    }
+}
+
+/// `states_of_a_tree`: no arm leaves the number as it was, and the tests cut the
+/// numbers in halves.
+#[test]
+fn a_machine_searched_like_a_tree_is_unfolded_too() {
+    for bytecode in [&include_bytes!("fixtures/states_of_a_tree_O0.luaubc")[..], include_bytes!("fixtures/states_of_a_tree_O1.luaubc")] {
+        let source = output(bytecode);
+        assert!(source.contains("\treport(\"first\", p)\n\n\treport(\"second\", p)\nend\n"), "{source}");
+        assert!(source.contains("\trepeat\n\t\treport(\"more\", p)\n\t\tp += 1\n\tuntil p > 10\n\n\treport(\"last\", p)\n"), "{source}");
+    }
+}

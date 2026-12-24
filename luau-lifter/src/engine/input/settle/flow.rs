@@ -118,6 +118,12 @@ impl<'c, 'a> Body<'c, 'a> {
         self.function.max_stack_size.into()
     }
 
+    /// How many blocks with something known in them are looked at: a row of tests
+    /// has half as many as it has states, squared.
+    pub fn most(&self, blocks: &Blocks<'_>) -> usize {
+        (MOST / self.size().max(1)).min(32 * blocks.code.len().max(1 << 10))
+    }
+
     fn constant(&self, at: usize) -> Fact<'a> {
         Value::of(self.chunk, self.function.constants.get(at)).map_or(Fact::ANY, Fact::of)
     }
@@ -384,7 +390,7 @@ impl<'a> Flow<'a> {
     /// what something reads from there on.
     pub fn run(body: &Body<'_, 'a>, blocks: &Blocks<'_>, open: &[bool], states: &[u8], live: &[Regs]) -> Option<Self> {
         let size = body.size();
-        let most = MOST / size.max(1);
+        let most = body.most(blocks);
         let mut nodes = vec![Node { block: 0, env: vec![Fact::ANY; size], ways: [NONE; 2], live: false }];
         let mut known: FxHashMap<(u32, Vec<Option<Value<'a>>>), u32> = FxHashMap::default();
         known.insert((0, vec![None; states.len()]), 0);

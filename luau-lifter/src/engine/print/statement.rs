@@ -822,8 +822,8 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         Ok(())
     }
 
-    /// The values a `for` runs over. The VM fills up with nil what is missing:
-    /// `next, t, nil` is `next, t`. A call before the nils gives one value.
+    /// The values a `for` runs over. The VM fills up with nil what is missing. A
+    /// call before the nils gives one value, and a nil that has to be said is one.
     fn iterated(&mut self, values: List) -> Print {
         let all = self.tree.list(values);
         let shown =
@@ -831,7 +831,9 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         for (at, &value) in all[..shown].iter().enumerate() {
             self.comma(at != 0);
             let last = at + 1 == shown;
-            if last && shown == all.len() {
+            if self.tree.expr(self.tree.bare(value)) == Expr::Nil {
+                self.put("nil");
+            } else if last && shown == all.len() {
                 self.last_value(value)?;
             } else {
                 let many = matches!(

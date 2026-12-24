@@ -11,7 +11,10 @@ use super::{
     vocabulary::{self as w, KNOWN},
     words,
 };
-use crate::engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text};
+use crate::{
+    deserializer::function::LBC_TYPE_BOOLEAN,
+    engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text},
+};
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
 fn callback_key(pool: &Pool, key: Word) -> bool {
@@ -290,7 +293,7 @@ impl Namer<'_> {
         let key = match self.is(other) {
             Is::Field { base, key } => match self.is(base) {
                 Is::Field { base, key } if self.global(base) == Some(w::Enum) => key,
-                _ if self.is_handle(base) => return None,
+                _ if self.is_handle(base) && !own::is_called(self, base, w::LocalPlayer) => return None,
                 _ => key,
             },
             Is::Method { name: w::GetAttribute, .. } => self.literal(self.argument(other, 0)?)?,
@@ -982,6 +985,14 @@ impl Namer<'_> {
                     best.offer(one, 46);
                 }
             }
+            // `store:Observe({ "Events", "GateOpen" }, function(gateOpen)`
+            if index == 0
+                && slot != 0
+                && self.pool.watches(maker)
+                && let Some(name) = own::told_by_path(self, self.arguments(call)[usize::from(slot) - 1])
+            {
+                best.offer(name, 46);
+            }
             let words: &[Word] = match maker {
                 w::Computed => &[w::r#use, w::scope],
                 w::ForPairs => &[w::r#use, w::scope, w::key, w::value],
@@ -1014,6 +1025,11 @@ impl Namer<'_> {
             && let Some(&word) = self.pool.curve(name, parameters.len()).get(index)
         {
             best.offer(word, 50);
+        }
+        if self.tag(local) == Some(LBC_TYPE_BOOLEAN)
+            && let Some(state) = self.pool.state_set_by(name)
+        {
+            best.offer(state, 24);
         }
         if index + 1 == parameters.len()
             && parameters.len() <= 2

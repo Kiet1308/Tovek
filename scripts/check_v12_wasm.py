@@ -14,6 +14,8 @@ import tempfile
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 
 PROBE = r'''
+// The reader takes private members out of classes, and asks the engine what a name is. There are none here.
+mod engine { pub(crate) fn is_name(_: &[u8]) -> bool { false } }
 fn varint(mut n: u64, out: &mut Vec<u8>) {
     loop {
         let byte = (n & 127) as u8;
@@ -94,11 +96,9 @@ edition = "2024"
 path = "probe.rs"
 crate-type = ["cdylib"]
 [dependencies]
-nom = "7.1.0"
-nom-leb128 = "0.2.0"
-num_enum = "0.5.6"
+rustc-hash = "1.1.0"
 ''', encoding="utf-8")
-    modules = {"deserializer": "deserializer/mod.rs", "instruction": "instruction.rs", "op_code": "op_code.rs"}
+    modules = {"classes": "classes.rs", "deserializer": "deserializer/mod.rs", "instruction": "instruction.rs", "op_code": "op_code.rs"}
     includes = "\n".join(f'#[path = {json.dumps((ROOT / "luau-lifter/src" / file).as_posix())}] mod {name};'
                          for name, file in modules.items())
     (work / "probe.rs").write_text(includes + "\n" + PROBE, encoding="utf-8")

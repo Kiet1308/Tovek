@@ -250,7 +250,8 @@ impl<'a> Sides<'_, '_, 'a> {
             return None;
         }
         self.body.step(self.old, pc, &mut state.ours)?;
-        let value = state.ours[reg].known();
+        // A fast call has the number of its function there.
+        let value = state.ours.get(reg)?.known();
         let quiet = match word.code {
             LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK | LOP_LOADKX | LOP_MOVE | LOP_NOT | LOP_AND | LOP_OR | LOP_ANDK
             | LOP_ORK | LOP_GETUPVAL | LOP_NEWTABLE | LOP_DUPTABLE | LOP_NEWCLOSURE | LOP_DUPCLOSURE => true,

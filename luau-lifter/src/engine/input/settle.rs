@@ -33,7 +33,7 @@ use crate::{
 use cut::{Cut, leads};
 use facts::{Fact, compared, learned};
 use flow::{Body, Flow, Node, Regs, Use, plain};
-use rustc_hash::FxHashMap;
+use rustc_hash::{FxHashMap, FxHashSet};
 
 /// So many registers at so many places are looked at in one function.
 const MOST: usize = 1 << 20;
@@ -299,7 +299,9 @@ impl<'a> Body<'_, 'a> {
     /// Registers that may tell the states of a machine: tests ask two of them or
     /// more for numbers. With what is copied there, and the blocks of the tests.
     fn states(&self, blocks: &Blocks<'_>, flow: &Flow<'a>, uses: &[Use]) -> Option<Vec<(Vec<u8>, Vec<u32>)>> {
-        let mut found: Vec<(u8, Vec<u32>, Vec<Value<'a>>)> = Vec::new();
+        // The register, its tests, the number of the first and whether another asks
+        // for a different one.
+        let mut found: Vec<(u8, Vec<u32>, Value<'a>, bool)> = Vec::new();
         for node in flow.live() {
             let Exit::Test { word, .. } = blocks.all[node.block as usize].exit else { continue };
             let number = |fact: Fact<'a>| fact.known().filter(|value| value.number().is_some());
@@ -312,18 +314,16 @@ impl<'a> Body<'_, 'a> {
                 continue;
             }
             let at = found.iter().position(|(known, ..)| *known == reg).unwrap_or_else(|| {
-                found.push((reg, Vec::new(), Vec::new()));
+                found.push((reg, Vec::new(), value, false));
                 found.len() - 1
             });
             found[at].1.push(node.block);
-            if !found[at].2.contains(&value) {
-                found[at].2.push(value);
-            }
+            found[at].3 |= value != found[at].2;
         }
-        found.retain(|(_, tests, values)| tests.len() > 1 && values.len() > 1);
-        found.sort_by_key(|(_, tests, _)| std::cmp::Reverse(tests.len()));
-        found.retain(|(reg, tests, _)| self.is_constant(blocks, flow, *reg, tests));
-        Some(found.into_iter().map(|(reg, tests, _)| {
+        found.retain(|found| found.3);
+        found.sort_by_key(|(_, tests, ..)| std::cmp::Reverse(tests.len()));
+        found.retain(|(reg, tests, ..)| self.is_constant(blocks, flow, *reg, tests));
+        Some(found.into_iter().map(|(reg, tests, ..)| {
             let mut states = vec![reg];
             let mut at = 0;
             while at < states.len() && states.len() < 8 {
@@ -345,17 +345,19 @@ impl<'a> Body<'_, 'a> {
     fn is_constant(&self, blocks: &Blocks<'_>, flow: &Flow<'a>, reg: u8, tests: &[u32]) -> bool {
         let mut nodes = vec![None; blocks.all.len()];
         flow.live().for_each(|node| nodes[node.block as usize] = Some(node));
-        // By block: what is in it there. None among them if nobody knows.
-        let mut held: Vec<Vec<Option<Value<'a>>>> = vec![Vec::new(); blocks.all.len()];
+        let asks = marked(blocks, tests);
+        // Tests tell the states apart, so there are hardly more of them: other
+        // numbers are counted.
+        let mut left = vec![tests.len() + 8; blocks.all.len()];
+        // What is in it at a block; none if nobody knows, and nothing else then.
+        let mut held: FxHashSet<(u32, Option<Value<'a>>)> = FxHashSet::default();
         let mut waiting = vec![(0, None)];
         while let Some((at, value)) = waiting.pop() {
-            let held = &mut held[at as usize];
-            let value = value.filter(|_| held.len() < blocks.all.len());
-            if held.contains(&None) || held.contains(&value) {
+            if held.contains(&(at, None)) || !held.insert((at, value)) {
                 continue;
             }
-            held.push(value);
-            if value.is_none() && tests.contains(&at) {
+            left[at as usize] -= 1;
+            if value.is_none() && asks[at as usize] || left[at as usize] == 0 || held.len() > self.most(blocks) {
                 return false;
             }
             waiting.extend(nodes[at as usize].into_iter().flat_map(|node| node.follow(self, blocks, reg, value)));
@@ -377,9 +379,10 @@ impl<'a> Body<'_, 'a> {
         let flow = Flow::run(self, blocks, open, states, begins)?;
         let fixed = self.fixed(blocks, &flow)?;
         let mut seen = vec![0_u32; blocks.all.len()];
+        let asks = marked(blocks, tests);
         for node in flow.live() {
             seen[node.block as usize] += 1;
-            if tests.contains(&node.block) && !node.is_settled(blocks) {
+            if asks[node.block as usize] && !node.is_settled(blocks) {
                 return None;
             }
         }
@@ -418,17 +421,17 @@ impl<'a> Body<'_, 'a> {
             all.push(Block { exit, ..block });
         }
         // A `for` has its end, whether or not a turn gets there.
-        let stepped: Vec<(u8, u32)> = all.iter().filter_map(|block| match block.exit {
+        let stepped: FxHashSet<(u8, u32)> = all.iter().filter_map(|block| match block.exit {
             Exit::Step { word, body, .. } => Some((word.a, body)),
             _ => None,
         }).collect();
-        for at in 0..all.len() {
+        let was: Vec<u32> = flow.live().map(|node| node.block).collect();
+        for (at, was) in was.into_iter().enumerate() {
             let Exit::Enter { word, body, out, .. } = all[at].exit else { continue };
             if body == NONE || stepped.contains(&(word.a, body)) {
                 continue;
             }
-            let node = flow.live().nth(at)?;
-            let Exit::Enter { body: old, .. } = blocks.all[node.block as usize].exit else { return None };
+            let Exit::Enter { body: old, .. } = blocks.all[was as usize].exit else { return None };
             let Block { end, exit: Exit::Step { word, .. }, .. } = blocks.all[*steps.get(&(word.a, old))? as usize] else { return None };
             all.push(Block { start: end, end, exit: Exit::Step { word, body, out } });
         }
@@ -436,6 +439,13 @@ impl<'a> Body<'_, 'a> {
         let gone = vec![false; code.len()];
         Cut { code, from, gone }.done(self, live, &|pc, word| self.is_pure(&fixed, pc, word))
     }
+}
+
+/// By block: whether it is one of some.
+fn marked(blocks: &Blocks<'_>, some: &[u32]) -> Vec<bool> {
+    let mut marked = vec![false; blocks.all.len()];
+    some.iter().for_each(|&at| marked[at as usize] = true);
+    marked
 }
 
 /// Operations that only depend on their operands, if those are constants.

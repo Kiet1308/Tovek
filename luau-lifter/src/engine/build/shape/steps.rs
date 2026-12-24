@@ -189,9 +189,11 @@ fn chain(tree: &Tree, block: List, until: Id, at: usize) -> Option<Chain> {
             _ => break,
         }
     }
-    // Nothing else may read them, or the variable that is stored.
+    // Nothing else may read them, or the variable that is stored: a closure sees
+    // what is in it after each step.
     let own = match tree.stmts[at] {
         Stmt::Assign { targets, .. } => match tree.expr(tree.args[targets.start as usize]) {
+            Expr::Local(local) if tree.locals[local.index()].captured => return None,
             Expr::Local(local) => Some(local),
             _ => None,
         },

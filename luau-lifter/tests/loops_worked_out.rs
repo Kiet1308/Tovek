@@ -38,3 +38,11 @@ fn passes_may_store_what_the_first_one_declares() {
     // The last value is still asked for.
     assert!(source.contains("\tlocal item3 = list[3]\n\tif item3 > 1 then\n\t\treport(item3)\n\tend\n\n\treturn item3\n"), "{source}");
 }
+
+/// `luau-compile --binary -O2 -g1 steps_seen_by_closures.luau`: a loop would store
+/// each step where a function that is called on the way looks.
+#[test]
+fn a_variable_that_closures_see_is_stored_once() {
+    let source = output(include_bytes!("fixtures/steps_seen_by_closures.luaubc"));
+    assert!(source.contains("\tv = 0 + weigh(list[1]) + weigh(list[2]) + weigh(list[3]) -- inferred equivalent call\n"), "{source}");
+}

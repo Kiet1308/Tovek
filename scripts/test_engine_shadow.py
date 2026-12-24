@@ -6,6 +6,7 @@ import unittest
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from bytecode_roundtrip import BytecodeError, parse_chunk
 import engine_shadow as shadow
 
 
@@ -152,3 +153,13 @@ class ReleaseControl(unittest.TestCase):
                                        timeout=1, output_bytes=1, directory=work)
         self.assertEqual(outcome["status"], "output_limit")
         self.assertIsNone(data)
+
+    def test_fixtures_encoded_as_roblox_are_listed(self):
+        encoded = set()
+        for path in Path(shadow.__file__).parents[1].glob("luau-lifter/tests/fixtures/*.luaubc"):
+            try:
+                parse_chunk(path.read_bytes(), 1)
+            except BytecodeError as error:
+                if "wrong key" in str(error):
+                    encoded.add(path.stem)
+        self.assertEqual(encoded, shadow.ROBLOX)

@@ -374,6 +374,23 @@ fn code_written_twice_is_no_call_where_calls_were_left() {
     assert!(!source.contains("inferred"), "{source}");
 }
 
+/// `luau-compile --binary -O2 -g0 result_only_closures_read.luau`, and `-g1`: the
+/// frame of the last call in the helper is in the variable itself, which nothing
+/// but closures reads. `p = p or fn()` would run it beside the variable, and a
+/// closure that is called meanwhile would see that.
+#[test]
+fn a_result_only_closures_read_is_that_of_a_call() {
+    for bytecode in [
+        &include_bytes!("fixtures/result_only_closures_read_g0.luaubc")[..],
+        include_bytes!("fixtures/result_only_closures_read_g1.luaubc"),
+    ] {
+        let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles");
+        assert_eq!(source.matches(" -- inferred equivalent call\n\tend\n").count(), 2, "{source}");
+        assert!(source.contains("\tif not p then\n\t\tp = "), "{source}");
+        assert!(source.contains("\tif not p2 then\n\t\tp2 = "), "{source}");
+    }
+}
+
 /// Nobody writes a loop into a function that nothing calls, so the one other
 /// loop like it is a copy, though no line or name tells. Built with
 /// `luau-compile --binary -O2 -g0`.
