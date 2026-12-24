@@ -93,7 +93,8 @@ pub(super) fn scopes(
     }
     plan.full = most + LOOP > ROOM;
     // Not all of them need a register: Luau works constants out.
-    if most <= ROOM || crowded(&lives, &[], ranges, &plan.scopes, &mut vec![0; ranges.ranges.len()]) + flags <= ROOM {
+    let bare = |scopes: &[Scope]| crowded(&lives, &[], ranges, scopes, &mut vec![0; ranges.ranges.len()]) + flags;
+    if most <= ROOM || bare(&plan.scopes) <= ROOM || fit(&lives, &[], &cuts, ranges, flags, plan) <= ROOM {
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
@@ -176,33 +177,31 @@ fn needs(ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
 }
 
 /// Find the blocks that are needed, shorter ones first, for no more variables
-/// at once than there is room for. Gives how many there still are.
+/// at once than there is room for. If none of a length are enough, short ones
+/// stand inside longer ones; if that is not either, the longest are left. Gives
+/// how many variables there still are.
 fn fit(lives: &[Life], needs: &[Need], cuts: &[Cut], ranges: &Ranges, flags: usize, plan: &mut Plan) -> usize {
+    const LENGTHS: [usize; 8] = [4, 8, 16, 32, 64, 128, 256, usize::MAX];
+    let alone = LENGTHS.map(|longest| (longest, false));
+    let inside = LENGTHS.map(|longest| (longest, longest != LENGTHS[0]));
     let mut held = vec![0usize; ranges.ranges.len()];
     let mut by_range = lives.to_vec();
     by_range.sort_by_key(|life| life.range);
     plan.scopes.clear();
     let mut most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
-    if most <= ROOM {
-        return most;
-    }
-    // If none of a length are enough, short ones stand inside longer ones.
-    for inside in [false, true] {
-        plan.scopes.clear();
-        for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
-            if !inside {
-                plan.scopes.clear();
-            }
-            for own in by_range.chunk_by(|a, b| a.range == b.range) {
-                stretches(own, cuts, longest, &mut plan.scopes);
-            }
-            plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
-            plan.scopes.dedup();
-            most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
-            if most <= ROOM {
-                return most;
-            }
+    for (longest, joins) in alone.into_iter().chain(inside).chain([(usize::MAX, false)]) {
+        if most <= ROOM {
+            break;
         }
+        if !joins {
+            plan.scopes.clear();
+        }
+        for own in by_range.chunk_by(|a, b| a.range == b.range) {
+            stretches(own, cuts, longest, &mut plan.scopes);
+        }
+        plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
+        plan.scopes.dedup();
+        most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
     }
     most
 }
