@@ -34,7 +34,7 @@ pub(super) struct Annotations {
 pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> Annotations {
     let mut annotations = Annotations::default();
     let environment = OnceCell::new();
-    let behind = OnceCell::new();
+    let seen = Seen::default();
     let mut text = String::new();
     for (index, function) in namer.tree.functions.iter().enumerate() {
         let place = namer.census.functions[index].place;
@@ -48,7 +48,7 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
                         && asked(namer.binding(local))
                         && silent(namer.pool.str(spelled.word(local)))
                         && !metamethod(namer, place);
-                    open.then(|| Proof { namer, environment: &environment, steps: Cell::new(0) }.by_use(local, &behind))?
+                    open.then(|| Proof { namer, environment: &environment, steps: Cell::new(0) }.by_use(local, &seen))?
                 });
                 if let Some((name, optional)) = written {
                     let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
@@ -160,6 +160,13 @@ const USERDATA: u8 = 7;
 /// How many values are looked at before a question is given up: a variable that
 /// is made of others can be asked for again and again.
 const STEPS: u32 = 512;
+
+/// What all expressions of the script say of its variables, looked for once.
+#[derive(Default)]
+struct Seen {
+    behind_constants: OnceCell<Vec<Local>>,
+    shown: OnceCell<Vec<Local>>,
+}
 
 /// What is known of values.
 struct Proof<'n, 'w> {
@@ -367,11 +374,12 @@ impl Proof<'_, '_> {
     /// metatable. Of a parameter the bytecode knows to be some object only its
     /// class can still be told; of one it has another word for, or `any`,
     /// nothing: the author wrote something wider.
-    fn by_use(&self, local: Local, behind: &OnceCell<Vec<Local>>) -> Option<(&'static str, bool)> {
+    fn by_use(&self, local: Local, seen: &Seen) -> Option<(&'static str, bool)> {
         let tag = self.namer.tag(local);
         let mut kinds = match tag.map(|tag| tag & !LBC_TYPE_OPTIONAL_BIT) {
             None => !NIL,
-            Some(USERDATA) => CLASSES,
+            // A `Sound` or a `Tween` is one of those that have no word here.
+            Some(USERDATA) => CLASSES | host::TABLE,
             Some(_) => return None,
         };
         let (mut empty, mut tested) = (false, false);
@@ -398,6 +406,8 @@ impl Proof<'_, '_> {
                 Kind::Defaulted => {
                     empty = true;
                     match self.known(used.node) {
+                        // `tostring(x or "")` takes anything.
+                        Some(STRING) if seen.shown.get_or_init(|| self.shown()).binary_search(&local).is_ok() => continue,
                         Some(kinds) if kinds & (NIL | BOOLEAN | CLASSES) == 0 && kinds.count_ones() == 1 => kinds,
                         _ => continue,
                     }
@@ -447,7 +457,7 @@ impl Proof<'_, '_> {
         let optional = tag.map_or(empty || tested && kinds != BOOLEAN, |tag| tag & LBC_TYPE_OPTIONAL_BIT != 0);
         // Of `number?` the compiler concludes nothing.
         if !optional && kinds & host::SCALED != 0 {
-            let behind = behind.get_or_init(|| self.behind_constants());
+            let behind = seen.behind_constants.get_or_init(|| self.behind_constants());
             if behind.binary_search(&local).is_ok() {
                 return None;
             }
@@ -491,10 +501,31 @@ impl Proof<'_, '_> {
             Binary::Equal | Binary::NotEqual => match self.namer.bare(other) {
                 Expr::Nil => Some(NIL),
                 Expr::String(_) => Some(STRING),
-                _ => None,
+                // `x == "all" or x == 1 or x == true`: it is not of one type.
+                _ => self.known(other).filter(|kinds| kinds & !(BOOLEAN | NUMBER) == 0).map(|kinds| kinds | !host::PLAIN),
             },
             _ => (self.known(other)? == NUMBER).then_some(NUMBER),
         }
+    }
+
+    /// The variables that are text for a reader, or a default is: a number does
+    /// as well in `"Level " .. (x or "?")`, and anything in `tostring(x or "")`.
+    fn shown(&self) -> Vec<Local> {
+        let tree = self.namer.tree;
+        let mut locals = Vec::new();
+        for &expr in &tree.exprs {
+            let shown = match expr {
+                Expr::Binary { op: Binary::Concat, left, right } => [left, right],
+                Expr::Call { callee, args, count: 1, .. } if self.library(callee) == Some((b"", b"tostring")) => [tree.args[args as usize]; 2],
+                _ => continue,
+            };
+            locals.extend(shown.into_iter().filter_map(|value| match tree.expr(value) {
+                Expr::Or(list) => self.namer.local(tree.list(list)[0]),
+                _ => None,
+            }));
+        }
+        locals.sort_unstable();
+        locals
     }
 
     /// The variables that stand to the right of a constant in `2 * x` or

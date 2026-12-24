@@ -224,6 +224,12 @@ fn where_a_parameter_stays_without_a_type() {
         ("function f(object!) return object:FindFirstChild(\"a\") end", ""),
         ("function f(object!) object:SetNetworkOwner(nil) print(object.Handle) end", ""),
         ("function f(object!) object:NextNumber() object:Shuffle() end", ""),
+        // `(value or "?")` is for a reader, and may stand for a number.
+        ("function f(value!) x.Text = \"Level \" .. (value or \"?\") end", ""),
+        ("function f(value!) return tostring(value or \"\"):lower() end", ""),
+        // Not every kind of it is a text.
+        ("function f(kind!) if kind == \"all\" then return 1 elseif kind == 2 then return 2 end end", ""),
+        ("function f(kind!) if kind == \"\" or kind == false then return 1 end end", ""),
         // It takes two kinds, or asks which it is.
         ("function f(value!) if x then return value + 1 end return value:lower() end", ""),
         ("function f(value!) if type(value) == \"number\" then return value + 1 end end", ""),
@@ -278,4 +284,6 @@ fn a_record_goes_before_uses() {
     assert_eq!(written(track, USERDATA | LBC_TYPE_OPTIONAL_BIT), "object: AnimationTrack?");
     assert_eq!(written("function f(object!) if object then object:AdjustSpeed(1) end end", USERDATA), "object: AnimationTrack");
     assert_eq!(written(number, USERDATA), "");
+    // A `Sound` or a `Tween` as well.
+    assert_eq!(written("function f(object!) object:Play() end", USERDATA), "");
 }
