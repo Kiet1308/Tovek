@@ -209,7 +209,9 @@ fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
     let mut at = 0;
     while let Some(first) = own.get(at) {
         let (next, last) = along[at];
-        let fits = first.movable && long[at] == long[next];
+        // `local a, b = f()`: one statement goes into the block with all it declares.
+        let whole = at.checked_sub(1).is_none_or(|above| own[above].start < first.start || !own[above].movable);
+        let fits = first.movable && whole && long[at] == long[next];
         // What stands last in its block ends with it anyway.
         if fits && last < end {
             scopes.push(Scope { first: first.start, last });
