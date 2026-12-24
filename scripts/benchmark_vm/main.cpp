@@ -28,7 +28,9 @@ static void* allocate(void* context, void* pointer, size_t oldSize, size_t newSi
         free(pointer);
         return nullptr;
     }
-    if (newSize > 256 * 1024 * 1024 || budget.bytes - oldSize > 256 * 1024 * 1024 - newSize)
+    // Luau's collector goes by the clock: a program that needed 170 MB takes 255 on a busy machine.
+    const size_t most = 512 * 1024 * 1024;
+    if (newSize > most || budget.bytes - oldSize > most - newSize)
         return nullptr;
     void* result = realloc(pointer, newSize);
     if (result) budget.bytes = budget.bytes - oldSize + newSize;
@@ -80,7 +82,8 @@ int main(int argc, char** argv)
     luaL_sandboxthread(state);
     lua_callbacks(state)->userdata = &budget;
     lua_callbacks(state)->interrupt = [](lua_State* thread, int gc) {
-        if (gc || std::chrono::steady_clock::now() <= static_cast<Budget*>(lua_callbacks(thread)->userdata)->deadline)
+        // Below zero while the program runs, else the state of the collector.
+        if (gc >= 0 || std::chrono::steady_clock::now() <= static_cast<Budget*>(lua_callbacks(thread)->userdata)->deadline)
             return;
         // As an error the program could catch it and say something else.
         fflush(stdout);
