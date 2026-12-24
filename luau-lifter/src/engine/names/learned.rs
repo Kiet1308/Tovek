@@ -390,7 +390,12 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         namer.poll(local, &mut poll);
         if let Some((_, name)) = poll.best {
             let name = namer.pool.word(name);
-            if name != named.name {
+            // `step(target, dt)`: there is one time between two frames.
+            let taken = name == w::dt && binding.home.is_parameter() && {
+                let parameters = namer.tree.functions[binding.function as usize].parameters;
+                namer.tree.bindings[parameters.range()].iter().any(|other| namer.on.named[other.index()].name == w::dt)
+            };
+            if name != named.name && !taken {
                 namer.rename(local, Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit });
             }
         }

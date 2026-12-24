@@ -282,34 +282,40 @@ pub(in crate::engine) fn in_order<T>(
 fn mended<T>(
     chunk: &mut Chunk,
     done: Result<T, Stop>,
-    mut guarded: Vec<Guarded>,
+    guarded: Vec<Guarded>,
     write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
     if !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
-    let mut before = input::mend(chunk, &mut guarded);
-    if before.is_empty() {
-        return done;
-    }
-    let mended = match again(chunk, guarded, write) {
-        Err(Stop::Asks(kept)) => {
-            let mut before = input::settle(chunk, &kept);
-            chunk.settled = true;
-            let done = again(chunk, Vec::new(), write);
-            if done.is_err() {
-                input::exchange(chunk, &mut before);
-                again(chunk, Vec::new(), write)
-            } else {
-                done
-            }
+    let settled = chunk.settled;
+    for behind in [input::Behind::Most, input::Behind::Own] {
+        let mut guarded = guarded.clone();
+        let mut before = input::mend(chunk, &mut guarded, behind);
+        if before.is_empty() {
+            continue;
         }
-        mended => mended,
-    };
-    if mended.is_err() {
+        let mended = match again(chunk, guarded, write) {
+            Err(Stop::Asks(kept)) => {
+                let mut before = input::settle(chunk, &kept);
+                chunk.settled = true;
+                let done = again(chunk, Vec::new(), write);
+                if done.is_err() {
+                    input::exchange(chunk, &mut before);
+                    again(chunk, Vec::new(), write)
+                } else {
+                    done
+                }
+            }
+            mended => mended,
+        };
+        if mended.is_ok() {
+            return mended;
+        }
         input::exchange(chunk, &mut before);
+        chunk.settled = settled;
     }
-    mended.or(done)
+    done
 }
 
 fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {

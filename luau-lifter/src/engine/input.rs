@@ -26,7 +26,7 @@ use crate::{
 };
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
-pub(super) use layout::mend;
+pub(super) use layout::{Behind, mend};
 pub(super) use settle::{Kept, settle, settles};
 
 /// What [`classes::lower`] has to look at.
@@ -107,7 +107,7 @@ impl<'a> Input<'a> {
                 let folded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 guarded.extend(folded);
                 if refused.code == MISPLACED {
-                    if mend(&mut chunk, &mut guarded).is_empty() {
+                    if mend(&mut chunk, &mut guarded, Behind::Most).is_empty() {
                         return Err(refused);
                     }
                     misplaced = Some(refused);

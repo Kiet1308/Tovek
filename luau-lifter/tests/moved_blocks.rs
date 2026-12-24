@@ -36,3 +36,12 @@ fn a_loop_entered_at_two_places_gets_one_entry() {
     let rows = "\t\t\tsum += 3\n\t\tend\n\n\t\twhile sum < list[i] and not ready(sum) do\n\t\t\tfor j = 1, 3 do\n\t\t\t\treport(i, j)\n\t\t\tend\n\n\t\t\tsum += 3\n\t\tend\n";
     assert!(source.contains(rows), "{source}");
 }
+
+/// Most ways out of the outer loop lead to the `return` in the inner one, but
+/// that reads a variable which nobody has behind the loops.
+#[test]
+fn what_reads_the_variable_of_a_loop_stands_in_it() {
+    let source = output(include_bytes!("fixtures/moved_loops_two_exits.luaubc"));
+    let inner = "\t\treport(i <= i % size)\n\t\treturn low + size\n\tend\nuntil turns >= 1 or not (total <= low)";
+    assert!(source.ends_with(inner), "{source}");
+}

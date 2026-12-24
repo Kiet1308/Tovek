@@ -19,7 +19,7 @@ mod said;
 use super::{
     Before, exchange,
     act::{Act, Operand, REGISTERS, Value, target},
-    layout::{Block, Blocks, Exit, NONE},
+    layout::{Behind, Block, Blocks, Exit, NONE},
 };
 use crate::{
     deserializer::{
@@ -435,7 +435,7 @@ impl<'a> Body<'_, 'a> {
             let Block { end, exit: Exit::Step { word, .. }, .. } = blocks.all[*steps.get(&(word.a, old))? as usize] else { return None };
             all.push(Block { start: end, end, exit: Exit::Step { word, body, out } });
         }
-        let (code, from) = Blocks { code, all }.laid()?;
+        let (code, from) = Blocks { code, all }.laid(Behind::Most)?;
         let gone = vec![false; code.len()];
         Cut { code, from, gone }.done(self, live, &|pc, word| self.is_pure(&fixed, pc, word))
     }

@@ -587,6 +587,7 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
         ("function M.f(a) return x:IsKeyDown(a) end", "keyCode"),
+        ("function M.step(a, b) x.Turn += (a - x.Turn) * b end", "p dt"),
         ("function f(a) return a == game.Players.LocalPlayer.UserId end", "userId"),
         ("local function f(a, b) return random:NextNumber(a, b) end f()", "f min max"),
         ("x:Observe({ \"Event\", \"GateOpen\" }, function(a) if a then f() end end)", "gateOpen"),

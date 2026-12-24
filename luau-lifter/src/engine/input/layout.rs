@@ -20,12 +20,22 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(super) const NONE: u32 = u32::MAX;
 
+/// What tells where a program goes on behind a loop: of what leaves it the most
+/// lead there, or some of it right from the loop and not from one inside. The
+/// blocks do not say which it was, but only one may leave every variable where it
+/// is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Behind {
+    Most,
+    Own,
+}
+
 /// Put the blocks of a chunk in order, with the calls in them that were
 /// `guarded`. The functions that changed, as they were.
-pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guarded>) -> Vec<Before<'a>> {
+pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guarded>, behind: Behind) -> Vec<Before<'a>> {
     let mut before = Vec::new();
     for (id, function) in chunk.functions.iter().enumerate() {
-        let laid = Blocks::split(&function.instructions).and_then(Blocks::laid);
+        let laid = Blocks::split(&function.instructions).and_then(|blocks| blocks.laid(behind));
         let Some((instructions, from)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
         if guarded.iter().any(|call| call.caller == id) {
             let calls: FxHashMap<u32, Guarded> = guarded.extract_if(.., |call| call.caller == id).map(|call| (call.pc as u32, call)).collect();
@@ -280,7 +290,7 @@ impl<'c> Blocks<'c> {
 
     /// The words in the order of the compiler, and of each the one of the code
     /// it was, or ended the block of.
-    pub fn laid(mut self) -> Option<(Vec<Word>, Vec<u32>)> {
+    pub fn laid(mut self, behind: Behind) -> Option<(Vec<Word>, Vec<u32>)> {
         self.thread();
         self.pair()?;
         let flow = match Flow::of(&self) {
@@ -291,7 +301,7 @@ impl<'c> Blocks<'c> {
             }
         };
         self.join_ends(&flow);
-        let order = Flow::of(&self)?.lay(&self)?;
+        let order = Flow::of(&self)?.lay(&self, behind)?;
         self.write(&order)
     }
 
@@ -592,7 +602,7 @@ impl Flow {
     /// out leads there, and at the block that most of them lead to. Of those
     /// rather right from this loop and not from one inside, at something else than
     /// a `return`, and from the condition of the loop; and the first.
-    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32]) -> u32 {
+    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32], behind: Behind) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
             return out;
@@ -604,17 +614,19 @@ impl Flow {
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
         let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
         let around = self.inside[head as usize];
-        let mut best = ((false, 0, false, false, false), Reverse(NONE));
+        let mut best = ((false, 0, 0, false, false), Reverse(NONE));
         let mut look = |at: u32, ways: u64| {
             if lone[at as usize] != NONE {
                 return;
             }
             let from = &self.into[at as usize];
             let returns = matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
+            let own = u32::from(from.iter().any(|&from| self.loop_of(from) == head && !within(from)));
+            let (first, second) = if behind == Behind::Most { (ways.count_ones(), own) } else { (own, ways.count_ones()) };
             let this = (
                 around == NONE || self.is_in(around, at),
-                ways.count_ones(),
-                from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
+                first,
+                second,
                 !returns,
                 from.iter().any(|&from| is_test(from)),
             );
@@ -653,7 +665,7 @@ impl Flow {
     /// The blocks as Luau has them: each behind all that lead to it, and of
     /// those that may come next the one that is nearest to the last. What
     /// follows a loop waits for its end.
-    fn lay(&self, blocks: &Blocks<'_>) -> Option<Vec<u32>> {
+    fn lay(&self, blocks: &Blocks<'_>, behind: Behind) -> Option<Vec<u32>> {
         let count = blocks.all.len();
         let expected = self.order.len() + self.once.len();
         let mut waits = vec![0_u32; count];
@@ -675,7 +687,7 @@ impl Flow {
             }
         }
         for (head, exits) in self.exits(blocks) {
-            let next = self.follow(blocks, head, &exits, &lone);
+            let next = self.follow(blocks, head, &exits, &lone, behind);
             follow[head as usize] = next;
             // An arm that leaves it stands in the loop as far as nothing else
             // leads there.
@@ -727,7 +739,7 @@ mod tests {
     use crate::deserializer::{self, bytecode::Bytecode};
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
-        Blocks::split(code).and_then(Blocks::laid).map(|(code, _)| code)
+        Blocks::split(code).and_then(|blocks| blocks.laid(Behind::Most)).map(|(code, _)| code)
     }
 
     /// `while` with its test behind the body, as no version of Luau has it.
@@ -771,7 +783,7 @@ mod tests {
         };
         let before = calls(&chunk);
         let mut known = before.clone();
-        assert!(!mend(&mut chunk, &mut known).is_empty());
+        assert!(!mend(&mut chunk, &mut known, Behind::Most).is_empty());
         assert_ne!(known, before);
         assert_eq!(known, calls(&chunk));
     }
