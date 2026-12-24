@@ -6,22 +6,22 @@
 
 use super::{
     Namer,
+    host::{self, CLASSES, NIL},
     pool::Word,
-    types,
     uses::{Home, Kind, THROUGH},
     vocabulary::{self as w, KNOWN},
 };
 use crate::{
     deserializer::function::*,
-    engine::tree::{Expr, Id, Local, NONE, Text},
+    engine::tree::{Expr, Id, Local, NONE},
 };
 
 /// Kinds of values as bits.
 pub(super) type Kinds = u8;
-// The first three as [`types::proven`] has them, which is for all types.
-const BOOLEAN: Kinds = 2;
-pub(super) const NUMBER: Kinds = 4;
-pub(super) const STRING: Kinds = 8;
+// The first three as [`host`] has them, which is for all types.
+const BOOLEAN: Kinds = host::BOOLEAN as Kinds;
+pub(super) const NUMBER: Kinds = host::NUMBER as Kinds;
+pub(super) const STRING: Kinds = host::STRING as Kinds;
 const TABLE: Kinds = 16;
 const FUNCTION: Kinds = 32;
 const INSTANCE: Kinds = 64;
@@ -94,9 +94,12 @@ impl Namer<'_> {
             },
             _ => {}
         }
-        let trusted = |global: Text| !self.on.globals.any(global);
-        // That it may be `nil` is no kind.
-        let types = types::proven(self.tree, self.source.strings, value, &trusted, 0).unwrap_or(0) & !1;
+        // That it may be `nil` is no kind. And an object of Roblox often has the
+        // name of what it stands for: `local count = stats:FindFirstChild("Count")`.
+        let types = self.proven(value).unwrap_or(0) & !NIL;
+        if types & CLASSES != 0 {
+            return 0;
+        }
         types as Kinds & (BOOLEAN | NUMBER | STRING) | if types >> 4 != 0 { OTHER } else { 0 }
     }
 

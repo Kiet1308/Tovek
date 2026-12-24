@@ -42,7 +42,7 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
         let types = namer.types(function);
         if named || types.is_some() {
             for (at, &local) in namer.tree.bindings[function.parameters.range()].iter().enumerate() {
-                let recorded = types.and_then(|types| parameter(types[at], namer.chunk));
+                let recorded = types.and_then(|types| recorded(types[at], namer.chunk, namer.game));
                 let written = recorded.or_else(|| {
                     let open = named
                         && asked(namer.binding(local))
@@ -541,6 +541,12 @@ impl Proof<'_, '_> {
 }
 
 impl<'w> Namer<'w> {
+    /// The types a value can have, if all are known. For a name: that a script
+    /// may reach for its environment does not count.
+    pub(super) fn proven(&self, value: Id) -> Option<Types> {
+        Proof { namer: self, environment: &false.into(), steps: Cell::new(0) }.known(value)
+    }
+
     /// The recorded type of a parameter.
     pub(super) fn tag(&self, local: Local) -> Option<u8> {
         let binding = &self.census.bindings[local.index()];
