@@ -5,7 +5,7 @@ use super::*;
 #[cfg(test)]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, MutexGuard, PoisonError};
+use std::sync::{Arc, MutexGuard, Once, PoisonError, RwLock};
 
 /// Of each root that is being written into, by its [`path_key`]: the
 /// directories opened and checked so far. Opened without `FILE_SHARE_DELETE`,
@@ -34,6 +34,22 @@ impl Drop for HeldDirectories {
     fn drop(&mut self) {
         held().remove(&self.0);
     }
+}
+
+/// Shared by the threads that make a file.
+static WRITING: RwLock<()> = RwLock::new(());
+
+/// From now on a run that is ended from its console (Ctrl+C, a closed window)
+/// ends between two files: those that are being made are finished first, which
+/// takes a few milliseconds.
+pub(super) fn end_between_files() {
+    unsafe extern "system" fn ended(_event: u32) -> i32 {
+        // Never given back, so no other file is begun.
+        std::mem::forget(WRITING.write());
+        0 // Not done with it: the next handler ends the process.
+    }
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| unsafe { _ = SetConsoleCtrlHandler(Some(ended), 1) });
 }
 
 /// `directory`, which is `root` or below it: made, checked and held if nothing
@@ -98,16 +114,12 @@ const FILE_CREATE: u32 = 2;
 const FILE_OPEN_IF: u32 = 3;
 const FILE_DIRECTORY_FILE: u32 = 0x1;
 const FILE_NON_DIRECTORY_FILE: u32 = 0x40;
-const FILE_DELETE_ON_CLOSE: u32 = 0x1000;
 const FILE_SYNCHRONOUS_IO_NONALERT: u32 = 0x20;
 const FILE_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
 const OBJ_CASE_INSENSITIVE: u32 = 0x40;
 const FILE_STANDARD_INFO_CLASS: i32 = 1;
 const FILE_ATTRIBUTE_TAG_INFO_CLASS: i32 = 9;
 const FILE_DISPOSITION_INFO_CLASS: i32 = 4;
-const FILE_DISPOSITION_INFO_EX_CLASS: i32 = 21;
-/// Alone: what is said of the closing of the handle is taken back.
-const FILE_DISPOSITION_FLAG_ON_CLOSE: u32 = 8;
 const ERROR_ALREADY_EXISTS: i32 = 183;
 const ERROR_FILE_EXISTS: i32 = 80;
 
@@ -192,6 +204,7 @@ unsafe extern "system" {
         size: u32,
     ) -> i32;
     fn RtlNtStatusToDosError(status: NtStatus) -> u32;
+    fn SetConsoleCtrlHandler(handler: Option<unsafe extern "system" fn(u32) -> i32>, add: i32) -> i32;
 }
 
 #[link(name = "ntdll")]
@@ -242,6 +255,7 @@ pub(super) fn atomic_write<G>(
     flush: bool,
     before_publish: impl FnOnce() -> io::Result<G>,
 ) -> io::Result<G> {
+    let _writing = WRITING.read();
     let (components, file_name) = split_contained_path(root, path)?;
     let held = held_directory(root, path.parent().unwrap_or(root))
         .map_err(|error| contextual("open contained parent", error))?;
@@ -257,12 +271,25 @@ pub(super) fn atomic_write<G>(
     // A new file needs no temporary: FILE_CREATE neither follows a link nor
     // opens what is there. An existing one is never written through.
     if !flush {
-        match create_whole(parent, file_name, bytes, false) {
-            Ok(_) => return before_publish(),
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {}
-            Err(error) => return Err(error),
+        // To make a file that is there takes as long to fail as to open it, and
+        // the other way round. So what was right for the last one goes first.
+        static THERE: AtomicBool = AtomicBool::new(false);
+        let look = replace_existing && THERE.load(Ordering::Relaxed);
+        let mut same = if look { holds(parent, file_name, bytes) } else { None };
+        if same.is_none() {
+            match create_whole(parent, file_name, bytes, false) {
+                Ok(_) => {
+                    THERE.store(false, Ordering::Relaxed);
+                    return before_publish();
+                }
+                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {
+                    THERE.store(true, Ordering::Relaxed);
+                    same = holds(parent, file_name, bytes);
+                }
+                Err(error) => return Err(error),
+            }
         }
-        if holds(parent, file_name, bytes) {
+        if same == Some(true) {
             return before_publish();
         }
     }
@@ -491,37 +518,28 @@ fn create_temp(parent: &File, bytes: &[u8], flush: bool) -> io::Result<File> {
     }
 }
 
-/// A new file with `bytes`, or none, even if the run is ended by force: until
-/// it is whole it is one that goes when its handle is closed.
+/// A new file with `bytes`; a full disk leaves none. If the run is ended by
+/// force while Windows makes the file, it stays empty. A file that vanishes
+/// unless it was finished (`FILE_DELETE_ON_CLOSE`) would mend that, but Defender
+/// then scans it only when somebody reads it: 0.4 s for the first search in
+/// 1,500 sources.
 fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::Result<File> {
-    // Not on every volume can that be taken back: not in a network folder.
-    static GOES: AtomicBool = AtomicBool::new(true);
-    loop {
-        let goes = GOES.load(Ordering::Relaxed);
-        let mut file = nt_create_relative(
-            parent,
-            name,
-            GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-            FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-            FILE_CREATE,
-            FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT
-                | if goes { FILE_DELETE_ON_CLOSE } else { 0 },
-        )?;
-        let written = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) });
-        if !goes && written.is_err() {
-            let _ = delete_open_file(&file);
-        }
-        written?;
-        if !goes || set_disposition(&file, FILE_DISPOSITION_INFO_EX_CLASS, FILE_DISPOSITION_FLAG_ON_CLOSE).is_ok() {
-            return Ok(file);
-        }
-        GOES.store(false, Ordering::Relaxed);
-    }
+    let mut file = nt_create_relative(
+        parent,
+        name,
+        GENERIC_WRITE | DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
+        FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+        FILE_CREATE,
+        FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
+    )?;
+    let written = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) });
+    written.inspect_err(|_| _ = delete_open_file(&file))?;
+    Ok(file)
 }
 
 /// Whether `name` is a plain file of its own, no link and no second name of
-/// another, that has `bytes` in it.
-fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> bool {
+/// another, that has `bytes` in it; `None` if there is nothing.
+fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> Option<bool> {
     let opened = nt_create_relative(
         parent,
         name,
@@ -530,7 +548,10 @@ fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> bool {
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     );
-    opened.is_ok_and(|file| is_unaliased_file(&file) && same_bytes(file, bytes))
+    match opened {
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        opened => Some(opened.is_ok_and(|file| is_unaliased_file(&file) && same_bytes(file, bytes))),
+    }
 }
 
 fn nt_create_relative(
@@ -646,19 +667,20 @@ fn rename_open_file(
 }
 
 fn delete_open_file(file: &File) -> io::Result<()> {
-    set_disposition(file, FILE_DISPOSITION_INFO_CLASS, FileDispositionInfo { delete_file: 1 })
-}
-
-fn set_disposition<T>(file: &File, class: i32, disposition: T) -> io::Result<()> {
+    let disposition = FileDispositionInfo { delete_file: 1 };
     let result = unsafe {
         SetFileInformationByHandle(
             file.as_raw_handle() as Handle,
-            class,
-            &disposition as *const T as *const c_void,
-            size_of::<T>() as u32,
+            FILE_DISPOSITION_INFO_CLASS,
+            &disposition as *const _ as *const c_void,
+            size_of::<FileDispositionInfo>() as u32,
         )
     };
-    if result == 0 { Err(io::Error::last_os_error()) } else { Ok(()) }
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 /// Whether `file`, opened on a reparse point itself, is a plain file that

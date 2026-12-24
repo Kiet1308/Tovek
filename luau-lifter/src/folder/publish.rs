@@ -1,5 +1,7 @@
 //! Files under the folder of a run: written whole or not at all, never through
-//! a link somebody put there, and by one run at a time.
+//! a link somebody put there, and by one run at a time. Only a run that is ended
+//! by force may leave a few that are not whole, all of them new. The next run
+//! fills them.
 
 #[cfg(test)]
 mod tests;
@@ -102,6 +104,8 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
     };
     file.lock()
         .map_err(|error| format!("lock output generation: {error}"))?;
+    #[cfg(windows)]
+    windows::end_between_files();
     #[cfg(not(windows))]
     validate_existing_output_chain(&canonical_root, &lock_path)?;
     Ok(GenerationLock {
@@ -187,12 +191,12 @@ pub(super) fn validate_analysis_root_for_write(analysis_root: &Path) -> Result<(
     Ok(())
 }
 
-/// Writes `bytes` to `path`, whole or not at all: a run that is stopped, or a
-/// full disk, leaves there what was there. It never writes through a link: a
-/// symbolic or hard link left in the output tree would carry the write into
-/// another file (an input, or another output), so it is replaced by a new file.
-/// A plain file that already holds `bytes` is left as it is: reading it back is
-/// some thirty times cheaper than writing it.
+/// Writes `bytes` to `path`. A file that was there stays until the new one is
+/// whole, on a full disk too. It never writes through a link: a symbolic or hard
+/// link left in the output tree would carry the write into another file (an
+/// input, or another output), so it is replaced by a new file. A plain file that
+/// already holds `bytes` is left as it is: reading it back is some thirty times
+/// cheaper than writing it.
 pub(super) fn write_fresh(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     // Most files are new or as they were, and their folder was checked when it
     // was made. On Windows it is held open, and that is all it takes.

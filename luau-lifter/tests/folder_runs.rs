@@ -3,7 +3,7 @@
 use base64::prelude::*;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 
 const OLD: &[u8] = b"-- what another version made of it\n";
 
@@ -48,29 +48,56 @@ fn sources(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files.map(|path| (path.file_name().unwrap().into(), std::fs::read(&path).unwrap())).collect()
 }
 
-/// Elsewhere the end may come between the making of a new file and its text.
-#[cfg(windows)]
+/// Ends a run as Ctrl+C does; `false` if it cannot be done here.
+fn interrupt(run: &mut Child) -> bool {
+    #[cfg(windows)]
+    unsafe {
+        #[link(name = "kernel32")]
+        unsafe extern "system" {
+            fn GenerateConsoleCtrlEvent(event: u32, group: u32) -> i32;
+        }
+        // Ctrl+Break: only that can be sent to one program. None without a console.
+        GenerateConsoleCtrlEvent(1, run.id()) != 0
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = run;
+        false
+    }
+}
+
 #[test]
-fn a_run_ended_by_force_leaves_whole_files() {
-    let folders = Folders::new("ended", (0..400).map(|at| format!("S{at}.lua")));
+fn a_run_that_is_stopped_keeps_what_was_there() {
+    let folders = Folders::new("stopped", (0..400).map(|at| format!("S{at}.lua")));
     let [whole, out] = ["whole", "out"].map(|name| folders.0.join(name));
     folders.run(&whole, &[]);
     let whole = sources(&whole);
-    for (round, args) in [&[][..], &["--emit-upvalue-analysis"]].into_iter().cycle().take(16).enumerate() {
+    for (round, args) in [&[][..], &["--emit-upvalue-analysis"]].into_iter().cycle().take(24).enumerate() {
         let _ = std::fs::remove_dir_all(&out);
         std::fs::create_dir_all(&out).unwrap();
         // Half of them were there, from another version.
         whole.keys().step_by(2).for_each(|name| std::fs::write(out.join(name), OLD).unwrap());
-        let mut run = folders.start(&out, args).stderr(Stdio::null()).spawn().unwrap();
+        let mut run = folders.start(&out, args);
+        #[cfg(windows)]
+        std::os::windows::process::CommandExt::creation_flags(&mut run, 0x200); // a process group of its own
+        let mut run = run.stderr(Stdio::null()).spawn().unwrap();
         // Somewhere among the files, however fast the machine is.
         let files = || std::fs::read_dir(&out).unwrap().count();
-        while files() < 205 + 10 * round && run.try_wait().unwrap().is_none() {}
-        run.kill().unwrap();
+        while files() < 205 + 7 * round && run.try_wait().unwrap().is_none() {}
+        let gently = round % 4 < 2 && interrupt(&mut run);
+        if !gently {
+            run.kill().unwrap();
+        }
         run.wait().unwrap();
         let left = sources(&out);
-        assert!(whole.keys().step_by(2).all(|name| left.contains_key(name)), "an old file is gone");
-        for (name, source) in &left {
-            assert!(source == OLD || *source == whole[name], "{} has {} bytes", name.display(), source.len());
+        for (at, (name, source)) in whole.iter().enumerate() {
+            match left.get(name) {
+                Some(found) if found == source || at % 2 == 0 && found == OLD => {}
+                // Ended by force while the system made the file.
+                Some(found) if at % 2 == 1 && !gently && found.is_empty() => {}
+                None if at % 2 == 1 => {}
+                found => panic!("round {round}, {}: {:?} bytes", name.display(), found.map(Vec::len)),
+            }
         }
     }
     folders.run(&out, &[]);
