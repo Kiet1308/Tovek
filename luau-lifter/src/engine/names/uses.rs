@@ -257,6 +257,8 @@ pub(super) struct Census {
     pub calls: Vec<(Id, u32)>,
     /// The calls that connect a function to an event.
     pub connections: Vec<Id>,
+    /// `T.m` of `remote.OnServerInvoke = T.m`.
+    pub callbacks: Vec<Id>,
     /// `setmetatable(object, class)`.
     pub metatables: Vec<Id>,
     /// Some class is extended.
@@ -310,6 +312,7 @@ impl Census {
         self.classes.clear();
         self.calls.clear();
         self.connections.clear();
+        self.callbacks.clear();
         self.metatables.clear();
         self.extends = false;
         self.tables.clear();
@@ -533,6 +536,11 @@ impl Walk<'_> {
                         Some(Expr::Field { base, name }) => {
                             if let Expr::Table { .. } = tree.expr(value) {
                                 self.out.tables.push((value, targets[index]));
+                            }
+                            if let Expr::Field { .. } = tree.expr(value)
+                                && super::methods::is_callback(self.source.bytes(name))
+                            {
+                                self.out.callbacks.push(value);
                             }
                             if self.source.bytes(name) == b"__index" {
                                 self.out.indexed.extend([base, value]);
