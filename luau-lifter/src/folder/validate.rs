@@ -105,7 +105,7 @@ pub fn run(
             return 2;
         }
     }
-    let settings = Run { key, options, verbose: false, analysis: None, cache: None };
+    let settings = Run { key, options, verbose: None, analysis: None, cache: None };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .map_init(Vec::<u8>::new, |b64, w| {

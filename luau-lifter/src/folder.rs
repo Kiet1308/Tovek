@@ -139,7 +139,7 @@ pub fn run_with_cache(
     let run = process::Run {
         key,
         options,
-        verbose,
+        verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
     };
@@ -185,8 +185,10 @@ pub fn run_with_cache(
     // or a race between hashing an input and later decompiling a changed file.
     let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
 
+    // All that is left to tell, at once.
+    let mut told = run.verbose.map_or_else(String::new, |lines| lines.into_inner().unwrap());
     if let Some(cache) = &cache {
-        eprintln!("TOVEK_CACHE {}", cache.report());
+        told += &format!("TOVEK_CACHE {}\n", cache.report());
     }
 
     // Tally on the main thread (collect() preserves input order, so the FAIL
@@ -210,7 +212,7 @@ pub fn run_with_cache(
         })
         .collect();
     for failure in discovery_failures {
-        eprintln!("FAIL {}\n      {}", failure.rel, failure.message);
+        told += &format!("FAIL {}\n      {}\n", failure.rel, failure.message);
         diagnostics.push(FolderDiagnostic {
             export_id: None,
             script_path: failure.rel,
@@ -273,7 +275,7 @@ pub fn run_with_cache(
                     message: reason.clone(),
                     evidence,
                 });
-                eprintln!("FAIL {}\n      {reason}", w.rel);
+                told += &format!("FAIL {}\n      {reason}\n", w.rel);
             }
         }
     }
@@ -296,7 +298,7 @@ pub fn run_with_cache(
             diagnostics,
         ) {
             fail += 1;
-            eprintln!("FAIL analysis manifest\n      {error}");
+            told += &format!("FAIL analysis manifest\n      {error}\n");
         }
     }
 
@@ -310,19 +312,15 @@ pub fn run_with_cache(
     };
     let fps = if secs > 0.0 { total as f64 / secs } else { 0.0 };
 
-    eprintln!("----------------------------------------");
-    eprintln!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.");
+    told += "----------------------------------------\n";
+    told += &format!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.\n");
     if inventory.manifest_issue_count > 0 {
-        eprintln!(
-            "Export manifest: {} consistency issue(s).",
-            inventory.manifest_issue_count
-        );
+        told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
-    eprintln!("Output: {}", out_root.display());
-    eprintln!(
-        "Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {} threads)",
-        rayon::current_num_threads()
-    );
+    told += &format!("Output: {}\n", out_root.display());
+    let threads = rayon::current_num_threads();
+    told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
+    eprint!("{told}");
 
     i32::from(fail > 0 || inventory.manifest_issue_count > 0)
 }

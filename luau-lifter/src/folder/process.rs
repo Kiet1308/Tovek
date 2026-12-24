@@ -10,18 +10,34 @@ use base64::prelude::*;
 use luau_lifter::{DecompileArtifact, EngineOptions, Request, upvalue_analysis::ScriptUpvalueAnalysis};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::fmt::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
+use std::sync::Mutex;
 
 /// What is the same for every script of a run.
 pub(super) struct Run<'a> {
     pub key: u8,
     pub options: EngineOptions,
-    /// Whether to tell on stderr of each script that went well.
-    pub verbose: bool,
+    /// The lines for stderr of the scripts that went well, if they are wanted.
+    pub verbose: Option<Mutex<String>>,
     /// Where the analysis of each script goes, if it is asked for.
     pub analysis: Option<&'a Path>,
     pub cache: Option<&'a Cache>,
+}
+
+impl Run<'_> {
+    /// Tells of a script that went well, a page at a time: a console takes a
+    /// third of a millisecond to print, however little.
+    fn tell(&self, line: std::fmt::Arguments<'_>) {
+        if let Some(lines) = &self.verbose {
+            let mut lines = lines.lock().unwrap();
+            lines.write_fmt(line).expect("a String takes everything");
+            if lines.len() > 4096 {
+                eprint!("{}", std::mem::take(&mut *lines));
+            }
+        }
+    }
 }
 
 /// How a script went, and what was written of it.
@@ -167,9 +183,7 @@ pub(super) fn script(
         if let Err(error) = write(run, work, &bytecode) {
             return Done::failed(format!("write source fallback: {error}"));
         }
-        if run.verbose {
-            eprint!("{}", format!("ok {} (source fallback)\n", work.rel));
-        }
+        run.tell(format_args!("ok {} (source fallback)\n", work.rel));
         let unavailable = run.analysis.map(|_| AnalysisUnavailable {
             code: "source_fallback",
             message: "Source fallback was copied cleanly and was not interpreted as bytecode".to_string(),
@@ -205,9 +219,7 @@ pub(super) fn script(
             }
         }
     }
-    if run.verbose {
-        eprint!("{}", format!("ok {}\n", work.rel));
-    }
+    run.tell(format_args!("ok {}\n", work.rel));
     Done { outcome: Outcome::Ok, entry, unavailable, record }
 }
 
