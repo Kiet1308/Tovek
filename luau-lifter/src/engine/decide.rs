@@ -398,10 +398,16 @@ pub(in crate::engine) struct Workspace {
     order: order::Order,
 }
 
+/// So many plans are kept for the next functions.
+const SPARE: usize = 4;
+
 impl Workspace {
     /// Take the storage of a plan nobody needs any more.
     pub fn recycle(&mut self, plan: Box<Plan>) {
-        self.spare.push(plan);
+        // Those that other threads made come here too.
+        if self.spare.len() < SPARE {
+            self.spare.push(plan);
+        }
     }
 
     /// Begin a function: no condition of it is cut yet.

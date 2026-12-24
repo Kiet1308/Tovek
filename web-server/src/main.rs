@@ -16,6 +16,7 @@
 //! a full queue or an expired wait is answered with 503 and `Retry-After`.
 use std::borrow::Cow;
 use std::io;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
@@ -67,6 +68,13 @@ const UPLOAD_TIMEOUT_ENV: &str = "TOVEK_UPLOAD_TIMEOUT_SECS";
 /// Cap CPU jobs across every route before buffering their bodies. Single
 /// requests share capacity with batches instead of bypassing backpressure.
 const MAX_CONCURRENT_JOBS: usize = 4;
+
+/// Up to this size a request is worked on by the thread that serves its
+/// connection. That takes a few milliseconds at most, and for most scripts less
+/// than handing it to another thread and back would.
+const SMALL_BODY: usize = 64 * 1024;
+/// So whatever jobs run, as many threads as this are left for connections.
+const FREE_THREADS: usize = 4;
 
 /// Requests that may wait for a job slot. A waiting request holds no body
 /// buffer: its upload stays in the socket until it is admitted.
@@ -218,6 +226,7 @@ fn main() -> Result<(), io::Error> {
     let _ = luau_lifter::configure_thread_pool(decompile_threads()?);
     tokio::runtime::Builder::new_multi_thread()
         .enable_all()
+        .worker_threads(MAX_CONCURRENT_JOBS + FREE_THREADS)
         .thread_stack_size(luau_lifter::DECOMPILE_STACK_BYTES)
         .build()?
         .block_on(serve())
@@ -253,7 +262,8 @@ async fn serve() -> Result<(), io::Error> {
     let listener = TcpListener::bind(BIND_ADDR).await?;
     info!("🚀 Listening on {}", listener.local_addr()?);
     info!("Decompiling on {} threads ({THREADS_ENV} to change).", rayon::current_num_threads());
-    axum::serve(listener, app).await
+    // A batch is answered in many parts, and the last one is small.
+    axum::serve(listener, app).tcp_nodelay(true).await
 }
 
 fn app(state: AppState) -> Router {
@@ -333,7 +343,7 @@ async fn decompile(
     headers: HeaderMap,
     AdmittedBody(body): AdmittedBody,
 ) -> Result<String, Error> {
-    run_admitted_work(admission, move || {
+    run_admitted_work(admission, body.len(), move || {
         let bytecode = BASE64_STANDARD.decode(body)?;
         let script_name = headers.get("x-script-name").and_then(|value| value.to_str().ok());
         let options = parse_options_headers(&headers)?;
@@ -355,10 +365,8 @@ async fn decompile_raw(
     let script_name = header_string(&headers, "x-script-name");
     let key = parse_key_header(&headers)?;
     let options = parse_options_headers(&headers)?;
-    // `Bytes` is already `'static + Send`; move it straight into the blocking task
-    // (it derefs to `&[u8]`) so there's no extra copy of the bytecode. The try
-    // API catches parsing, lifting and formatting panics as per-item errors.
-    let result = run_admitted_work(admission, move || {
+    // The try API catches parsing, lifting and formatting panics as per-item errors.
+    let result = run_admitted_work(admission, body.len(), move || {
         luau_lifter::try_decompile_bytecode_with_settings(&body, key, script_name.as_deref(), options)
     })
     .await?;
@@ -381,9 +389,7 @@ async fn decompile_batch(
     headers: HeaderMap,
     AdmittedBody(body): AdmittedBody,
 ) -> Result<Response, Error> {
-    run_admitted_work(admission, move || {
-        // Parsing/base64 and JSON response encoding can be large CPU jobs too;
-        // keep the complete job off Tokio's asynchronous executor.
+    run_admitted_work(admission, body.len(), move || {
         let items = parse_batch_request(&headers, &body)?;
         // JSON items own their decoded bytecode; MDB1 items share the body.
         drop(body);
@@ -394,19 +400,26 @@ async fn decompile_batch(
     }).await?
 }
 
-async fn run_admitted_work<P, F, T>(permit: P, work: F) -> Result<T, Error>
+/// A panic in `work` is a 500.
+async fn run_admitted_work<P, F, T>(permit: P, body: usize, work: F) -> Result<T, Error>
 where
     P: Send + 'static,
     F: FnOnce() -> T + Send + 'static,
     T: Send + 'static,
 {
-    run_blocking(move || {
+    let job = move || {
         // spawn_blocking continues even if the HTTP future is cancelled.
         // The worker must retain admission until it releases its input/work.
         let _permit = permit;
         let _running = RunningJob::start();
         work()
-    }).await
+    };
+    let done = if body <= SMALL_BODY {
+        catch_unwind(AssertUnwindSafe(job)).map_err(|_| "it panicked".to_owned())
+    } else {
+        tokio::task::spawn_blocking(job).await.map_err(|error| error.to_string())
+    };
+    done.map_err(|error| Error::Io(io::Error::other(format!("decompile task failed: {error}"))))
 }
 
 /// Jobs running now: the last one to finish returns the memory they freed.
@@ -442,7 +455,7 @@ impl Drop for RunningJob {
 /// its peak memory while idle. Collect every decompile thread's heap.
 fn release_freed_memory() {
     // SAFETY: mi_collect only frees memory no live allocation uses.
-    rayon::broadcast(|_| unsafe { libmimalloc_sys::mi_collect(true) });
+    rayon::broadcast(|_| { luau_lifter::forget_storage(); unsafe { libmimalloc_sys::mi_collect(true) } });
     unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
@@ -499,8 +512,12 @@ struct JsonBatchItem<'a> {
 fn batch_response(results: Vec<BatchResultItem>, ok_count: usize) -> Response {
     let mut parts = Vec::with_capacity(results.len() + 2);
     parts.push(Bytes::from(format!(r#"{{"count":{},"ok_count":{ok_count},"results":["#, results.len())));
+    // On one thread: the others may be busy with the scripts of another batch,
+    // and all of it takes a millisecond for a megabyte.
     for (index, result) in results.into_iter().enumerate() {
-        let mut part = Vec::new();
+        // Room for the source with its line ends and quotes escaped.
+        let source = result.decompilation.as_ref().map_or(0, String::len);
+        let mut part = Vec::with_capacity(source + source / 8 + 256);
         if index != 0 {
             part.push(b',');
         }
@@ -842,21 +859,6 @@ fn decompile_parsed_batch(items: Vec<ParsedItem>) -> Vec<BatchResultItem> {
 // ---------------------------------------------------------------------------
 // Helpers
 // ---------------------------------------------------------------------------
-
-/// Run CPU-bound decompile work on tokio's blocking pool so it never stalls an
-/// async worker. A panic in `f` surfaces as a 500.
-async fn run_blocking<F, T>(f: F) -> Result<T, Error>
-where
-    F: FnOnce() -> T + Send + 'static,
-    T: Send + 'static,
-{
-    tokio::task::spawn_blocking(f).await.map_err(|join_err| {
-        Error::Io(io::Error::new(
-            io::ErrorKind::Other,
-            format!("decompile task failed: {join_err}"),
-        ))
-    })
-}
 
 /// Owned copy of a request header value, if present and valid UTF-8.
 fn header_string(headers: &HeaderMap, name: &str) -> Option<String> {
@@ -1297,7 +1299,7 @@ mod admission_tests {
         | {
             let control = control.clone();
             async move {
-                run_admitted_work(permit, move || {
+                run_admitted_work(permit, usize::MAX, move || {
                     control.0.lock().unwrap().take().unwrap().send(()).unwrap();
                     control.1.lock().unwrap().recv_timeout(Duration::from_secs(5)).unwrap();
                 }).await.unwrap();
@@ -1322,7 +1324,7 @@ mod admission_tests {
         let permit = Arc::new(semaphore.acquire_owned().await.unwrap());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let request = tokio::spawn(run_admitted_work(permit, move || {
+        let request = tokio::spawn(run_admitted_work(permit, usize::MAX, move || {
             started_tx.send(()).unwrap();
             release_rx.recv_timeout(std::time::Duration::from_secs(5)).unwrap();
             7
@@ -1512,7 +1514,7 @@ mod admission_tests {
         let permit = Arc::new(semaphore.clone().acquire_owned().await.unwrap());
         let (started_tx, started_rx) = tokio::sync::oneshot::channel();
         let (release_tx, release_rx) = std::sync::mpsc::channel();
-        let request = tokio::spawn(run_admitted_work(permit, move || {
+        let request = tokio::spawn(run_admitted_work(permit, usize::MAX, move || {
             started_tx.send(()).unwrap();
             release_rx
                 .recv_timeout(std::time::Duration::from_secs(5))
@@ -1531,6 +1533,17 @@ mod admission_tests {
     }
 
     #[tokio::test]
+    async fn a_panic_is_an_error_and_gives_the_slot_back_on_either_thread() {
+        let semaphore = Arc::new(Semaphore::new(1));
+        for body in [0, SMALL_BODY + 1] {
+            let permit = semaphore.clone().try_acquire_owned().unwrap();
+            let done = run_admitted_work(permit, body, || panic!("on purpose")).await;
+            assert_eq!(done.map(|()| ()).unwrap_err().status_code(), StatusCode::INTERNAL_SERVER_ERROR);
+        }
+        assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[tokio::test]
     async fn queued_requests_wait_unread_and_run_in_arrival_order() {
         use std::sync::atomic::{AtomicUsize, Ordering};
         let state = AppState::new(1, 8, DEFAULT_QUEUE_TIMEOUT, DEFAULT_UPLOAD_TIMEOUT);
@@ -1544,7 +1557,7 @@ mod admission_tests {
             let recorded = recorded.clone();
             async move {
                 let id = header_string(&headers, "x-id").unwrap();
-                run_admitted_work(admission, move || recorded.lock().unwrap().push(id)).await.unwrap();
+                run_admitted_work(admission, 0, move || recorded.lock().unwrap().push(id)).await.unwrap();
                 StatusCode::OK
             }
         })).route_layer(middleware::from_fn_with_state(state.clone(), admit_work)).with_state(state.clone());

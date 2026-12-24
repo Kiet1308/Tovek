@@ -5,7 +5,7 @@ use super::{
     EngineReport, Libraries, Limits, Request, budget,
     input::{Input, VerifiedChunk},
     report::Route,
-    run::{self, Settings, Stop, Workspace},
+    run::{self, Settings, Stop},
 };
 use crate::{
     DecompileArtifact, DecompileDiagnostic, DecompileFailure,
@@ -13,16 +13,16 @@ use crate::{
     stats,
     upvalue_analysis::RawUpvalueAnalysis,
 };
-use std::cell::RefCell;
 
-thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(); }
+/// A script that was read, if anybody did so already.
+type Prepared<'a> = Option<Result<Input<'a>, DecompileFailure>>;
 
-pub(super) fn run<'a>(
-    request: Request<'a>,
-    limits: Limits,
-    mut report: Option<&mut EngineReport>,
-    prepared: Option<Result<Input<'a>, DecompileFailure>>,
-) -> Result<DecompileArtifact, DecompileFailure> {
+enum Begun<'a> {
+    Message(String),
+    Program(VerifiedChunk<'a>, Settings<'a>),
+}
+
+fn begin<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Result<Begun<'a>, DecompileFailure> {
     let options = request.settings.options();
     if options.compact_annotations && !(request.analysis && options.emit_binding_provenance) {
         return Err(DecompileFailure::message("compact annotations require an artifact API with binding provenance"));
@@ -33,19 +33,18 @@ pub(super) fn run<'a>(
             if source.len() > limits.output_bytes {
                 return Err(budget::exceeded("output_bytes"));
             }
-            return Ok(DecompileArtifact { source, upvalue_analysis: None });
+            return Ok(Begun::Message(source));
         }
-        Input::Program(input) => input,
+        Input::Program(program) => program,
     };
     if limits.attempts == 0 {
         return Err(budget::exceeded("attempts"));
     }
-    let VerifiedChunk { mut chunk, facts } = input;
     // `getfenv(1)["a b"]` reads another global than the one that is meant.
-    if facts.hidden && names_the_environment(&chunk) {
+    if input.facts.hidden && names_the_environment(&input.chunk) {
         return Err(DecompileFailure::message("a global name no identifier spells, in a chunk that names getfenv or setfenv"));
     }
-    let settings = Settings {
+    Ok(Begun::Program(input, Settings {
         key: request.encode_key,
         script: request.script_name,
         calls: !options.no_deinline,
@@ -55,20 +54,42 @@ pub(super) fn run<'a>(
         unique: options.dont_reuse_var,
         compact: options.compact_style,
         longest: limits.output_bytes,
+    }))
+}
+
+/// The source alone. A program that asks for nothing else, like the one in the
+/// browser, has none of the code for reports in it.
+pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Result<String, DecompileFailure> {
+    let (mut chunk, facts, settings) = match begin(request, limits, prepared)? {
+        Begun::Message(source) => return Ok(source),
+        Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
+    };
+    run::with_storage(facts.expansion.words, |work| {
+        run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, work))
+    }).map_err(refusal)
+}
+
+pub(super) fn run<'a>(
+    request: Request<'a>,
+    limits: Limits,
+    mut report: Option<&mut EngineReport>,
+    prepared: Prepared<'a>,
+) -> Result<DecompileArtifact, DecompileFailure> {
+    if !request.analysis && report.is_none() && !stats::enabled() {
+        return source(request, limits, prepared).map(|source| DecompileArtifact { source, upvalue_analysis: None });
+    }
+    let options = request.settings.options();
+    let (mut chunk, facts, settings) = match begin(request, limits, prepared)? {
+        Begun::Message(source) => return Ok(DecompileArtifact { source, upvalue_analysis: None }),
+        Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
     if let Some(report) = report.as_deref_mut() {
         report.attempts = 1;
     }
-    // Taken, not borrowed: what a panic leaves behind is no good for the next.
-    let mut work = WORK.take().unwrap_or_default();
-    if !request.analysis && report.is_none() && !stats::enabled() {
-        let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
-        WORK.set(Some(work));
-        return done.map(|source| DecompileArtifact { source, upvalue_analysis: None }).map_err(refusal);
-    }
     let brief = options.compact_annotations;
-    let done = run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, &mut work));
-    WORK.set(Some(work));
+    let done = run::with_storage(facts.expansion.words, |work| {
+        run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, work))
+    });
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
             report.functions = vec![Route::refused(&chunk, proto, fault.pc, fault.reason)];

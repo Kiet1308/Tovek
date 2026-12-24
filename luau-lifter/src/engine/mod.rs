@@ -37,9 +37,10 @@ pub(crate) use input::validate_graph;
 pub use names::script_module_hint;
 pub(crate) use program::is_name;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
+pub(crate) use run::forget_storage;
 pub use schedule::BatchLimits;
 
-use crate::{DecompileArtifact, DecompileFailure};
+use crate::{DecompileArtifact, DecompileFailure, stats};
 
 /// A script to decompile, and how.
 #[derive(Debug, Clone, Copy)]
@@ -65,6 +66,14 @@ impl<'a> Request<'a> {
 
     pub fn execute(self) -> Result<DecompileArtifact, DecompileFailure> {
         self.execute_with_limits(Limits::default(), None)
+    }
+
+    /// The source alone, whatever `analysis` says.
+    pub fn source(self) -> Result<String, DecompileFailure> {
+        if stats::enabled() {
+            return self.execute().map(|artifact| artifact.source);
+        }
+        isolated(|| request::source(self, Limits::default(), None))
     }
 
     /// The same, and how every function went.

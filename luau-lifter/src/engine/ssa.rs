@@ -870,7 +870,7 @@ impl<'a> Ir<'a> {
 }
 
 /// So many functions leave their storage behind: a script may have thousands.
-const SPARE: usize = 64;
+const SPARE: usize = 4;
 
 impl Workspace {
     /// Take the storage of a function nobody needs any more.

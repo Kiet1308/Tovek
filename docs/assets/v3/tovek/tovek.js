@@ -7,6 +7,7 @@ export function load() {
   return ready ??= new Promise((yes, no) => {
     const fail = (message) => { no(new Error(message)); stop(message); };
     worker = new Worker(new URL('worker.js', import.meta.url));
+    fetch(new URL('tovek.wasm', import.meta.url)).catch(() => {});   // on its way while the worker starts, which then finds it in the cache
     worker.onerror = (e) => fail(e.message || 'the worker could not start');
     worker.onmessage = ({ data }) => { if (data.version) yes(data.version); else if (data.failed) fail(data.failed); else { jobs.get(data.id)?.(data); jobs.delete(data.id); } };
   });

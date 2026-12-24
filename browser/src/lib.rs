@@ -106,9 +106,8 @@ fn decompile(input: &[u8], form: u32, key: u8, mut flags: u32, policy: u32, name
 pub unsafe extern "C" fn tovek_decompile(input: *const u8, len: usize, form: u32, key: u32, flags: u32, policy: u32, name: *const u8, name_len: usize) -> *mut u8 {
     let (input, name) = unsafe { (std::slice::from_raw_parts(input, len), std::slice::from_raw_parts(name, name_len)) };
     let name = std::str::from_utf8(name).ok().filter(|name| !name.is_empty());
-    luau_lifter::install_quiet_panic_hook();
-    let (status, key, form, text) = std::panic::catch_unwind(|| decompile(input, form, key as u8, flags, policy, name))
-        .unwrap_or_else(|_| (DECOMPILE, key as u8, form, "the decompiler stopped on this file".into()));
+    // A panic traps, and the page goes on with a new instance.
+    let (status, key, form, text) = decompile(input, form, key as u8, flags, policy, name);
     block(status, key, form, &text)
 }
 
