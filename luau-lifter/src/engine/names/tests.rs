@@ -2,6 +2,7 @@
 //! they are declared in it.
 
 mod parse;
+mod types;
 
 use std::time::{Duration, Instant};
 

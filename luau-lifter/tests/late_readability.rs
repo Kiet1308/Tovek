@@ -729,7 +729,7 @@ fn an_inert_declaration_between_temps_and_copy_moves_with_the_call() {
 fn a_copy_whose_builtins_folded_is_a_call_beside_a_written_one() {
     let source = decompile(WRITTEN_LITERAL_KEEPS_FOLDED_COPY);
     // `math.pow(10, 2)` and `type(value)` are gone from the copy.
-    assert!(source.contains("local function round(value, exponent) -- 1 equivalent call inferred from this helper\n\tlocal v = math.pow(10, exponent)\n"), "{source}");
+    assert!(source.contains("local function round(value, exponent): number -- 1 equivalent call inferred from this helper\n\tlocal v = math.pow(10, exponent)\n"), "{source}");
     assert!(source.contains("print(round(\"1.23456\", 2), round(value, 3)) -- inferred equivalent call"), "{source}");
 }
 

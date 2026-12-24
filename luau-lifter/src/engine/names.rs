@@ -16,6 +16,7 @@
 mod api;
 mod callee;
 mod check;
+mod host;
 mod learned;
 mod links;
 mod methods;
