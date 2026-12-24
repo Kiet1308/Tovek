@@ -8,6 +8,7 @@
 
 use super::{
     api,
+    kinds::{Kinds, NUMBER, STRING, can_be},
     pool::{By, CAPITAL, CAPITALIZED, GENERATED, LEGAL, Own, Pool, SCORE, Start, Word},
     vocabulary as w, words,
 };
@@ -589,10 +590,19 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         return Some(own);
     }
     match known {
-        Some((w::math, w::floor | w::ceil | w::round | w::abs | w::sqrt | w::rad | w::deg | w::sign))
-        | Some((w::string, w::lower | w::upper))
-        | Some((w::table, w::freeze))
-        | Some((w::NOTHING, w::peek | w::tonumber | w::tostring))
+        Some((w::math, w::floor | w::ceil | w::round | w::abs | w::sqrt | w::rad | w::deg | w::sign) | (w::NOTHING, w::tonumber))
+            if count == 1
+                && let Some(own) = at(of, first?, depth + 1) =>
+        {
+            return converted(own, NUMBER, w::number);
+        }
+        Some((w::string, w::lower | w::upper) | (w::NOTHING, w::tostring))
+            if count == 1
+                && let Some(own) = at(of, first?, depth + 1) =>
+        {
+            return converted(own, STRING, w::text);
+        }
+        Some((w::table, w::freeze) | (w::NOTHING, w::peek))
             if count == 1
                 && let Some(own) = at(of, first?, depth + 1) =>
         {
@@ -719,6 +729,11 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some(_) => By::Member,
     };
     of.pool().gives(by, name)
+}
+
+/// `tonumber(x.Level)` is the level, `tonumber(x.Text)` is no text.
+fn converted(from: Own, kind: Kinds, word: Word) -> Option<Own> {
+    if can_be(from.name, kind) { Some(from) } else { own(word, 26) }
 }
 
 /// `x * x + y ^ 2`

@@ -6,7 +6,8 @@
 //! strongest evidence gives, strongest first: what the bytecode recorded, what
 //! its value calls itself ([`own`]), what is done with it ([`roles`],
 //! [`state`]), what calls say of each other ([`links`]), what other sources
-//! call such a variable ([`learned`]). At last each name is spelled so that it
+//! call such a variable ([`learned`]). None takes one that says it is of
+//! another kind than it is ([`kinds`]). At last each name is spelled so that it
 //! means its variable wherever it is printed ([`spell`]); this alone could
 //! make a program wrong, and [`misread`] checks it on its own.
 //!
@@ -16,6 +17,7 @@
 mod api;
 mod callee;
 mod check;
+mod kinds;
 mod learned;
 mod links;
 mod methods;
@@ -41,7 +43,7 @@ pub use words::script_module_hint;
 use self::{
     own::{Is, Values},
     pool::{Own, Pool, Source, Word},
-    uses::{Census, Home, Place, bare},
+    uses::{Census, Home, Kind, Place, bare},
     vocabulary as w,
 };
 use super::tree::{Expr, FnId, Id, Key, Local, NONE, Stmt, Text, Tree, Unary, Variable};
@@ -485,7 +487,8 @@ impl<'w> Namer<'w> {
     /// The module the script is.
     fn script(&mut self) -> Option<Word> {
         *self.script.get_or_insert_with(|| {
-            self.file.and_then(script_module_hint).map(|script| self.pool.word(&script))
+            let script = self.file.and_then(script_module_hint)?;
+            Some(self.pool.word(&words::capitalized(&script)))
         })
     }
 
@@ -509,23 +512,29 @@ impl<'w> Namer<'w> {
                 self.on.recorded.push((local, text));
             }
         }
-        if let Some(module) = self.module()
+        if let Some((module, made)) = self.module()
             && self.on.named[module.index()].rank == 0
         {
-            let script = self.script();
+            // A function is spelled as its file is, `useTheme`.
+            let script = match made {
+                Made::Function => self.file.and_then(script_module_hint).map(|script| self.pool.word(&script)),
+                _ => self.script(),
+            };
             let is_function = |script: &Word| {
                 self.on.named.iter().any(|named| named.rank == FUNCTION && named.name == *script)
             };
-            let own = match script.filter(|script| !is_function(script)) {
-                Some(name) => Own::new(name, 100),
-                None => Own::new(w::Module, 35),
-            };
-            self.set(module, own, Reason::Module);
+            match script.filter(|script| !is_function(script)) {
+                Some(name) => self.set(module, Own::new(name, 100), Reason::Module),
+                None if made == Made::Table => self.set(module, Own::new(w::Module, 35), Reason::Module),
+                None => {}
+            }
         }
     }
 
-    /// The table the script returns, if it is a variable of the script itself.
-    fn module(&mut self) -> Option<Local> {
+    /// The variable of the script itself that it returns, and what is in it: a
+    /// table or a function the script makes, or what a call gave it and it
+    /// writes its functions into.
+    fn module(&mut self) -> Option<(Local, Made)> {
         let main = self.tree.functions.first()?;
         let Stmt::Return(values) = self.tree.stmts[main.body.last()?] else { return None };
         let &[mut value] = self.tree.list(values) else { return None };
@@ -535,13 +544,33 @@ impl<'w> Namer<'w> {
         }
         let local = self.local(value)?;
         let binding = self.binding(local);
-        let made = binding.only != NONE
-            && match self.tree.expr(binding.only) {
-                Expr::Table { .. } => true,
-                Expr::Call { .. } => matches!(self.callee(binding.only), Some((w::NOTHING, w::setmetatable | w::newproxy))),
-                _ => false,
-            };
-        (made && binding.home == Home::Local { top: true }).then_some(local)
+        if binding.stores != 1 || binding.home != (Home::Local { top: true }) {
+            return None;
+        }
+        // `local Lamp, super = Class("Lamp", Light)`.
+        let result = |used: &&uses::Use| used.kind == Kind::Set && used.has(uses::RESULT) && used.slot == 0;
+        let value = match binding.only {
+            NONE => self.census.uses(local).iter().find(result)?.node,
+            only => only,
+        };
+        let made = match self.tree.expr(value) {
+            Expr::Table { .. } => Made::Table,
+            Expr::Function(_) => Made::Function,
+            Expr::Call { .. } | Expr::Method { .. } => match self.callee(value) {
+                Some((w::NOTHING, w::setmetatable | w::newproxy)) => Made::Table,
+                // It has the name of what it loads.
+                _ if own::loads(self, value) => return None,
+                _ => {
+                    let within = |place| matches!(place, Place::Field(base, _) if self.local(base) == Some(local));
+                    if !self.census.functions.iter().any(|made| within(made.place)) {
+                        return None;
+                    }
+                    Made::Filled
+                }
+            },
+            _ => return None,
+        };
+        Some((local, made))
     }
 
     /// Gives every variable the best its evidence says.
@@ -576,8 +605,14 @@ impl<'w> Namer<'w> {
 
     fn judge(&mut self, local: Local) {
         self.asked = Asked::default();
+        let mut found = self.evidence(local, Best::default());
+        if let Some((own, _)) = found
+            && !self.fits(local, own.name)
+        {
+            found = self.next_best(local, own.name);
+        }
         // The same evidence says more once other names are known.
-        if let Some((mut own, why)) = self.evidence(local)
+        if let Some((mut own, why)) = found
             && own.rank >= self.on.named[local.index()].rank
         {
             if let Some(kept) = self.kept_spelling(local)
@@ -589,6 +624,20 @@ impl<'w> Namer<'w> {
             self.set(local, own, why);
         }
         self.on.waits[local.index()] = Asked { when: self.on.now, ..self.asked };
+    }
+
+    /// What else is said of a variable that cannot have the name that is said
+    /// first.
+    #[cold]
+    fn next_best(&mut self, local: Local, first: Word) -> Option<(Own, Reason)> {
+        let mut best = Best { own: None, banned: [first, w::NOTHING, w::NOTHING] };
+        loop {
+            let (own, why) = self.evidence(local, best)?;
+            if self.fits(local, own.name) {
+                return Some((own, why));
+            }
+            *best.banned.iter_mut().find(|name| **name == w::NOTHING)? = own.name;
+        }
     }
 
     /// The name of a member of something known by its name, for a variable that
@@ -651,8 +700,7 @@ impl<'w> Namer<'w> {
         false
     }
 
-    fn evidence(&mut self, local: Local) -> Option<(Own, Reason)> {
-        let mut best = Best::default();
+    fn evidence(&mut self, local: Local, mut best: Best) -> Option<(Own, Reason)> {
         let mut why = Reason::Giver;
         match self.binding(local).home {
             Home::Nowhere => return None,
@@ -677,17 +725,36 @@ impl<'w> Namer<'w> {
                 why = Reason::Use;
             }
         }
-        best.0.map(|own| (own, why))
+        best.own.map(|own| (own, why))
     }
 }
 
+/// What [`Namer::module`] is.
+#[derive(Clone, Copy, PartialEq)]
+enum Made {
+    Table,
+    Function,
+    /// `Component.new(...)`, a class or an object of one.
+    Filled,
+}
+
 /// The best evidence so far. What comes first wins among equals.
-#[derive(Default)]
-struct Best(Option<Own>);
+#[derive(Clone, Copy)]
+struct Best {
+    own: Option<Own>,
+    /// Names the variable cannot have, [`w::NOTHING`] behind them.
+    banned: [Word; 3],
+}
+
+impl Default for Best {
+    fn default() -> Self {
+        Self { own: None, banned: [w::NOTHING; 3] }
+    }
+}
 
 impl Best {
     fn rank(&self) -> u8 {
-        self.0.map_or(0, |own| own.rank)
+        self.own.map_or(0, |own| own.rank)
     }
 
     fn offer(&mut self, name: Word, rank: u8) {
@@ -697,8 +764,9 @@ impl Best {
     fn own(&mut self, own: Option<Own>) {
         if let Some(own) = own
             && own.rank > self.rank()
+            && (self.banned[0] == w::NOTHING || !self.banned.contains(&own.name))
         {
-            self.0 = Some(own);
+            self.own = Some(own);
         }
     }
 }

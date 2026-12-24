@@ -117,7 +117,8 @@ Ask what the rule needs to know, and put it into the first stage that knows it.
 * *This reads better as ...*, with the same meaning: `build/shape.rs` for statements,
   `build/select.rs` for conditions and values.
 * *This is usually called ...* `names/own.rs` if the value says so itself,
-  `names/roles.rs` or `names/state.rs` if its use does.
+  `names/roles.rs` or `names/state.rs` if its use does; `names/api.rs` if only one
+  class of Roblox has the member. `names/kinds.rs` says what a word cannot be.
 * *This line should break there.* `print/`.
 
 If a new rule lets the plan say more, `check` has to understand it as well, by

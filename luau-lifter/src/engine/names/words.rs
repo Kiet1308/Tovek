@@ -510,7 +510,7 @@ pub(super) fn of_path(path: &str) -> Option<String> {
         .map(|part| part.strip_suffix(".luau").or_else(|| part.strip_suffix(".lua")).unwrap_or(part));
     let name = parts.find(|part| *part != "init")?.trim_start_matches('@');
     if name.contains('-') {
-        return script_module_hint(name);
+        return script_module_hint(name).map(|name| capitalized(&name));
     }
     if name.starts_with(|c: char| c.is_ascii_alphabetic()) { kept(name) } else { None }
 }
@@ -593,7 +593,8 @@ pub(super) fn of_message(message: &str) -> Option<(String, u8)> {
 }
 
 /// The module of a script name: the last part of a path, `init` read as its
-/// folder, without the endings of files. Part of the cache key.
+/// folder, without the endings of files. Its first letter is that of the file.
+/// Part of the cache key.
 pub fn script_module_hint(script: &str) -> Option<String> {
     fn stem(mut name: &str) -> &str {
         while let Some((rest, end)) = name.rsplit_once('.')
@@ -615,9 +616,13 @@ pub fn script_module_hint(script: &str) -> Option<String> {
     {
         return None;
     }
+    let small = name.starts_with(|c: char| c.is_ascii_lowercase());
     let name: String = name.split(|c: char| !c.is_ascii_alphanumeric()).map(capitalized).collect();
     // `1`: a script of a series says what it is by its folder.
-    if name.bytes().all(|b| b.is_ascii_digit()) { None } else { pascal(&name) }
+    if name.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if small { kept(&uncapitalized(&name)).or_else(|| kept(&name)) } else { kept(&name) }
 }
 
 const IRREGULAR: [(&str, &str); 15] = [

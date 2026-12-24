@@ -252,7 +252,7 @@ impl Namer<'_> {
         {
             best.offer(unit, 46);
         }
-        if best.0.is_some_and(|own| own.name == w::color)
+        if best.own.is_some_and(|own| own.name == w::color)
             && let Some((w::Color3, kind @ (w::new | w::fromRGB))) = self.callee(value)
             && let Some(color) = self.plain_color(value, if kind == w::new { 1.0 } else { 255.0 })
         {
@@ -901,7 +901,7 @@ impl Namer<'_> {
         let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
         let (name, noun) = self.copied(source);
         // The one before is told apart from the one there is.
-        let same = best.0.filter(|own| own.name == name).map(|own| own.rank);
+        let same = best.own.filter(|own| own.name == name).map(|own| own.rank);
         // Without a noun it waits for one, and names nothing else.
         let keeps = |namer: &mut Self, word: Word, best: &mut Best| {
             best.own(Some(Own {
