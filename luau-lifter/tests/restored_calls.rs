@@ -400,3 +400,12 @@ fn a_loop_in_a_function_nothing_calls_was_copied() {
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("\tlocal result = fn(a, b) -- inferred equivalent call\n"), "{source}");
 }
+
+/// A copy whose first value is a parameter, where the turns of a loop meet and
+/// nothing reads it: that is none of the values of the function around it.
+#[test]
+fn what_a_copy_gives_back_may_be_read_by_nothing_behind_it() {
+    let bytecode = include_bytes!("fixtures/copied_getter_in_a_loop.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\twhile true do\n\t\tp3 = get() == 3 -- inferred equivalent call\n\tend\n"), "{source}");
+}
