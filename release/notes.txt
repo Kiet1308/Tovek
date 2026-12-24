@@ -4,7 +4,7 @@ Tovek V3 has one engine for every function. The Beta gave about a tenth of the f
 
 ## What changed since V3 Beta
 
-- None of 46,491 real scripts is refused, as before. In 9,000 of them 12,719 calls are back where the compiler had copied a function; the Beta brought back 12,525. Each still has its comment, because a hook on the function does not catch that place.
+- None of 46,491 real scripts is refused, as before. In 9,000 of them 12,723 calls are back where the compiler had copied a function; the Beta brought back 12,525. Each still has its comment, because a hook on the function does not catch that place.
 - Calls come back in stripped scripts too: a small function that nothing uses any more is one that Luau copied.
 - A short loop that `-O2` wrote out is a loop again.
 - Classes, private members and `export` of Luau 0.751 are printed as such. In Luau they are still behind flags.
