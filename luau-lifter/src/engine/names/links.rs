@@ -140,6 +140,9 @@ const MOST_RETURNS: usize = 64;
 const SHARED: u8 = 45;
 const SHARED_KIND: u8 = 30;
 
+/// That of a value which is named by the key it is read from.
+const READ: u8 = 60;
+
 /// That of a parameter which a function gives itself changed.
 const PASSED_ON: u8 = 29;
 
@@ -234,7 +237,8 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 }
                 // That two are of a kind says less than any name.
                 let held = if best.noun || best.rank == 0 { best.rank } else { TYPE };
-                if vote.rank.min(highest) > held {
+                // What the callers read under that name is called that.
+                if vote.rank.min(highest) > held && (vote.rank >= READ || namer.fits(local, name)) {
                     best = Named { name, rank: vote.rank.min(highest), noun: vote.noun, why: Reason::Call };
                 }
             }
@@ -242,6 +246,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
         if namer.binding(local).has(any(&[Kind::Returned]) | CALLED)
             && let Some(own) = namer.returned(local)
             && own.rank > best.rank
+            && namer.fits(local, own.name)
         {
             best = Named { name: own.name, rank: own.rank, noun: own.noun, why: Reason::Call };
         }

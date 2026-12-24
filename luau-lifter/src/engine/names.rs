@@ -6,7 +6,8 @@
 //! strongest evidence gives, strongest first: what the bytecode recorded, what
 //! its value calls itself ([`own`]), what is done with it ([`roles`],
 //! [`state`]), what calls say of each other ([`links`]), what other sources
-//! call such a variable ([`learned`]). At last each name is spelled so that it
+//! call such a variable ([`learned`]). None takes one that says it is of
+//! another kind than it is ([`kinds`]). At last each name is spelled so that it
 //! means its variable wherever it is printed ([`spell`]); this alone could
 //! make a program wrong, and [`misread`] checks it on its own.
 //!
@@ -16,6 +17,7 @@
 mod api;
 mod callee;
 mod check;
+mod kinds;
 mod learned;
 mod links;
 mod methods;
@@ -592,8 +594,14 @@ impl<'w> Namer<'w> {
 
     fn judge(&mut self, local: Local) {
         self.asked = Asked::default();
+        let mut found = self.evidence(local, Best::default());
+        if let Some((own, _)) = found
+            && !self.fits(local, own.name)
+        {
+            found = self.next_best(local, own.name);
+        }
         // The same evidence says more once other names are known.
-        if let Some((mut own, why)) = self.evidence(local)
+        if let Some((mut own, why)) = found
             && own.rank >= self.on.named[local.index()].rank
         {
             if let Some(kept) = self.kept_spelling(local)
@@ -605,6 +613,20 @@ impl<'w> Namer<'w> {
             self.set(local, own, why);
         }
         self.on.waits[local.index()] = Asked { when: self.on.now, ..self.asked };
+    }
+
+    /// What else is said of a variable that cannot have the name that is said
+    /// first.
+    #[cold]
+    fn next_best(&mut self, local: Local, first: Word) -> Option<(Own, Reason)> {
+        let mut best = Best { own: None, banned: [first, w::NOTHING, w::NOTHING] };
+        loop {
+            let (own, why) = self.evidence(local, best)?;
+            if self.fits(local, own.name) {
+                return Some((own, why));
+            }
+            *best.banned.iter_mut().find(|name| **name == w::NOTHING)? = own.name;
+        }
     }
 
     /// The name of a member of something known by its name, for a variable that
@@ -667,8 +689,7 @@ impl<'w> Namer<'w> {
         false
     }
 
-    fn evidence(&mut self, local: Local) -> Option<(Own, Reason)> {
-        let mut best = Best::default();
+    fn evidence(&mut self, local: Local, mut best: Best) -> Option<(Own, Reason)> {
         let mut why = Reason::Giver;
         match self.binding(local).home {
             Home::Nowhere => return None,
@@ -693,7 +714,7 @@ impl<'w> Namer<'w> {
                 why = Reason::Use;
             }
         }
-        best.0.map(|own| (own, why))
+        best.own.map(|own| (own, why))
     }
 }
 
@@ -707,12 +728,22 @@ enum Made {
 }
 
 /// The best evidence so far. What comes first wins among equals.
-#[derive(Default)]
-struct Best(Option<Own>);
+#[derive(Clone, Copy)]
+struct Best {
+    own: Option<Own>,
+    /// Names the variable cannot have, [`w::NOTHING`] behind them.
+    banned: [Word; 3],
+}
+
+impl Default for Best {
+    fn default() -> Self {
+        Self { own: None, banned: [w::NOTHING; 3] }
+    }
+}
 
 impl Best {
     fn rank(&self) -> u8 {
-        self.0.map_or(0, |own| own.rank)
+        self.own.map_or(0, |own| own.rank)
     }
 
     fn offer(&mut self, name: Word, rank: u8) {
@@ -722,8 +753,9 @@ impl Best {
     fn own(&mut self, own: Option<Own>) {
         if let Some(own) = own
             && own.rank > self.rank()
+            && (self.banned[0] == w::NOTHING || !self.banned.contains(&own.name))
         {
-            self.0 = Some(own);
+            self.own = Some(own);
         }
     }
 }

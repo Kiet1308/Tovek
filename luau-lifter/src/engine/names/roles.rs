@@ -523,7 +523,7 @@ impl Namer<'_> {
         {
             // The parent of a script is its tool, if tools alone have what is
             // used of it.
-            let place = best.0.is_some_and(|own| matches!(own.name, w::parent | w::child | w::descendant));
+            let place = best.own.is_some_and(|own| matches!(own.name, w::parent | w::child | w::descendant));
             best.offer(owner, if place { own::PARENT + 1 } else { 35 });
         }
         shape.optional = optional > 1 && optional * 2 >= read;

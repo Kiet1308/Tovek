@@ -245,7 +245,7 @@ impl Namer<'_> {
         {
             best.offer(unit, 46);
         }
-        if best.0.is_some_and(|own| own.name == w::color)
+        if best.own.is_some_and(|own| own.name == w::color)
             && let Some((w::Color3, kind @ (w::new | w::fromRGB))) = self.callee(value)
             && let Some(color) = self.plain_color(value, if kind == w::new { 1.0 } else { 255.0 })
         {
@@ -811,7 +811,7 @@ impl Namer<'_> {
             _ => name,
         };
         // The one before is told apart from the one there is.
-        let same = best.0.filter(|own| own.name == name).map(|own| own.rank);
+        let same = best.own.filter(|own| own.name == name).map(|own| own.rank);
         let named = rank > HOW_MADE && !self.pool.is(name, GENERATED) && !matches!(name, w::UNREAD | w::r#fn | w::n | w::flag);
         let noun = named.then(|| match name {
             w::now => w::time,

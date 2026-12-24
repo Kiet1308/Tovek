@@ -54,7 +54,7 @@ const THINGS: &[&str] = &[
 
 const TEXTUAL: u8 = 4;
 const TEXTUALS: &[&str] = &[
-    "alias", "className", "code", "contents", "content", "key", "kind", "message", "name", "path", "pattern",
+    "alias", "className", "code", "contents", "content", "key", "kind", "message", "name", "path", "pattern", "prefix",
     "separator", "str", "tag", "text", "typeName", "url", "word",
 ];
 
@@ -288,6 +288,8 @@ enum Known {
     Number,
     /// Compared with one.
     Text,
+    /// Recorded as one: only a name of texts will do.
+    Written,
     /// It has fields, or is an Instance. `named`: with a word for what kind of
     /// thing already.
     Thing {
@@ -322,6 +324,7 @@ impl Poll {
             Known::Nothing => true,
             Known::Number => numeric,
             Known::Text => (!numeric || line.kinds & NEUTRAL != 0) && line.kinds & THING == 0,
+            Known::Written => line.kinds & TEXTUAL != 0,
             Known::Thing { named } => (!numeric || name == "value" && !named) && line.kinds & TEXTUAL == 0,
         };
         if !fits {
@@ -368,9 +371,9 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             Home::Local { .. } => b'l',
             Home::Counter(_) | Home::Each(..) => b'i',
         };
-        let what = if free { what } else { what.to_ascii_uppercase() };
+        let start = |what: u8| Usage::NONE.word(&[what]).next();
         let mut poll = Poll {
-            start: Usage::NONE.word(&[what]).next(),
+            start: start(if free { what } else { what.to_ascii_uppercase() }),
             kind: if named.name == w::instance || binding.has(any(&[Kind::Field])) {
                 Known::Thing { named: !free }
             } else if namer.is_of(local, LBC_TYPE_STRING) {
@@ -388,9 +391,21 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
             shapes: Vec::new(),
         };
         namer.poll(local, &mut poll);
+        // The type of one that is recorded says as much as a word for its kind.
+        if poll.best.is_none() && free && binding.home.is_parameter() {
+            poll.kind = match poll.kind {
+                Known::Text if namer.is_of(local, LBC_TYPE_STRING) => Known::Written,
+                Known::Number if namer.is_of(local, LBC_TYPE_NUMBER) => Known::Number,
+                _ => Known::Nothing,
+            };
+            if poll.kind != Known::Nothing {
+                poll.start = start(b'P');
+                namer.poll(local, &mut poll);
+            }
+        }
         if let Some((_, name)) = poll.best {
             let name = namer.pool.word(name);
-            if name != named.name {
+            if name != named.name && namer.fits(local, name) {
                 namer.rename(local, Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit });
             }
         }
@@ -413,7 +428,9 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         let text = namer.binding(local).home.is_local() && namer.holds_texts(local);
         let name = if text { Some(w::text) } else { namer.container(local) };
         let name = name.or_else(|| namer.given_by_function(local)).map(|name| (name, KIND));
-        if let Some((name, rank)) = name.or_else(|| Some((namer.kind_of(local)?, HOW_MADE))) {
+        if let Some((name, rank)) = name.or_else(|| Some((namer.kind_of(local)?, HOW_MADE)))
+            && namer.fits(local, name)
+        {
             namer.rename(local, Named { name, rank, noun: true, why: Reason::Habit });
         }
     }

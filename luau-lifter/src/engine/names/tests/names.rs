@@ -1,6 +1,8 @@
-//! What the script says of a name itself: that it is the module it returns.
+//! What the script says of a name itself: that it is the module it returns, and
+//! of what kind a variable is.
 
-use super::run;
+use super::{check_all, run, run_typed};
+use crate::deserializer::function::*;
 
 /// The names in a script that is called so.
 #[track_caller]
@@ -34,4 +36,77 @@ fn a_returned_function_is_spelled_as_the_script() {
     check_in("hooks/theme.lua", "local a = {} function a.f() end return a", "Theme");
     // One with a name of its own keeps it.
     check_in("Lamp.lua", "local function light(b) return b.z end return light", "light p");
+}
+
+/// The names of the parameters of one function with these types.
+#[track_caller]
+fn check_typed(source: &'static str, types: &[u8], expected: &str) {
+    assert_eq!(run_typed(source, None, false, &[types]).names(), expected, "{source}");
+}
+
+const OPTIONAL_NUMBER: u8 = LBC_TYPE_NUMBER | LBC_TYPE_OPTIONAL_BIT;
+const CFRAME: u8 = LBC_TYPE_TAGGED_USERDATA_BASE;
+/// What Luau writes for every type it does not know.
+const USERDATA: u8 = 7;
+
+#[test]
+fn a_recorded_type_refuses_a_name_of_another_kind() {
+    let text = "function f(a) y.Text = a end";
+    check_typed(text, &[LBC_TYPE_NUMBER], "p");
+    check_typed(text, &[OPTIONAL_NUMBER], "p");
+    check_typed(text, &[LBC_TYPE_TABLE], "p");
+    for fits in [LBC_TYPE_STRING, LBC_TYPE_ANY, USERDATA] {
+        check_typed(text, &[fits], "text");
+    }
+    // The first argument of `ipairs` is a list, if it is no text.
+    check_typed("function f(a) for _, b in ipairs(a) do y(b.z) end end", &[LBC_TYPE_STRING], "p _ v");
+    check_typed("function f(a) for _, b in ipairs(a) do y(b.z) end end", &[LBC_TYPE_TABLE], "list _ item");
+    check_typed("function f(a) y:TakeDamage(a) end", &[LBC_TYPE_VECTOR], "vector3");
+    check_typed("function f(a) y:TakeDamage(a) end", &[CFRAME], "p");
+    check_typed("function f(a) y:FindFirstChild(a) end", &[LBC_TYPE_NUMBER], "p");
+    check_typed("function f(a) if a then y() end end", &[LBC_TYPE_STRING], "p");
+    // The next best evidence has its turn.
+    check_typed("function f(a) y.Text = a z.level = tonumber(a) end", &[LBC_TYPE_NUMBER], "p");
+    check_typed("local function f(a) y.Text = a end f(x.Level)", &[LBC_TYPE_NUMBER], "f level");
+}
+
+#[test]
+fn what_the_script_calls_a_thing_is_its_name_whatever_it_is() {
+    check_typed("function f(a) y.index = a end", &[LBC_TYPE_STRING], "index");
+    check_typed("function f(a) y.text = tostring(a) end", &[LBC_TYPE_NUMBER], "p");
+    check_typed("function f(a) y.lastPart = a end", &[LBC_TYPE_NUMBER], "lastPart");
+    check_typed("local function f(a) y(a) end f(x.Title)", &[LBC_TYPE_TABLE], "f title");
+    check_all(&[
+        ("local a = x.Amount y(a)", "amount"),
+        ("local a = x.LockedToPart == true y(a)", "lockedToPart"),
+    ]);
+}
+
+#[test]
+fn a_value_refuses_a_name_of_another_kind() {
+    check_all(&[
+        ("local a = tonumber(x.Name) y(a)", "number"),
+        ("local a = tonumber(x.Text) y(a)", "number"),
+        ("local a = math.floor(x.Text) y(a)", "number"),
+        ("local a = tonumber(x.Level) y(a)", "level"),
+        ("local a = tostring(x.Character) y(a)", "text"),
+        ("local a = tostring(x.Title) y(a)", "title"),
+        // What is said of the number goes for it as well.
+        ("local a = tonumber(x.Name) local b = tonumber(y.Name) print(math.max(a, b))", "number number2"),
+        ("local a = 0 for _, b in x do local c = tonumber(b.Name) if c > a then a = c end end print(a)", "maxNumber _ v number"),
+        ("local a = f() * 2 + 1 y.Text = a", "text"),
+        ("local a = math.random() * 2 y.Text = a", "v"),
+        ("local a = math.random() * 2 y.Text = a y.level = a", "v"),
+        ("local a = 1 .. \"x\" y:TakeDamage(a)", "text"),
+        // The script has a `math` of its own.
+        ("local a = math.random() * 2 y.Text = a math = z", "text"),
+    ]);
+}
+
+/// A parameter that is recorded as a text goes by what other sources call a
+/// `list` or a `value` that is used like it, if that is a text.
+#[test]
+fn a_recorded_type_is_as_good_as_a_word_for_the_kind() {
+    let source = "function f(a, b) return a:sub(1, #b) == b end";
+    check_typed(source, &[LBC_TYPE_STRING, LBC_TYPE_STRING], "text prefix");
 }
