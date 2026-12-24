@@ -33,11 +33,24 @@ fn lines(file: &[u8]) -> impl Iterator<Item = &[u8]> {
     text.split(|&byte| byte == b'\n').filter(|line| !line.starts_with(b"--"))
 }
 
+/// A file without the comment lines it starts with.
+fn below_comments(file: &[u8]) -> &[u8] {
+    let mut rest = file.strip_prefix(BYTE_ORDER_MARK).unwrap_or(file);
+    while rest.starts_with(b"--")
+        && let Some(end) = rest.iter().position(|&byte| byte == b'\n')
+    {
+        rest = &rest[end + 1..];
+    }
+    rest
+}
+
 /// What there is to decode in a file: the bytecode, or its base64 without the
 /// comment lines and any space. `scratch` takes what is not in one piece.
 pub fn payload<'a>(file: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
-    if is_bytecode(file) {
-        return file;
+    for raw in [file, below_comments(file)] {
+        if is_bytecode(raw) {
+            return raw;
+        }
     }
     let is_space = |byte: &u8| matches!(byte, b' ' | b'\t' | b'\r');
     // Most exporters write one line, and nothing has to go from it.
@@ -60,7 +73,8 @@ pub fn payload<'a>(file: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
 
 /// The bytecode of a file with that [`payload`].
 pub fn bytecode<'a>(file: &[u8], payload: &'a [u8]) -> Result<Cow<'a, [u8]>, String> {
-    if is_bytecode(payload) {
+    // Not what is left of some without its spaces.
+    if is_bytecode(payload) && file.ends_with(payload) {
         return Ok(payload.into());
     }
     match BASE64_STANDARD.decode(payload) {
@@ -136,6 +150,12 @@ mod tests {
                 assert!(read(damaged.as_bytes()).unwrap_err().starts_with("base64: "), "{damaged:?}");
             }
         }
+        // Bytecode below comments stays as it is, spaces and all.
+        let raw = b"\x06\x03\x01\x05a b\n-- \tc";
+        for head in ["", "\u{feff}", "-- Script Path: a.b\r\n", "\u{feff}-- a\n--b\n"] {
+            assert_eq!(read(&[head.as_bytes(), raw].concat()).as_deref(), Ok(&raw[..]), "{head:?}");
+        }
+        assert!(read(b"QUJD\n  \x06\x03\x01").is_err());
         // No version that is known, and no text either.
         assert_eq!(read(BASE64_STANDARD.encode(b"\xffinvalid").as_bytes()), Ok(b"\xffinvalid".into()));
         for nothing in ["", "\r\n", "-- Failed to get bytecode\n"] {

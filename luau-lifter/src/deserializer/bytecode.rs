@@ -16,7 +16,7 @@ impl<'a> Bytecode<'a> {
     pub(crate) fn parse(input: &'a [u8], encode_key: u8) -> Read<Self> {
         let mut reader = Reader::new(input);
         match reader.byte()? {
-            0 => Ok(Self::Error(String::from_utf8_lossy(reader.rest()).into_owned())),
+            0 if is_message(reader.rest()) => Ok(Self::Error(String::from_utf8_lossy(reader.rest()).into_owned())),
             // 3..=14: bytecode versions 3 through 14, as the VM runs them. v4
             // adds the flags and types of functions; v10 adds
             // LBC_CONSTANT_CLASS_SHAPE + NEWCLASSMEMBER; v11 adds CALLFB/CMPPROTO
@@ -37,4 +37,10 @@ impl<'a> Bytecode<'a> {
             _ => Err(&"no version of Luau bytecode that is known"),
         }
     }
+}
+
+/// Whether a compiler wrote this behind the zero: `:LINE: message`, or any text.
+/// Many files that have nothing to do with Luau start with a zero too.
+fn is_message(text: &[u8]) -> bool {
+    text.starts_with(b":") || !text.iter().any(|byte| byte.is_ascii_control() && !byte.is_ascii_whitespace())
 }

@@ -1162,4 +1162,8 @@ fn a_roblox_compile_error_is_written_as_comments() {
         "-- Roblox could not compile this script:\n-- first\n--\n-- second\n-- third"
     );
     assert_eq!(decompile(b"\0"), "-- Roblox could not compile this script");
+    assert_eq!(decompile(b"\0:1: got '\x01'"), "-- Roblox could not compile this script:\n-- :1: got '\x01'");
+    // The start of an icon.
+    let icon = try_decompile_bytecode_with_script_name(b"\0\0\x01\0\x02\0", 1, None);
+    assert_eq!(icon, Err("deserialize: no version of Luau bytecode that is known".into()));
 }
