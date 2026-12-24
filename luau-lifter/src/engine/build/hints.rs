@@ -12,7 +12,7 @@
 //! with nil for `b`. It is written with that many nil. So is one whose stores
 //! stand in another order here than in the source, if Luau finds less room then.
 
-use super::{anew::Part, *};
+use super::{anew::Part, grown, *};
 use crate::builtins;
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -72,7 +72,7 @@ impl Hints {
 
     /// Hides the tables whose size would be guessed: `local t = ({})`; and
     /// gives those their size for which it would not.
-    pub fn finish(&mut self, tree: &mut Tree) {
+    pub fn finish(&mut self, tree: &mut Tree, strings: &[&[u8]]) {
         self.listed.sort_by_key(|store| store.0);
         let unsure = |&(local, ..): &(Local, Id, u32, bool)| of(&self.listed, |store| store.0, local).iter().any(|store| store.1 > 1);
         let mut unsure: Vec<Local> = self.sized.iter().filter(|table| unsure(table)).map(|table| table.0).collect();
@@ -106,9 +106,20 @@ impl Hints {
                 tree.exprs[expr.index()] = Expr::Table { items: List { start, len } };
             }
         }
-        for &(local, at) in &self.empty {
+        let guessed = |&&(local, _): &&(Local, u32)| {
             let fields = of(&self.fields, |field| field.0, local);
-            if fields.iter().any(|field| field.1 != fields[0].1) || of(&self.listed, |store| store.0, local).iter().any(|store| store.1 == 1) {
+            fields.iter().any(|field| field.1 != fields[0].1) || of(&self.listed, |store| store.0, local).iter().any(|store| store.1 == 1)
+        };
+        let guessed: Vec<(Local, u32)> = self.empty.iter().filter(guessed).copied().collect();
+        let named = guessed.iter().filter(|table| of(&self.listed, |store| store.0, table.0).is_empty()).map(|&(local, at)| {
+            let mut names: Vec<Text> = of(&self.fields, |field| field.0, local).iter().map(|field| field.1).collect();
+            names.sort_unstable();
+            names.dedup();
+            (local, at, names.len())
+        });
+        let same = grown::same_with_room(tree, strings, &named.collect::<Vec<_>>());
+        for (local, at) in guessed {
+            if !same.contains(&local) {
                 let mut value = tree.args[at as usize];
                 // A call is one value for the declaration as it is.
                 for _ in 0..if let Expr::Table { .. } = tree.expr(value) { 1 } else { 2 } {

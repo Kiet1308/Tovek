@@ -109,3 +109,15 @@ fn a_table_with_places_for_later_items_starts_empty() {
         assert!(source.contains(part), "no\n{part}\nin\n{source}");
     }
 }
+
+/// `table_that_grew`: made with room for its names a table is mostly the one that
+/// grew name by name. Where it is not, or somebody may look before all are there,
+/// Luau is kept from guessing.
+#[test]
+fn a_table_is_kept_from_its_size_only_where_that_shows() {
+    let bytecode = include_bytes!("fixtures/table_that_grew.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.starts_with("local class = {}\nclass.__index = class\n"), "{source}");
+    assert!(source.contains("local functions = ({})\n\nfunction functions.Kind() end\n"), "{source}");
+    assert!(source.contains("local v = ({})\n\nfunction v.Show()\n"), "{source}");
+}

@@ -161,7 +161,8 @@ Rules that cost the reader something are kept on purpose:
   many;
 * `({})`, `{ nil, nil, nil }`, `{ nil, nil, x = nil }` and one key in brackets, where
   Luau would otherwise make the table with another size, and so another order of `pairs`
-  or another `#`.
+  or another `#`. `build/grown.rs` fills both tables as the VM does and leaves `{}` where
+  they are the same in the end.
 
 ## Tests
 

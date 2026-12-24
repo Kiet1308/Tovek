@@ -13,6 +13,7 @@ mod call;
 mod closure;
 mod exports;
 mod folded;
+mod grown;
 mod hints;
 mod lines;
 mod lost;
@@ -217,7 +218,7 @@ impl Workspace {
 
     /// Ends the tree when all its functions are written.
     pub fn finish(&mut self, program: &Program, tree: &mut Tree) {
-        self.hints.finish(tree);
+        self.hints.finish(tree, &program.chunk.string_table);
         if !program.guarded.is_empty() {
             call::finish(tree);
         }
