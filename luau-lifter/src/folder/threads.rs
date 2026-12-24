@@ -9,7 +9,8 @@ use std::sync::LazyLock;
 /// is scanned already, eight are as fast.
 pub(super) static FILES: LazyLock<ThreadPool> = LazyLock::new(|| {
     let threads = std::thread::available_parallelism().map_or(8, |cores| cores.get().max(8));
-    ThreadPoolBuilder::new().num_threads(threads).build().expect("start the threads for files")
+    // They look into the scripts as well, which wants the stack of the others.
+    ThreadPoolBuilder::new().num_threads(threads).stack_size(luau_lifter::DECOMPILE_STACK_BYTES).build().expect("start the threads for files")
 });
 
 /// Does `work` for `first`, for all that gives, and so on. Each is a task of

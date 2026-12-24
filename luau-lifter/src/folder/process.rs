@@ -7,7 +7,11 @@ use super::{
 };
 use crate::saved;
 use base64::prelude::*;
-use luau_lifter::{DecompileArtifact, EngineOptions, Request, upvalue_analysis::ScriptUpvalueAnalysis};
+use luau_lifter::{
+    DecompileArtifact, EngineOptions, Request,
+    engine::{Game, Told},
+    upvalue_analysis::ScriptUpvalueAnalysis,
+};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::borrow::Cow;
@@ -16,7 +20,7 @@ use std::fmt::Write as _;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
 
 /// What is the same for every script of a run.
 pub(super) struct Run<'a> {
@@ -29,6 +33,12 @@ pub(super) struct Run<'a> {
     /// Where the analysis of each script goes, if it is asked for.
     pub analysis: Option<&'a Path>,
     pub cache: Option<&'a Cache>,
+    /// All the scripts, if they are those of one game, and what they are to
+    /// whoever keeps a result.
+    pub game: Option<&'a Game>,
+    pub among: Option<&'a str>,
+    /// How many scripts others of the game gave names to.
+    pub helped: AtomicUsize,
 }
 
 impl Run<'_> {
@@ -49,6 +59,39 @@ impl Run<'_> {
         let keys = self.keys.lock().unwrap();
         keys.iter().map(|(&key, count)| format!("Scripts {}: {count}\n", saved::another_key(key, self.key))).collect()
     }
+
+    /// The same of the scripts with names from others.
+    pub fn helped(&self) -> String {
+        match self.helped.load(Ordering::Relaxed) {
+            0 => String::new(),
+            count => format!("Scripts with objects named after other scripts: {count}\n"),
+        }
+    }
+}
+
+/// A script as it was read.
+pub(super) struct Script {
+    /// The size and hash of the file, if they are asked for.
+    pub digest: Option<(u64, String)>,
+    pub bytecode: Result<Vec<u8>, String>,
+}
+
+impl Script {
+    pub fn read(work: &Work, hashed: bool, scratch: &mut Vec<u8>) -> Self {
+        match std::fs::read(&work.input) {
+            Ok(text) => Self {
+                digest: hashed.then(|| (text.len() as u64, sha256_hex(&text))),
+                bytecode: decode(work, &text, scratch).map(Cow::into_owned),
+            },
+            Err(error) => Self { digest: None, bytecode: Err(format!("read: {error}")) },
+        }
+    }
+}
+
+/// What a script tells the others of its game, if it can be read.
+pub(super) fn told(work: &Work, key: u8, bytecode: &[u8]) -> Option<Told> {
+    let read = |key| Told::read(bytecode, key, work.script()).map_err(|error| error.message);
+    (work.kind == WorkKind::RawBytecode).then(|| saved::by_key(bytecode, key, read).1.ok()).flatten()
 }
 
 /// `text` to stderr. Nobody may be there to read it: the run goes on.
@@ -122,10 +165,8 @@ pub(super) fn size_pool(threads: usize) {
 
 /// One script of `validate-folder`: how it went, and its source. One without
 /// bytecode leaves no file.
-pub(super) fn capture(run: &Run<'_>, work: &Work, scratch: &mut Vec<u8>) -> (Outcome, String) {
-    let text = std::fs::read(&work.input).map_err(|error| format!("read: {error}"));
-    let done = text.and_then(|text| {
-        let bytecode = decode(work, &text, scratch)?;
+pub(super) fn capture(run: &Run<'_>, work: &Work, script: Script) -> (Outcome, String) {
+    let done = script.bytecode.and_then(|bytecode| {
         if bytecode.is_empty() {
             return Ok(None);
         }
@@ -169,21 +210,15 @@ impl DuplicateMemo {
     }
 }
 
-/// One script of `decompile-folder`, whose `text` a worker has read. `memo`:
-/// shared by scripts that look the same; `writer`: takes sources that need no
-/// record.
+/// One script of `decompile-folder`. `memo`: shared by scripts that look the
+/// same; `writer`: takes sources that need no record.
 pub(super) fn script(
     run: &Run<'_>,
     work: &Work,
-    text: &[u8],
-    scratch: &mut Vec<u8>,
+    bytecode: &[u8],
     memo: Option<&DuplicateMemo>,
     writer: &OutputWriter,
 ) -> Done {
-    let bytecode = match decode(work, text, scratch) {
-        Ok(bytecode) => bytecode,
-        Err(reason) => return Done::failed(reason),
-    };
     // Only an analysis lists its sources.
     let record = |bytes: &[u8]| {
         run.analysis.map(|_| GeneratedSourceRecord {
@@ -199,7 +234,7 @@ pub(super) fn script(
         };
     }
     if work.kind == WorkKind::SourceFallback {
-        if let Err(error) = write(run, work, &bytecode) {
+        if let Err(error) = write(run, work, bytecode) {
             return Done::failed(format!("write source fallback: {error}"));
         }
         run.tell(format_args!("ok {} (source fallback)\n", work.rel));
@@ -207,9 +242,9 @@ pub(super) fn script(
             code: "source_fallback",
             message: "Source fallback was copied cleanly and was not interpreted as bytecode".to_string(),
         });
-        return Done { outcome: Outcome::Ok, entry: None, unavailable, record: record(&bytecode) };
+        return Done { outcome: Outcome::Ok, entry: None, unavailable, record: record(bytecode) };
     }
-    let (key, DecompileArtifact { source, upvalue_analysis, .. }) = match decompile(run, work, &bytecode, memo) {
+    let (key, DecompileArtifact { source, upvalue_analysis, helped, .. }) = match decompile(run, work, bytecode, memo) {
         Ok(artifact) => artifact,
         Err(reason) => return Done::failed(reason),
     };
@@ -227,7 +262,7 @@ pub(super) fn script(
     }
     let (mut entry, mut unavailable) = (None, None);
     if let Some(root) = run.analysis {
-        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, &bytecode, &source, &analysis)) {
+        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, bytecode, &source, &analysis, helped)) {
             Some(Ok(written)) => entry = Some(written),
             Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
             None => {
@@ -275,7 +310,7 @@ fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&Duplicat
     let analysis = run.analysis.is_some();
     let script = work.script();
     let compute = |encode_key| {
-        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game: None };
+        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game: run.game };
         request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
     };
     let cached = |key| match run.cache {
@@ -299,6 +334,9 @@ fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&Duplicat
     })?;
     if key != run.key {
         *run.keys.lock().unwrap().entry(key).or_default() += 1;
+    }
+    if artifact.helped {
+        run.helped.fetch_add(1, Ordering::Relaxed);
     }
     if artifact.second_script {
         print(&format!("{}: {}\n", work.rel, saved::SECOND));
@@ -349,6 +387,7 @@ fn write_analysis_sidecar(
     bytecode: &[u8],
     source_bytes: &[u8],
     analysis: &ScriptUpvalueAnalysis,
+    helped: bool,
 ) -> Result<AnalysisManifestEntry, String> {
     // The contained writer keeps the sidecar inside the root; the run checked
     // the root itself once.
@@ -369,6 +408,9 @@ fn write_analysis_sidecar(
     analysis_hasher.update(env!("CARGO_PKG_VERSION").as_bytes());
     analysis_hasher.update(analysis.schema_version.to_le_bytes());
     analysis_hasher.update(run.options.bits().to_le_bytes());
+    if helped && let Some(among) = run.among {
+        analysis_hasher.update(among.as_bytes());
+    }
     let analysis_id = format!("sha256:{}", hex_digest(analysis_hasher.finalize()));
     let sidecar = ScriptSidecar {
         export_id: &export_id,

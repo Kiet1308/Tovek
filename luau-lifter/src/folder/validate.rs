@@ -6,6 +6,7 @@
 //! was decompiled and read without one.
 
 use super::{
+    FILES, Scripts,
     process::{Outcome, Run, capture, print, size_pool},
     publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
     work::build_work,
@@ -60,6 +61,7 @@ pub fn run(
     analyze_arg: Option<&Path>,
     tool_dir: Option<&Path>,
     old_solver: bool,
+    game: bool,
 ) -> i32 {
     let start = Instant::now();
     let solver = if old_solver { Solver::Old } else { Solver::New };
@@ -97,7 +99,8 @@ pub fn run(
     };
     // The output directories come first: a run they refuse leaves the
     // previous generation's manifest intact.
-    if let Err(code) = precreate_dirs(&work) {
+    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, false));
+    if let Err(code) = made {
         return code;
     }
     if !work.is_empty() {
@@ -106,11 +109,13 @@ pub fn run(
             return 2;
         }
     }
-    let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None };
+    let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None,
+        game: scripts.game.as_ref(), among: None, helped: Default::default() };
     let mut records: Vec<FileRecord> = work
         .par_iter()
-        .map_init(Vec::<u8>::new, |b64, w| {
-            let (outcome, source) = capture(&settings, w, b64);
+        .enumerate()
+        .map(|(index, w)| {
+            let (outcome, source) = capture(&settings, w, scripts.take(&work, index));
             let mut rec = FileRecord {
                 rel: w.rel.clone(),
                 output: w.output.clone(),
@@ -135,7 +140,7 @@ pub fn run(
             rec
         })
         .collect();
-    print(&settings.other_keys());
+    print(&(settings.other_keys() + &settings.helped()));
 
     // The largest output alone and all others in one run beside it. A checker
     // that did not run has checked nothing: that is an error, not a success.

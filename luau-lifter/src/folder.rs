@@ -10,7 +10,7 @@ mod threads;
 pub mod validate;
 mod work;
 
-use process::{AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, size_pool};
+use process::{AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
 use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
     invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
@@ -21,7 +21,7 @@ use work::{
     build_work_with_extension, overwritten,
 };
 use crate::saved;
-use luau_lifter::{DecompileDiagnostic, EngineOptions};
+use luau_lifter::{DecompileDiagnostic, EngineOptions, engine::Game};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
@@ -33,7 +33,8 @@ fn nothing_found(src: &Path) -> i32 {
     1
 }
 
-/// Runs the whole folder; the exit code.
+/// Runs the whole folder; the exit code. `game`: its scripts are those of one
+/// game, and tell each other what their objects are called.
 pub fn run_with_cache(
     src: &Path,
     out: &Path,
@@ -46,6 +47,7 @@ pub fn run_with_cache(
     export_manifest: Option<&Path>,
     cache_dir: Option<&Path>,
     cache_max_mib: u64,
+    game: bool,
 ) -> i32 {
     let start = Instant::now();
     let options = options.into();
@@ -99,7 +101,7 @@ pub fn run_with_cache(
     // Every check that can refuse the run (the cache, the output directories)
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
-    let cache = match cache_dir {
+    let mut cache = match cache_dir {
         Some(_) if luau_lifter::requires_fresh_decompilation() => {
             eprintln!("cache bypassed: diagnostic environment requires fresh execution");
             None
@@ -117,13 +119,14 @@ pub fn run_with_cache(
         None => None,
     };
 
-    // A cache that already holds artifacts mostly answers by file: keep that
-    // I/O parallel per file, without a grouping pass reading and hashing
-    // every input first (measured ~3% slower on a warm corpus).
-    let grouped = !luau_lifter::requires_fresh_decompilation() && cache.as_ref().is_none_or(|cache| cache.is_empty());
-    let (made, groups) = FILES.join(|| precreate_dirs(&work), || grouped.then(|| Groups::read(&work)));
+    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
     if let Err(code) = made {
         return code;
+    }
+    // Only what is kept beyond this run asks which scripts it was.
+    let among = (emit_upvalue_analysis || cache.is_some()).then(|| scripts.digest()).flatten();
+    if let Some(cache) = &mut cache {
+        cache.among.clone_from(&among);
     }
     if emit_upvalue_analysis || !work.is_empty() {
         if let Err(error) = invalidate_analysis_manifest(locked_out_root) {
@@ -151,38 +154,29 @@ pub fn run_with_cache(
         verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
+        game: scripts.game.as_ref(),
+        among: among.as_deref(),
+        helped: Default::default(),
     };
     // The size and hash of what was read of it, and how it went.
     type Row = (Option<(u64, String)>, Done);
-    let process = |item: &Work, text: std::io::Result<Vec<u8>>, scratch: &mut Vec<u8>, memo: Option<&DuplicateMemo>,
-                   writer: &OutputWriter| {
-        match text {
-            Ok(text) => {
-                let digest = emit_upvalue_analysis.then(|| (text.len() as u64, sha256_hex(&text)));
-                (digest, process::script(&run, item, &text, scratch, memo, writer))
-            }
-            Err(error) => (None, Done::failed(format!("read: {error}"))),
-        }
-    };
-    let all = |writer: &OutputWriter| -> Vec<Row> { if let Some(Groups { texts, groups, sizes }) = &groups {
+    // Stats count every script, and `MEDAL_*` has something told of each.
+    let shared = !luau_lifter::stats::enabled() && !luau_lifter::requires_fresh_decompilation();
+    let all = |writer: &OutputWriter| -> Vec<Row> {
+        let (groups, sizes) = &scripts.groups;
         let grouped = luau_lifter::par_by_size(sizes, |at| {
-            let group = &groups[at];
-            let mut b64 = Vec::new();
             let memo = DuplicateMemo::default();
-            // Stats count each input: a shared artifact would carry none.
-            let memo = (group.len() > 1 && !luau_lifter::stats::enabled()).then_some(&memo);
-            group.iter().map(|&index| {
-                let text = texts[index].lock().unwrap().take()
-                    .unwrap_or_else(|| std::fs::read(&work[index].input));
-                (index, process(&work[index], text, &mut b64, memo, writer))
+            let memo = (groups[at].len() > 1 && shared).then_some(&memo);
+            groups[at].iter().map(|&index| {
+                let Script { digest, bytecode } = scripts.take(&work, index);
+                let done = bytecode.map_or_else(Done::failed, |bytecode| process::script(&run, &work[index], &bytecode, memo, writer));
+                (index, (digest, done))
             }).collect::<Vec<_>>()
         });
         let mut ordered = (0..work.len()).map(|_| None).collect::<Vec<_>>();
         for (index, outcome) in grouped.into_iter().flatten() { ordered[index] = Some(outcome); }
         ordered.into_iter().map(Option::unwrap).collect()
-    } else {
-        work.par_iter().map_init(Vec::new, |b64, item| process(item, std::fs::read(&item.input), b64, None, writer)).collect()
-    } };
+    };
     let (mut outcomes, mut unwritten) = OutputWriter::scope(&out_root, all);
     for (item, row) in work.iter().zip(&mut outcomes) {
         if !unwritten.is_empty() && let Some(error) = unwritten.remove(&item.output) {
@@ -195,7 +189,7 @@ pub fn run_with_cache(
     let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
 
     // All that is left to tell, at once.
-    let other_keys = run.other_keys();
+    let (other_keys, helped) = (run.other_keys(), run.helped());
     let mut told = run.verbose.map_or_else(String::new, |lines| lines.into_inner().unwrap());
     if let Some(cache) = &cache {
         told += &format!("TOVEK_CACHE {}\n", cache.report());
@@ -325,6 +319,7 @@ pub fn run_with_cache(
     told += "----------------------------------------\n";
     told += &format!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.\n");
     told += &other_keys;
+    told += &helped;
     if inventory.manifest_issue_count > 0 {
         told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
@@ -348,55 +343,60 @@ struct FolderDiagnostic {
     evidence: Option<Vec<DecompileDiagnostic>>,
 }
 
-/// The inputs read once, and those that look the same put together. Each
-/// distinct payload and naming context is scheduled independently, with no
-/// cache or a cold one: grouping by module hint alone would serialize an entire
-/// dump of unrelated ModuleScript.lua files. The memo of a group verifies exact
-/// decoded bytes before reusing an artifact, including when an input changes
-/// between two reads. Options, decode key, analysis mode and executable are
-/// fixed for a run; kind and module hint supply the remaining context. No lock
-/// is held during computation, which can itself enter Rayon.
-struct Groups {
-    /// Only within [`PRELOAD_BUDGET`]: the rest is read again where its group
-    /// runs, so memory does not grow with the folder.
-    texts: Vec<std::sync::Mutex<Option<std::io::Result<Vec<u8>>>>>,
-    groups: Vec<Vec<usize>>,
-    /// How long the payload of each group is.
-    sizes: Vec<usize>,
+/// The scripts of a run, read once, and those that look the same put together:
+/// they are decompiled one behind the other, and all but the first take what is
+/// there already, if they are the same byte for byte. The options and the other
+/// scripts are the same for a run; kind and module hint are the rest of what a
+/// source depends on. No lock is held while something is decompiled.
+struct Scripts {
+    /// Only within [`KEPT_BYTES`]: the rest is read again where it is
+    /// decompiled, so memory does not grow with the folder.
+    kept: Vec<std::sync::Mutex<Option<Script>>>,
+    /// The scripts of each group, and how long the first of them is.
+    groups: (Vec<Vec<usize>>, Vec<usize>),
+    /// If they are those of one.
+    game: Option<Game>,
+    hashed: bool,
 }
 
-impl Groups {
-    fn read(work: &[Work]) -> Self {
-        let preloaded = std::sync::atomic::AtomicUsize::new(0);
-        let (texts, payloads): (Vec<_>, Vec<_>) = work.par_iter().map_init(Vec::new, |scratch, item| {
-            let text = std::fs::read(&item.input);
-            let payload = text.as_ref().ok().map(|text| payload_key(text, scratch));
-            let keep = text.as_ref().map_or(true, |bytes| {
-                let before = preloaded.fetch_add(bytes.len(), std::sync::atomic::Ordering::Relaxed);
-                before + bytes.len() <= PRELOAD_BUDGET
-            });
-            (std::sync::Mutex::new(keep.then_some(text)), payload)
+impl Scripts {
+    fn read(work: &[Work], key: u8, game: bool, hashed: bool) -> Self {
+        let bytes = std::sync::atomic::AtomicUsize::new(0);
+        let (kept, (prints, told)): (Vec<_>, (Vec<_>, Vec<_>)) = work.par_iter().map_init(Vec::new, |scratch, item| {
+            let script = Script::read(item, hashed, scratch);
+            let bytecode = script.bytecode.as_ref().ok();
+            let print = bytecode.map(|bytecode| fingerprint(bytecode));
+            let told = bytecode.filter(|_| game).and_then(|bytecode| process::told(item, key, bytecode));
+            let length = bytecode.map_or(0, Vec::len);
+            let keep = bytes.fetch_add(length, std::sync::atomic::Ordering::Relaxed) + length <= KEPT_BYTES;
+            (std::sync::Mutex::new(keep.then_some(script)), (print, told))
         }).unzip();
-        let groups = duplicate_groups(work, &payloads);
-        let sizes = groups.iter().map(|group| payloads[group[0]].map_or(0, |(_, len)| len)).collect();
-        Self { texts, groups, sizes }
+        let groups = duplicate_groups(work, &prints);
+        let sizes = groups.iter().map(|group| prints[group[0]].map_or(0, |(_, length)| length)).collect();
+        Self { kept, groups: (groups, sizes), game: game.then(|| Game::new(told.into_iter().flatten())), hashed }
+    }
+
+    /// One of them, for whoever needs it, and only one does.
+    fn take(&self, work: &[Work], index: usize) -> Script {
+        let kept = self.kept[index].lock().unwrap().take();
+        kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Vec::new()))
+    }
+
+    /// Of all that they tell each other.
+    fn digest(&self) -> Option<String> {
+        self.game.as_ref().map(|game| sha256_hex(&serde_json::to_vec(game).expect("a list")))
     }
 }
 
-/// Input bytes kept from the grouping read for the decompile pass.
-const PRELOAD_BUDGET: usize = 64 << 20;
+/// So much bytecode is kept from the first look at the scripts to the second.
+const KEPT_BYTES: usize = 512 << 20;
 
-/// A scheduling fingerprint, never an equality proof. Hash the compact wrapper
-/// in one write so comments, whitespace and line boundaries do not split equal
-/// computations. STANDARD accepts only canonical base64, so equal decoded bytes
-/// have equal compact encodings. Every member still validates/decodes separately
-/// before exact-byte memo lookup; invalid wrappers never reuse an artifact.
-fn payload_key(text: &[u8], compact: &mut Vec<u8>) -> (u64, usize) {
+/// Only to put scripts together that may be the same.
+fn fingerprint(bytecode: &[u8]) -> (u64, usize) {
     use std::hash::Hasher;
-    let payload = saved::payload(text, compact);
     let mut hasher = rustc_hash::FxHasher::default();
-    hasher.write(payload);
-    (hasher.finish(), payload.len())
+    hasher.write(bytecode);
+    (hasher.finish(), bytecode.len())
 }
 
 /// Work indices grouped by identical payload key and module hint, in input

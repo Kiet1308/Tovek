@@ -240,6 +240,12 @@ script that this key does not fit is read with the one it tells itself, since th
 every script begins with the same operation. With `-e` and for a folder it says
 so: `read with key 1 instead of 203`.
 
+The scripts of a folder are taken for those of one game and help each other with names:
+where `object:AimAt(point)` calls a method that only `Turret.lua` has, it is written
+`turret:AimAt(point)`. A script may so come out with other names than on its own, never
+with other code, and the end of the run says how many did. `--no-game-names` turns it off,
+for a folder with the scripts of several games, say.
+
 `--threads N` says how many threads decompile. Files are read and written by threads of
 their own, since they mostly wait.
 
@@ -253,8 +259,9 @@ settings.
 
 For repeated folder runs, add `--cache-dir ./tovek-cache`. The optional cache
 keys artifacts by the exact binary, bytecode, options and module naming context;
-it rebuilds path-specific metadata on each run. Keep the cache outside the input
-and output trees. `--cache-max-mib` defaults to 512.
+it rebuilds path-specific metadata on each run. What the scripts of the folder tell each
+other is in the key too: a new class makes all entries new, unless `--no-game-names` is
+given. Keep the cache outside the input and output trees. `--cache-max-mib` defaults to 512.
 
 Add `--emit-binding-provenance` for a sidecar member that says of every variable
 where each of its names stands in the text, which register it is and which

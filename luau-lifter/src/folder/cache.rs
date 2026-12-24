@@ -1,5 +1,6 @@
 //! Optional folder cache. The executable, decoded bytes, key, every option,
-//! output naming context and analysis mode are part of the key. Output paths
+//! output naming context, the other scripts of the game and analysis mode are
+//! part of the key. Output paths
 //! and export identities are applied afresh after each hit.
 use super::publish::{atomic_write_contained, publish_contained_guarded, sha256_hex};
 use luau_lifter::{DecompileArtifact, EngineOptions};
@@ -27,6 +28,8 @@ struct Key {
     decode_key: u8,
     option_bits: u32,
     module_hint: Option<String>,
+    /// See [`Cache::among`].
+    among: Option<String>,
     analysis: bool,
 }
 
@@ -72,6 +75,11 @@ pub(super) struct Cache {
     _held: super::publish::HeldDirectories,
     executable_sha256: String,
     max_bytes: u64,
+    /// What the scripts of a game tell each other, as a hash.
+    /// shortcut: one class more makes all entries new, also of scripts that never
+    /// call it; an entry could hold what it was told instead, if games are run
+    /// again and again while they change.
+    pub among: Option<String>,
     inventory: Mutex<Inventory>,
     // Only publication holds this lock. Never hold a lock across decompilation:
     // nested Rayon work may re-enter another folder task on the same worker.
@@ -85,12 +93,6 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Cache {
-    /// Whether the cache holds no artifact yet: before any write, a cold run,
-    /// which schedules duplicate payloads together.
-    pub fn is_empty(&self) -> bool {
-        locked(&self.inventory).records.is_empty()
-    }
-
     /// A successful exact-byte reuse within this folder run. Count it among
     /// hits while exposing the subset separately from persistent-cache reads.
     pub fn record_memory_hit(&self) {
@@ -189,6 +191,7 @@ impl Cache {
             _lock: lock,
             executable_sha256,
             max_bytes,
+            among: None,
             inventory: Mutex::new(inventory),
             stripes: std::array::from_fn(|_| Mutex::new(())),
             counters: Counters::default(),
@@ -220,6 +223,7 @@ impl Cache {
             decode_key,
             option_bits: options.into().bits(),
             module_hint: luau_lifter::engine::script_module_hint(script),
+            among: self.among.clone(),
             analysis,
         }
     }
@@ -563,6 +567,12 @@ mod tests {
                 cache.key(b"input", 203, "A/Widget/init.lua", options, false)
             );
         }
+        cache.among = Some("other scripts".into());
+        assert_ne!(
+            a,
+            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false)
+        );
+        cache.among = None;
         cache.executable_sha256.push('1');
         assert_ne!(
             a,
@@ -575,7 +585,6 @@ mod tests {
         let scratch = Scratch::new();
         {
             let cache = scratch.cache(4096);
-            assert!(cache.is_empty());
             cache
                 .get_or_compute(b"input", 1, "A/Widget.lua", defaults(), false, || {
                     Ok(artifact("return 7"))
@@ -589,7 +598,6 @@ mod tests {
             }
         }
         let cache = scratch.cache(4096);
-        assert!(!cache.is_empty());
         let hit = cache
             .get_or_compute(b"input", 1, "B/Widget/init.lua", defaults(), false, || {
                 panic!("disk entry should be reused")
@@ -889,7 +897,8 @@ mod tests {
                     "luau",
                     None,
                     cached.then_some(cache_path.as_path()),
-                    16
+                    16,
+                    true,
                 ),
                 0
             );

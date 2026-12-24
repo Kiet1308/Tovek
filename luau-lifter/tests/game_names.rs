@@ -2,11 +2,13 @@
 //! `fixtures/game` are compiled with Luau 0.751: `luau-compile --binary -O1 -g1
 //! --fflags=false`.
 
+use base64::prelude::*;
 use luau_lifter::{
     BatchInput, EMIT_BINDING_PROVENANCE, EngineOptions, Request, decompile_batch, decompile_game,
     engine::{Game, Told},
     try_decompile_bytecode_with_script_name as alone,
 };
+use std::{path::PathBuf, process::Command};
 
 const TURRET: &[u8] = include_bytes!("fixtures/game/Turret.luaubc");
 /// Calls both methods of a turret, and [`HEAT`] calls one.
@@ -105,4 +107,47 @@ fn the_analysis_says_that_another_script_told_the_name() {
         let rows = names["bindings"].as_array().unwrap();
         assert!(rows.iter().any(|row| row["reason"] == reason && (row["name"] == "turret") == game.is_some()), "{names}");
     }
+}
+
+/// The program, over folders.
+#[test]
+fn a_folder_is_a_game_unless_somebody_says_no() {
+    let root = std::env::temp_dir().join(format!("tovek-game-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let write = |name: &str, bytecode: &[u8]| {
+        let path = root.join("src").join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, BASE64_STANDARD.encode(bytecode)).unwrap();
+    };
+    let run = |args: &[&str]| -> (Vec<String>, String) {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_luau-lifter"));
+        command.current_dir(&root).args(["decompile-folder", "src", "out"]).args(args);
+        let output = command.output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{said}");
+        let source = |(name, _): (&str, _)| {
+            std::fs::read_to_string(root.join("out").join(PathBuf::from(name).with_extension("luau"))).unwrap()
+        };
+        (GAME.map(source).to_vec(), said)
+    };
+    let with_end = |sources: Vec<String>| -> Vec<String> { sources.into_iter().map(|source| source + "\n").collect() };
+    let one_by_one = with_end(GAME.map(|(name, bytecode)| alone(bytecode, 1, Some(name)).unwrap()).to_vec());
+    let game = with_end(together(&GAME));
+    GAME.iter().for_each(|(name, bytecode)| write(name, bytecode));
+    let helped = "Scripts with objects named after other scripts: 3\n";
+    // With the key that is given, and with the one each script tells.
+    for args in [&["--key", "1"][..], &[], &["--emit-upvalue-analysis"], &["--cache-dir", "cache"], &["--cache-dir", "cache"]] {
+        let (sources, said) = run(args);
+        assert_eq!(sources, game, "{args:?}");
+        assert!(said.contains(helped), "{args:?}: {said}");
+    }
+    let (sources, said) = run(&["--no-game-names", "--cache-dir", "cache"]);
+    assert_eq!(sources, one_by_one);
+    assert!(!said.contains(helped), "{said}");
+    // One class more, and what the cache holds is no answer any longer.
+    write("Defence/Cannon.lua", TURRET);
+    let (sources, _) = run(&["--cache-dir", "cache"]);
+    assert_eq!(sources[..3], one_by_one[..3]);
+    assert_eq!(sources[3..], game[3..]);
+    let _ = std::fs::remove_dir_all(&root);
 }

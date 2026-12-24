@@ -18,7 +18,7 @@ fn run(
     export_manifest: Option<&Path>,
 ) -> i32 {
     run_with_cache(src, out, key, threads, verbose, options, emit_upvalue_analysis,
-                   output_extension, export_manifest, None, 512)
+                   output_extension, export_manifest, None, 512, true)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -54,39 +54,48 @@ fn write_manifest_of(
 
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
-    let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None };
-    let text = std::fs::read(&work.input).unwrap();
-    OutputWriter::scope(&work.output_root, |writer| process::script(&run, work, &text, &mut Vec::new(), None, writer)).0
+    let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None,
+        game: None, among: None, helped: Default::default() };
+    let bytecode = match Script::read(work, false, &mut Vec::new()).bytecode {
+        Ok(bytecode) => bytecode,
+        Err(reason) => return Done::failed(reason),
+    };
+    OutputWriter::scope(&work.output_root, |writer| process::script(&run, work, &bytecode, None, writer)).0
 }
 
 #[test]
-fn payload_fingerprint_preserves_wrapper_normalization() {
-    let mut scratch = Vec::new();
-    let canonical = payload_key(b"YWJj", &mut scratch);
-    for wrapper in [b"YWJj\n".as_slice(), b"YWJj\r\n", b"YW\nJj", b"-- header\nYWJj\n", b"-- header\r\nYWJj\r\n", b" Y\tW\rJj \n"] {
-        assert_eq!(payload_key(wrapper, &mut scratch), canonical);
+fn scripts_are_put_together_by_what_is_in_them_and_what_they_are_called() {
+    let temp = TestDir::new("together");
+    // The same three bytes, however they are written down.
+    let same = ["AQID", "AQID\n", "AQID\r\n", "AQ\nID", "-- header\nAQID\n", "-- header\r\nAQID\r\n", " A\tQ\rID \n", "\u{1}\u{2}\u{3}"];
+    let mut scripts: Vec<_> = same.iter().enumerate().map(|(at, text)| (format!("{at}/Widget.lua"), *text)).collect();
+    scripts.push(("A/Widget/init.lua".into(), "AQID"));
+    let same = scripts.len();
+    scripts.extend([
+        ("B/Widget.lua", "BAUG"), ("C/Gadget.lua", "AQID"), ("D/Widget.lua", "AQID"),
+        // Not to be read, so each by itself.
+        ("E/Widget.lua", "AQ\u{b}ID"), ("F/Widget.lua", "AQ\u{b}ID"),
+        ("G/Widget.lua", "-- nothing\r\n"), ("H/Widget.lua", ""),
+    ].map(|(name, text)| (name.into(), text)));
+    let mut work: Vec<_> = scripts.iter().map(|(name, text)| {
+        let input = temp.0.join(name);
+        std::fs::create_dir_all(input.parent().unwrap()).unwrap();
+        std::fs::write(&input, text).unwrap();
+        Work {
+            input, output: PathBuf::new(), output_root: PathBuf::new(), rel: name.clone(), source_rel: String::new(),
+            kind: WorkKind::RawBytecode, volt_export: None,
+        }
+    }).collect();
+    work[same + 2].kind = WorkKind::SourceFallback;
+    let mut expected = vec![(0..same).collect::<Vec<_>>()];
+    expected.extend((same..same + 5).map(|at| vec![at]));
+    expected.push(vec![same + 5, same + 6]);
+    let scripts = Scripts::read(&work, 1, true, false);
+    assert_eq!(scripts.groups, (expected, vec![3, 3, 3, 3, 0, 0, 0]));
+    // Whoever comes later reads the file again.
+    for _ in 0..2 {
+        assert_eq!(scripts.take(&work, 3).bytecode, Ok(vec![1, 2, 3]));
     }
-    assert_ne!(payload_key(b" -- header\nYWJj", &mut scratch), canonical);
-    assert_eq!(payload_key(b"-- only a comment\r\n", &mut scratch), payload_key(b"", &mut scratch));
-    // Vertical/form-feed whitespace is intentionally not stripped by the
-    // wrapper protocol, and must still reach the decoder as invalid input.
-    assert_ne!(payload_key(b"YW\x0bJj", &mut scratch), canonical);
-    assert_ne!(payload_key(b"YW\x0cJj", &mut scratch), canonical);
-}
-
-#[test]
-fn duplicate_schedule_separates_distinct_payloads_and_naming_contexts() {
-    let names = ["A/Widget/init.lua", "B/Widget.lua", "C/Widget.lua", "D/Gadget.lua", "E/Widget.lua", "F/Widget.lua"];
-    let mut work = names.iter().map(|name| Work {
-        input: PathBuf::from(name), output: PathBuf::new(), output_root: PathBuf::new(),
-        rel: name.to_string(), source_rel: String::new(),
-        kind: WorkKind::RawBytecode, volt_export: None,
-    }).collect::<Vec<_>>();
-    work[4].kind = WorkKind::SourceFallback;
-    let texts: [&[u8]; 6] = [b"YWJj", b"ZGVm", b"-- comment\nY W\tJ\rj\n", b"YWJj", b"YWJj", b"bad!"];
-    let mut scratch = Vec::new();
-    let payloads = texts.iter().map(|text| Some(payload_key(text, &mut scratch))).collect::<Vec<_>>();
-    assert_eq!(duplicate_groups(&work, &payloads), vec![vec![0, 2], vec![1], vec![3], vec![4], vec![5]]);
 }
 
 static TEST_ID: AtomicU64 = AtomicU64::new(0);
@@ -128,7 +137,7 @@ fn cached_duplicate_schedule_preserves_sources_and_path_specific_analysis() {
         let out = temp.0.join(label);
         assert_eq!(pool.install(|| run_with_cache(
             &src, &out, 1, 0, false, DecompileOptions::default(), true, "luau", None,
-            cached.then_some(cache.as_path()), 512,
+            cached.then_some(cache.as_path()), 512, true,
         )), 0);
         let manifest: Value = serde_json::from_slice(&std::fs::read(out.join(".tovek-analysis/manifest.json")).unwrap()).unwrap();
         assert_eq!(manifest["scripts"].as_array().unwrap().len(), 3);
@@ -1134,24 +1143,18 @@ fn duplicate_memo_checks_exact_bytes_and_does_not_reuse_failures() {
 }
 
 #[test]
-fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
-    let temp = TestDir::new("invalid-duplicate-memo");
+fn base64_that_nobody_would_write_is_refused() {
+    let temp = TestDir::new("invalid-base64");
     let work = Work {
         input: temp.0.join("Module.lua"), output: temp.0.join("Module.luau"),
         output_root: temp.0.clone(), rel: "Module.lua".into(), source_rel: "Module.luau".into(),
         kind: WorkKind::RawBytecode, volt_export: None,
     };
-    let memo = DuplicateMemo::default();
-    memo.get_or_compute(b"a", || panic!("empty memo cannot hit"), || {
-        Ok((1, luau_lifter::DecompileArtifact { source: "return 1".into(), ..Default::default() }))
-    }).unwrap();
-    let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis: None, cache: None };
-    let mut scratch = Vec::new();
-    // YQ== is canonical for b"a". YR== has nonzero trailing bits; YQ lacks
-    // required padding. All wrappers must fail even with a matching decoded
-    // artifact already in the memo, and repeated failures remain isolated.
-    for text in [b"YR==".as_slice(), b"-- duplicate\nYR=\n=\n", b"YQ"] {
-        let (done, _) = OutputWriter::scope(&work.output_root, |writer| process::script(&run, &work, text, &mut scratch, Some(&memo), writer));
+    // AQ== is what one writes for the byte 1. AR== has bits left over, and AQ
+    // lacks its end.
+    for text in ["AR==", "-- duplicate\nAR=\n=\n", "AQ"] {
+        std::fs::write(&work.input, text).unwrap();
+        let done = process_one(&work, None);
         assert!(matches!(done.outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
         assert!(done.entry.is_none() && done.unavailable.is_none() && done.record.is_none());
         assert!(!work.output.exists());

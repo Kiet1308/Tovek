@@ -81,6 +81,11 @@ struct FolderSettings {
     /// and do not say so at the top.
     #[arg(long)]
     no_library_names: bool,
+    /// Name every script as if it were alone. Otherwise the scripts are taken for
+    /// those of one game: an object that only one of them has the methods of is
+    /// called after that script.
+    #[arg(long)]
+    no_game_names: bool,
 }
 
 impl FolderSettings {
@@ -248,6 +253,7 @@ fn main() {
                     a.export_manifest.as_deref(),
                     a.cache_dir.as_deref(),
                     a.cache_max_mib,
+                    !a.settings.no_game_names,
                 );
                 finish(code);
             }
@@ -274,6 +280,7 @@ fn main() {
                     a.analyze.as_deref(),
                     a.tool_dir.as_deref(),
                     old_solver,
+                    !a.settings.no_game_names,
                 );
                 finish(code);
             }
