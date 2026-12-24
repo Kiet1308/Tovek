@@ -344,10 +344,10 @@ struct Script {
     made_with: Vec<(u64, Text)>,
     /// What `setmetatable` gave a class.
     objects: Vec<(Local, Option<u64>)>,
-    /// By text: what the name is in the plain table looked at last that has it,
-    /// and which one that is.
+    /// By text: what the name is in the table looked at last that has it, and
+    /// above that which one it is.
     marks: Vec<u32>,
-    /// The number of plain tables so far.
+    /// The number of tables so far.
     tables: u32,
 }
 
@@ -373,6 +373,7 @@ impl Script {
             self.objects(namer);
         }
         self.called.resize(namer.source.strings.len() + namer.tree.texts.len(), 0);
+        self.marks.resize(self.called.len(), 0);
         for &(call, _) in &census.calls {
             match namer.tree.expr(call) {
                 Expr::Method { name, .. } => self.called[name.index()] |= COLON,
@@ -530,8 +531,6 @@ impl Script {
     /// method is called on the table, calls another one on its parameter, is
     /// called so by another one, or uses a field that the table has.
     fn judge_plain(&mut self, namer: &mut Namer<'_>, group: &[Definition], table: Local, judged: &mut [Receiver]) {
-        self.tables += 1;
-        self.marks.resize(self.called.len(), 0);
         let mut known = judged.contains(&Receiver::Method);
         let entries = namer.entries(namer.binding(table).only).map(|name| (name, OWN));
         let uses = namer.census.uses(table).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0);
@@ -543,9 +542,6 @@ impl Script {
         }
         if !known {
             return;
-        }
-        for definition in group {
-            self.mark(definition.name, FUNCTION);
         }
         // The functions that may take the table: the place of each, what it takes,
         // and whether what it does with that is what a method does.
@@ -642,13 +638,15 @@ impl Script {
     }
 
     /// Which functions of one table are methods, or look like it.
-    fn judge(&self, namer: &mut Namer<'_>, group: &[Definition]) -> Vec<bool> {
+    fn judge(&mut self, namer: &mut Namer<'_>, group: &[Definition]) -> Vec<bool> {
+        self.tables += 1;
+        for definition in group {
+            self.mark(definition.name, FUNCTION);
+        }
         let owner = group[0].owner;
         let component = self.components.binary_search(&owner).is_ok();
         let class = component || self.classes.binary_search(&owner).is_ok();
         let mut takes: Vec<Option<bool>> = Vec::with_capacity(group.len());
-        let mut names: Vec<Text> = group.iter().map(|definition| definition.name).collect();
-        names.sort_unstable();
         let mut proven = false;
         let mut shared: Vec<Text> = Vec::new();
         let mut kept: Vec<Text> = Vec::new();
@@ -663,7 +661,7 @@ impl Script {
             let uses = namer.census.uses(receiver);
             let answer = {
                 let sibling = || {
-                    uses.iter().any(|used| used.kind == Kind::Receiver && names.binary_search(&used.name).is_ok())
+                    uses.iter().any(|used| used.kind == Kind::Receiver && self.is_marked(used.name, FUNCTION))
                 };
                 let private = || namer.members(receiver).any(|name| namer.source.bytes(name).starts_with(b"_"));
                 let other = self.is_on_others(definition);
@@ -717,7 +715,7 @@ impl Script {
         let made_with = &self.made_with[self.made_with.partition_point(|&(class, _)| class < owner)..];
         shared.extend(made_with.iter().take_while(|&&(class, _)| class == owner).map(|&(_, field)| field));
         // That two functions call a third is no sign of an object.
-        shared.retain(|field| names.binary_search(field).is_err());
+        shared.retain(|&field| !self.is_marked(field, FUNCTION));
         shared.sort_unstable();
         let mut answers = Vec::with_capacity(group.len());
         for (definition, takes) in group.iter().zip(takes) {
