@@ -3916,6 +3916,18 @@
       "bytes": 557,
       "lines": 23
     },
+    "semantic/table_places_beside_names__O0.luau": {
+      "bytes": 1229,
+      "lines": 66
+    },
+    "semantic/table_places_beside_names__O1.luau": {
+      "bytes": 1241,
+      "lines": 66
+    },
+    "semantic/table_places_beside_names__O2.luau": {
+      "bytes": 1527,
+      "lines": 67
+    },
     "semantic/table_runtime_nil_layout__O0.luau": {
       "bytes": 1261,
       "lines": 47
@@ -15927,6 +15939,42 @@
     "v14/table_partial_array_keys__O2g2.luau": {
       "bytes": 546,
       "lines": 23
+    },
+    "v14/table_places_beside_names__O0.luau": {
+      "bytes": 1229,
+      "lines": 66
+    },
+    "v14/table_places_beside_names__O0g0.luau": {
+      "bytes": 1179,
+      "lines": 76
+    },
+    "v14/table_places_beside_names__O0g2.luau": {
+      "bytes": 1344,
+      "lines": 66
+    },
+    "v14/table_places_beside_names__O1.luau": {
+      "bytes": 1241,
+      "lines": 66
+    },
+    "v14/table_places_beside_names__O1g0.luau": {
+      "bytes": 1199,
+      "lines": 80
+    },
+    "v14/table_places_beside_names__O1g2.luau": {
+      "bytes": 1356,
+      "lines": 66
+    },
+    "v14/table_places_beside_names__O2.luau": {
+      "bytes": 1527,
+      "lines": 67
+    },
+    "v14/table_places_beside_names__O2g0.luau": {
+      "bytes": 1484,
+      "lines": 79
+    },
+    "v14/table_places_beside_names__O2g2.luau": {
+      "bytes": 1694,
+      "lines": 68
     },
     "v14/table_runtime_nil_layout__O0.luau": {
       "bytes": 1261,
