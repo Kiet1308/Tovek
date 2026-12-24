@@ -180,10 +180,10 @@ mod tests {
     #[test]
     fn compiler_error_messages_remain_owned_and_lossy() {
         let message = {
-            let input = vec![0, b'e', 0xff, 0];
+            let input = vec![0, b':', 0xff, 0];
             let bytecode::Bytecode::Error(message) = deserialize(&input, 1).unwrap() else { panic!() };
             message
         };
-        assert_eq!(message, "e\u{fffd}\0");
+        assert_eq!(message, ":\u{fffd}\0");
     }
 }
