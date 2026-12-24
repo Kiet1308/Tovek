@@ -1,7 +1,30 @@
-//! Which types are written, and where none is.
+//! Which types are written, and where none is. A parameter here has a name of
+//! its own (`value!`), so that a program says what it is about; `p: vector3` is
+//! not used, a recorded type is given beside the program.
 
-use super::{check_returns, run, run_typed};
-use crate::deserializer::function::*;
+use super::{Done, check_returns, run, run_typed};
+use crate::{
+    deserializer::function::*,
+    engine::tree::{FnId, Text},
+};
+
+/// `value: number? key: string` of the parameters of the first function.
+fn parameters(done: &Done) -> String {
+    let tree = &done.program.tree;
+    let locals = &tree.bindings[tree.functions[FnId(1).index()].parameters.range()];
+    let written = locals.iter().filter_map(|local| {
+        let text = tree.locals[local.index()].annotation.checked_sub(1)?;
+        Some(format!("{}: {}", done.text(done.names.of[local.index()]), done.text(Text(text))))
+    });
+    written.collect::<Vec<_>>().join(" ")
+}
+
+#[track_caller]
+fn check_parameters(cases: &[(&'static str, &str)]) {
+    for (source, expected) in cases {
+        assert_eq!(parameters(&run(source, None, false)), *expected, "{source}");
+    }
+}
 
 #[track_caller]
 fn check_results(cases: &[(&'static str, &str)]) {
@@ -134,4 +157,125 @@ fn a_false_that_is_passed_over_is_none() {
         ("function f(a) return a == 1 or 1 end", "boolean | number"),
         ("function f(a) return a == 1 or false end", "boolean"),
     ]);
+}
+
+#[test]
+fn a_silent_parameter_has_the_type_its_uses_take() {
+    check_parameters(&[
+        ("function f(value!) return math.floor(value) end", "value: number"),
+        ("function f(p!) return string.rep(\"x\", p) end", "p: number"),
+        ("function f(key!) return x:GetAttribute(key) end", "key: string"),
+        ("function f(value!, p!) return workspace:Raycast(value, p) end", "value: Vector3 p: Vector3"),
+        ("function f(p!, value!) return CFrame.new(p), CFrame.new(value, 0, 0) end", "p: Vector3 value: number"),
+        ("function f(p!) return p + 1 end", "p: number"),
+        ("function f(p!) return x < 1, 1 < p end", "p: number"),
+        ("function f(kind!) if kind == \"a\" then print(1) end end", "kind: string"),
+        ("function f(value!) return value or 5 end", "value: number?"),
+        ("function f(value!) print(value or \"x\") end", "value: string?"),
+        ("function f(p!) if p == nil then return end print(p + 1) end", "p: number?"),
+        ("function f(p!) if p then print(p + 1) end end", "p: number?"),
+        ("function f(p!) for i = 1, p do print(i) end end", "p: number"),
+        ("function f(object!) return object:NextNumber(1, 2) end", "object: Random"),
+        ("function f(object!) object:AdjustSpeed(1) print(object.Length) end", "object: AnimationTrack"),
+        ("function f(value!) return value:lower() end", "value: string"),
+        // Two that leave a choice, together.
+        ("function f(value!) return value .. \"x\", value * 2 end", "value: number"),
+        ("function f(value!) return value .. \"x\", #value end", "value: string"),
+        ("local f = function(p!) return p + 1 end print(f)", "p: number"),
+        ("x.f = function(p!) return p + 1 end", "p: number"),
+        ("x = { f = function(p!) return p + 1 end }", "p: number"),
+    ]);
+}
+
+#[test]
+fn a_parameter_that_is_stored_into() {
+    check_parameters(&[
+        ("function f(value!) value = value or 5 print(value + 1) end", "value: number?"),
+        ("function f(p!) p = math.floor(p) return p end", "p: number"),
+        ("function f(p!) print(p + 1) p *= 2 p -= x return p end", "p: number"),
+        // What it is afterwards says nothing of what was given.
+        ("function f(value!) value = tonumber(value) or 0 return value + 1 end", ""),
+        ("function f(p!) print(p + 1) p = tostring(p) return p end", ""),
+        ("function f(p!) print(p + 1) p = x() return p end", ""),
+        ("function f(p!) print(p + 1) p ..= \"x\" return p end", ""),
+        ("function f(p!) print(p + 1) p *= x return p end", ""),
+    ]);
+}
+
+#[test]
+fn where_a_parameter_stays_without_a_type() {
+    check_parameters(&[
+        // Its name says it, or who calls it.
+        ("function f(count!) return count + 1 end", ""),
+        ("x(function(p!) return p + 1 end)", ""),
+        // Luau passes anything to a metamethod.
+        ("x.__index = function(self!, key!) if key == \"a\" then return 1 end return y[key] end", ""),
+        ("x = { __index = function(self!, key!) return key == \"a\" end }", ""),
+        // One sign of two, and what proves nothing.
+        ("function f(value!) return value * 2 end", ""),
+        ("function f(value!) return -value end", ""),
+        ("function f(value!) return value .. \"x\" end", ""),
+        ("function f(value!) return value + x end", ""),
+        ("function f(value!) return value == 5 end", ""),
+        ("function f(value!) return value or true end", ""),
+        ("function f(value!) return value or x:FindFirstChild(\"a\") end", ""),
+        ("function f(object!) return object.DisplayName end", ""),
+        ("function f(object!, key!) object[key] = 1 end", ""),
+        ("function f(object!) return object:FindFirstChild(\"a\") end", ""),
+        ("function f(object!) object:SetNetworkOwner(nil) print(object.Handle) end", ""),
+        ("function f(object!) object:NextNumber() object:Shuffle() end", ""),
+        // It takes two kinds, or asks which it is.
+        ("function f(value!) if x then return value + 1 end return value:lower() end", ""),
+        ("function f(value!) if type(value) == \"number\" then return value + 1 end end", ""),
+        ("function f(value!) local kind = typeof(value) print(kind) return value + 1 end", ""),
+        ("local type = type function f(value!) if type(value) == \"number\" then return value + 1 end end", ""),
+        ("function f(value!) assert(x.number(value), \"Bad\") return value + 1 end", ""),
+        // A validator takes anything: somebody is asked first.
+        ("function f(value!) local a, b = x.number(value) if not a then return false, b end return value % 1 == 0 end", ""),
+        ("function f(value!) print(value) assert(value) return value % 1 == 0 end", "value: number"),
+        // Functions of the script, and of a module.
+        ("local a = require(x.Attributes) function f(key!) return a:GetAttribute(key) end", ""),
+        ("function f(value!) return math.floor(value) end math = x", ""),
+        ("function f(value!) return a:GetAttribute(value) end function a:GetAttribute(b) return b end", ""),
+        ("function f(value!) return value:lower() end function a:lower() return 1 end", ""),
+    ]);
+}
+
+/// With the type Luau turns the operands round, and an object with a `__mul`
+/// would see that.
+#[test]
+fn behind_a_constant_no_number_is_written() {
+    check_parameters(&[
+        ("function f(p!) return 2 * p, p % 2 end", ""),
+        ("function f(p!) return 2 + p, p % 2 end", ""),
+        ("function f(p!) return 2 * (p - 1) end", ""),
+        ("function f(p!) return 2 + -p, p % 2 end", ""),
+        ("function f(p!) local a = p - 1 print(a) return 2 * a end", ""),
+        ("function f(p!) return 2 * (if x then p else 1), p % 2 end", ""),
+        ("function f(p!) return 2 * p.X, x:GetAttribute(p) end", ""),
+        ("function f(value!) return workspace:Raycast(value, x), 2 * value end", ""),
+        ("local a = 2 function f(p!) return a * p, p % 2 end print(a)", ""),
+        ("function f(p!) return p * 2, p % 2, 2 - p, 2 / p end", "p: number"),
+        ("function f(p!) return x * p, p % 2 end", "p: number"),
+        ("function f(p!) return 2 * x(p, 1), p % 2 end", "p: number"),
+        // Of `number?` it concludes nothing.
+        ("function f(p!) if p then return 2 * p, p % 2 end end", "p: number?"),
+    ]);
+}
+
+#[test]
+fn a_record_goes_before_uses() {
+    let written = |source, tag| parameters(&run_typed(source, None, false, &[&[tag]]));
+    let number = "function f(value!) return value + 1 end";
+    // The author wrote something wider.
+    assert_eq!(written(number, 15), "");
+    assert_eq!(written(number, LBC_TYPE_TABLE), "");
+    assert_eq!(written(number, LBC_TYPE_STRING), "value: string");
+    // Some object, and which one its uses say.
+    const USERDATA: u8 = 7;
+    let track = "function f(object!) object:AdjustSpeed(1) end";
+    assert_eq!(written(track, USERDATA), "object: AnimationTrack");
+    assert_eq!(written(track, USERDATA | LBC_TYPE_OPTIONAL_BIT), "object: AnimationTrack?");
+    assert_eq!(written("function f(object!) if object then object:AdjustSpeed(1) end end", USERDATA), "object: AnimationTrack");
+    assert_eq!(written(number, USERDATA), "");
 }

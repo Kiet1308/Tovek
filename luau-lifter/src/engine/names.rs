@@ -127,7 +127,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     // What waited for a name only other sources know.
     namer.decide_again();
     let methods = spell::spell(&mut namer, speller, input.unique, input.vector3).ok_or("a class that hides what its methods read")?;
-    let types = types::annotations(&mut namer);
+    let types = types::annotations(&mut namer, speller);
     let mut said = Vec::new();
     if input.reasons {
         said.extend(namer.on.named.iter().map(|named| (named.why, named.rank)));

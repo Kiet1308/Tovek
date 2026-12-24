@@ -1,7 +1,8 @@
 //! The types that are written: of a parameter what the bytecode records and
-//! the source therefore said, of a function what every `return` proves. Names
-//! and recorded hints prove nothing, and an unknown value leaves the function
-//! without a type: a wrong one misleads and fails strict checks.
+//! the source therefore said, or, where its name says nothing, the one type
+//! that everything done with it takes; of a function what every `return`
+//! proves. Names and recorded hints prove nothing, and an unknown value leaves
+//! the function without a type: a wrong one misleads and fails strict checks.
 //!
 //! What says nothing is not written: `nil` as the only result, and that
 //! something is an instance.
@@ -16,7 +17,8 @@ use super::{
     host::{self, BOOLEAN, CLASSES, FALSE, INSTANCE, NIL, NUMBER, STRING, TYPES, Types},
     methods::Receiver,
     pool::Word,
-    uses::{self, Home, Place},
+    spell,
+    uses::{self, Binding, Home, Kind, Place, Use},
 };
 use crate::{
     deserializer::{chunk::Chunk, function::*},
@@ -29,14 +31,26 @@ pub(super) struct Annotations {
     pub results: Vec<(FnId, Word)>,
 }
 
-pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
+pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> Annotations {
     let mut annotations = Annotations::default();
     let environment = OnceCell::new();
+    let behind = OnceCell::new();
     let mut text = String::new();
     for (index, function) in namer.tree.functions.iter().enumerate() {
-        if namer.types(function).is_some() {
-            for &local in &namer.tree.bindings[function.parameters.range()] {
-                if let Some((name, optional)) = namer.annotation(local) {
+        let place = namer.census.functions[index].place;
+        let named = !matches!(place, Place::Argument(..) | Place::Unknown);
+        let types = namer.types(function);
+        if named || types.is_some() {
+            for (at, &local) in namer.tree.bindings[function.parameters.range()].iter().enumerate() {
+                let recorded = types.and_then(|types| parameter(types[at], namer.chunk));
+                let written = recorded.or_else(|| {
+                    let open = named
+                        && asked(namer.binding(local))
+                        && silent(namer.pool.str(spelled.word(local)))
+                        && !metamethod(namer, place);
+                    open.then(|| Proof { namer, environment: &environment, steps: Cell::new(0) }.by_use(local, &behind))?
+                });
+                if let Some((name, optional)) = written {
                     let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
                     annotations.parameters.push((local, name));
                 }
@@ -50,6 +64,41 @@ pub(super) fn annotations(namer: &mut Namer<'_>) -> Annotations {
         }
     }
     annotations
+}
+
+/// Whether something is done with a parameter that takes few types, and nothing
+/// that says no such type is written or that the code asks for the type itself.
+fn asked(binding: &Binding) -> bool {
+    const ASKED: uses::Kinds = uses::any(&[
+        Kind::Argument,
+        Kind::Operand,
+        Kind::Defaulted,
+        Kind::Limit,
+        Kind::Receiver,
+        Kind::Length,
+        Kind::Update,
+    ]);
+    const NEVER: uses::Kinds = uses::any(&[
+        Kind::Callee,
+        Kind::Index,
+        Kind::IndexSet,
+        Kind::Iterated,
+        Kind::TypeTest,
+        Kind::Checked,
+        Kind::Extended,
+    ]);
+    binding.has(ASKED) && !binding.has(NEVER)
+}
+
+/// Luau passes whatever there is to these.
+fn metamethod(namer: &Namer<'_>, place: Place) -> bool {
+    matches!(place, Place::Field(_, name) | Place::Entry(_, name) if namer.source.bytes(name).starts_with(b"__"))
+}
+
+/// Names that leave open what a parameter is.
+fn silent(name: &str) -> bool {
+    let name = name.trim_end_matches(|last: char| last.is_ascii_digit());
+    matches!(name, "p" | "v" | "value" | "kind" | "key" | "object" | "item" | "arg")
 }
 
 /// Only types the bytecode keeps whole: of a table or a function it knows no
@@ -98,6 +147,14 @@ fn write(kinds: Types, text: &mut String) -> Option<()> {
     }
     Some(())
 }
+
+const CONCAT: u8 = Binary::Concat as u8;
+const MUL: u8 = Binary::Mul as u8;
+const DIV: u8 = Binary::Div as u8;
+const IDIV: u8 = Binary::IDiv as u8;
+
+/// Something of the host: which class, the bytecode does not know.
+const USERDATA: u8 = 7;
 
 /// How many values are looked at before a question is given up: a variable that
 /// is made of others can be asked for again and again.
@@ -302,6 +359,177 @@ impl Proof<'_, '_> {
             },
             _ => None,
         }
+    }
+
+    /// The one type that all uses of a parameter take, and whether it may be
+    /// `nil`. Anything else would raise there, but for what a script gives a
+    /// metatable. Of a parameter the bytecode knows to be some object only its
+    /// class can still be told; of one it has another word for, or `any`,
+    /// nothing: the author wrote something wider.
+    fn by_use(&self, local: Local, behind: &OnceCell<Vec<Local>>) -> Option<(&'static str, bool)> {
+        let tag = self.namer.tag(local);
+        let mut kinds = match tag.map(|tag| tag & !LBC_TYPE_OPTIONAL_BIT) {
+            None => !NIL,
+            Some(USERDATA) => CLASSES,
+            Some(_) => return None,
+        };
+        let (mut empty, mut tested) = (false, false);
+        // What else is stored in it. From then on its uses say nothing of what
+        // the function was given.
+        let mut stored = 0;
+        // Before that, somebody was asked what it is.
+        let mut checked = false;
+        for used in self.namer.census.uses(local) {
+            kinds &= match used.kind {
+                Kind::Set => {
+                    match self.namer.bare(used.node) {
+                        // `x = x or 5`
+                        Expr::Or(list) if self.namer.local(self.namer.tree.list(list)[0]) == Some(local) => {}
+                        _ => stored |= self.known(used.node)?,
+                    }
+                    continue;
+                }
+                _ if stored != 0 => continue,
+                Kind::Tested => {
+                    tested = true;
+                    continue;
+                }
+                Kind::Defaulted => {
+                    empty = true;
+                    match self.known(used.node) {
+                        Some(kinds) if kinds & (NIL | BOOLEAN | CLASSES) == 0 && kinds.count_ones() == 1 => kinds,
+                        _ => continue,
+                    }
+                }
+                Kind::Field | Kind::FieldSet => !host::PLAIN,
+                Kind::Receiver if self.namer.on.fields.any(used.name) => return None,
+                Kind::Receiver => host::receiver(self.namer.source.bytes(used.name))?,
+                Kind::Length => STRING | host::TABLE,
+                Kind::Limit => NUMBER,
+                Kind::Argument => match self.argument(used) {
+                    Some(0) => return None,
+                    Some(kinds) => kinds,
+                    None => {
+                        checked |= kinds == !NIL && self.hands_over(used.node);
+                        continue;
+                    }
+                },
+                Kind::Operand => match self.operand(used) {
+                    Some(NIL) => {
+                        empty = true;
+                        continue;
+                    }
+                    Some(kinds) => kinds,
+                    None => continue,
+                },
+                Kind::Update => match (self.known(used.node) == Some(NUMBER), used.slot) {
+                    // It may be something else afterwards.
+                    (_, CONCAT) | (false, MUL | DIV | IDIV) => return None,
+                    (true, MUL | DIV | IDIV) => host::SCALED,
+                    (true, _) => NUMBER,
+                    (false, _) => continue,
+                },
+                _ => continue,
+            };
+        }
+        if checked || stored & !kinds != 0 {
+            return None;
+        }
+        if kinds.count_ones() != 1 || kinds & (host::TABLE | INSTANCE) != 0 {
+            return None;
+        }
+        let fields = uses::any(&[Kind::Field, Kind::FieldSet]);
+        let has = |used: &Use| fields >> used.kind as u32 & 1 == 0 || host::has(kinds, self.namer.source.bytes(used.name));
+        if self.namer.binding(local).has(fields) && !self.namer.census.uses(local).iter().all(has) {
+            return None;
+        }
+        let optional = tag.map_or(empty || tested && kinds != BOOLEAN, |tag| tag & LBC_TYPE_OPTIONAL_BIT != 0);
+        // Of `number?` the compiler concludes nothing.
+        if !optional && kinds & host::SCALED != 0 {
+            let behind = behind.get_or_init(|| self.behind_constants());
+            if behind.binary_search(&local).is_ok() {
+                return None;
+            }
+        }
+        TYPES.get(kinds.trailing_zeros() as usize).map(|&name| (name, optional))
+    }
+
+    /// The types an argument can have; none if the call asks for its type.
+    fn argument(&self, used: &Use) -> Option<Types> {
+        match self.namer.bare(used.node) {
+            Expr::Call { callee, count, .. } => match self.library(callee)? {
+                (b"", b"type" | b"typeof") => Some(0),
+                (library, name) => host::library_argument(library, name, used.slot, count),
+            },
+            Expr::Method { object, name, count, .. } if self.documented(object, name) => {
+                host::method_argument(self.namer.source.bytes(name), used.slot, count)
+            }
+            _ => None,
+        }
+    }
+
+    /// Whether a call gives one value, and nothing else, to somebody who may
+    /// judge it.
+    fn hands_over(&self, call: Id) -> bool {
+        self.namer.arguments(call).len() == 1
+            && match self.namer.bare(call) {
+                Expr::Call { callee, .. } => {
+                    !matches!(self.library(callee), Some((b"", b"print" | b"warn" | b"error" | b"assert" | b"tostring" | b"tonumber")))
+                }
+                _ => true,
+            }
+    }
+
+    /// The types an operand can have; `NIL` if it is compared with that.
+    fn operand(&self, used: &Use) -> Option<Types> {
+        let Expr::Binary { op, left, right } = self.namer.tree.expr(used.node) else { return Some(host::SCALED) };
+        let other = if used.slot == 0 { right } else { left };
+        match op {
+            Binary::Concat => Some(STRING | NUMBER),
+            Binary::Mul | Binary::Div | Binary::IDiv => Some(host::SCALED),
+            Binary::Equal | Binary::NotEqual => match self.namer.bare(other) {
+                Expr::Nil => Some(NIL),
+                Expr::String(_) => Some(STRING),
+                _ => None,
+            },
+            _ => (self.known(other)? == NUMBER).then_some(NUMBER),
+        }
+    }
+
+    /// The variables that stand to the right of a constant in `2 * x` or
+    /// `2 + x`, or that something there is made of. If the type of one says
+    /// that it is a number, Luau turns the operands round at `-O2`, and an
+    /// object with a `__mul` of its own would see that.
+    fn behind_constants(&self) -> Vec<Local> {
+        let tree = self.namer.tree;
+        let constant = |id| match tree.expr(id) {
+            Expr::Number(_) => true,
+            Expr::Local(local) => self.held(local).is_some_and(|value| matches!(tree.expr(value), Expr::Number(_))),
+            _ => false,
+        };
+        let mut locals = Vec::new();
+        let mut within = vec![false; tree.exprs.len()];
+        // Operands stand before what is made of them.
+        for at in (0..tree.exprs.len()).rev() {
+            let expr = tree.exprs[at];
+            if let Expr::Binary { op: Binary::Add | Binary::Mul, left, right } = expr {
+                within[right.index()] |= constant(left);
+            }
+            if within[at] {
+                match expr {
+                    Expr::Local(local) => {
+                        locals.push(local);
+                        self.held(local).into_iter().for_each(|value| within[value.index()] = true);
+                    }
+                    Expr::Unary { .. } | Expr::Binary { .. } | Expr::Select { .. } | Expr::Field { .. } | Expr::One(_) => {
+                        tree.operands(Id(at as u32), &mut |operand| within[operand.index()] = true);
+                    }
+                    _ => {}
+                }
+            }
+        }
+        locals.sort_unstable();
+        locals
     }
 
     /// The value of a variable nothing is stored in after its declaration.

@@ -66,7 +66,8 @@ pub(super) struct Workspace {
 }
 
 impl Workspace {
-    fn word(&self, local: Local) -> Word {
+    /// What a variable is called at last.
+    pub fn word(&self, local: Local) -> Word {
         Word(self.names.number(self.spelled[local.index()]))
     }
 

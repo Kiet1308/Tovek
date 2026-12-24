@@ -1,7 +1,7 @@
 //! What Luau and Roblox document of their functions: of which types the results
-//! are. What stands here is written into the output as a type, so a row is here
-//! only if it holds in every case; [`super::api`] has more, because its words
-//! only name.
+//! and the arguments are, and which types have a method. What stands here is
+//! written into the output as a type, so a row is here only if it holds in
+//! every case; [`super::api`] has more, because its words only name.
 
 use crate::engine::tree::Binary;
 
@@ -96,10 +96,17 @@ const TRACK: Types = of("AnimationTrack");
 
 /// A boolean that can only be `false`: `x and 1 or 2` never gives it.
 pub(super) const FALSE: Types = 1 << 62;
+/// What is not written: a table, or any object the names above leave out.
+pub(super) const TABLE: Types = 1 << 63;
 const INSTANCES: Types = INSTANCE | PLAYER | MODEL | PART | HUMANOID | CAMERA | TRACK;
 /// What the bytecode records as `userdata`, because it knows no more.
 pub(super) const CLASSES: Types = INSTANCES | RANDOM | PARAMS | OVERLAP | RESULT | SIGNAL | of("DateTime");
+/// What has no fields.
+pub(super) const PLAIN: Types = NIL | BOOLEAN | NUMBER | STRING | BUFFER | THREAD;
 const VECTORS: Types = of("vector") | VECTOR3 | VECTOR2;
+/// What `*`, `/` and `-x` take, but for what a script makes itself.
+pub(super) const SCALED: Types = NUMBER | VECTORS | CFRAME;
+
 /// What a function of a library gives: one value, or it raises. The first
 /// argument is `"#"`: `counts`.
 pub(super) fn library(table: &[u8], name: &[u8], count: u16, counts: bool) -> Option<Types> {
@@ -258,5 +265,167 @@ pub(super) fn arithmetic(op: Binary, left: Types, right: Types) -> Option<Types>
         (Binary::Mul | Binary::Div, _, NUMBER) if vector(left) => Some(left),
         (Binary::Mul, NUMBER, _) if vector(right) => Some(right),
         _ => None,
+    }
+}
+
+/// The type an argument of a library function has to have, if it is one.
+pub(super) fn library_argument(table: &[u8], name: &[u8], slot: u8, count: u16) -> Option<Types> {
+    Some(match (table, name, slot) {
+        (b"math" | b"bit32" | b"NumberSequenceKeypoint" | b"UDim", ..)
+        | (b"string", b"char", _)
+        | (b"string", b"sub" | b"byte", 1 | 2)
+        | (b"string", b"rep", 1)
+        | (b"string", b"find", 2)
+        | (b"table", b"create", 0)
+        | (b"task", b"wait" | b"delay", 0)
+        | (b"", b"wait" | b"delay", 0)
+        | (b"vector", b"create", _)
+        | (b"Vector3" | b"Vector2" | b"Color3" | b"NumberRange", b"new", _)
+        | (b"Color3", b"fromRGB" | b"fromHSV", _)
+        | (b"UDim2", b"fromScale" | b"fromOffset", _)
+        | (b"CFrame", b"Angles" | b"fromEulerAnglesXYZ" | b"fromEulerAnglesYXZ" | b"fromOrientation", _)
+        | (b"CFrame", b"fromAxisAngle", 1)
+        | (b"ColorSequenceKeypoint", b"new", 0)
+        | (b"TweenInfo", b"new", 0 | 3 | 5)
+        | (b"buffer", b"create", 0) => NUMBER,
+        (b"UDim2", b"new", _) if count == 4 => NUMBER,
+        (b"CFrame", b"new", _) => if count < 3 { VECTOR3 } else { NUMBER },
+        (
+            b"string",
+            b"len" | b"lower" | b"upper" | b"reverse" | b"sub" | b"byte" | b"rep" | b"split" | b"find" | b"match"
+            | b"gmatch" | b"gsub" | b"format",
+            0,
+        )
+        | (b"string", b"split" | b"find" | b"match" | b"gmatch" | b"gsub", 1)
+        | (b"table", b"concat", 1)
+        | (b"buffer", b"fromstring", 0)
+        | (b"buffer", b"writestring", 2)
+        | (b"Color3", b"fromHex", 0)
+        | (b"Instance", b"new", 0)
+        | (b"utf8", b"len" | b"codepoint" | b"codes", 0) => STRING,
+        (b"TweenInfo", b"new", 4) => BOOLEAN,
+        (b"buffer", _, 0) | (b"buffer", b"copy", 2) => BUFFER,
+        (b"buffer", ..) => NUMBER,
+        (b"coroutine", b"resume" | b"close" | b"status", 0) | (b"task", b"cancel", 0) => THREAD,
+        (b"CFrame", b"lookAt" | b"lookAlong" | b"fromMatrix", _) | (b"CFrame", b"fromAxisAngle", 0) | (b"Ray", b"new", _) => VECTOR3,
+        (b"ColorSequenceKeypoint", b"new", 1) => COLOR3,
+        (
+            b"table",
+            b"insert" | b"remove" | b"sort" | b"concat" | b"unpack" | b"find" | b"clear" | b"clone" | b"freeze"
+            | b"isfrozen" | b"maxn" | b"move",
+            0,
+        )
+        | (b"", b"ipairs" | b"unpack" | b"rawget" | b"rawset" | b"setmetatable", 0) => TABLE,
+        _ => return None,
+    })
+}
+
+/// The same of a method, by the number of its arguments.
+pub(super) fn method_argument(name: &[u8], slot: u8, count: u16) -> Option<Types> {
+    Some(match (name, slot, count) {
+        (
+            b"FindFirstChild" | b"WaitForChild" | b"FindFirstChildOfClass" | b"FindFirstChildWhichIsA" | b"FindFirstAncestor"
+            | b"FindFirstAncestorOfClass" | b"FindFirstAncestorWhichIsA" | b"IsA" | b"GetService" | b"GetAttribute"
+            | b"GetAttributeChangedSignal" | b"GetPropertyChangedSignal" | b"GetMarkerReachedSignal" | b"GetTagged"
+            | b"GetInstanceAddedSignal" | b"GetInstanceRemovedSignal" | b"JSONDecode" | b"UnbindFromRenderStep"
+            | b"UnbindAction",
+            0,
+            _,
+        )
+        | (b"SetAttribute" | b"BindToRenderStep" | b"BindAction" | b"BindActionAtPriority" | b"SetCore", 0, 2..)
+        | (b"AddTag" | b"RemoveTag" | b"HasTag", 0, 1)
+        | (b"AddTag" | b"RemoveTag" | b"HasTag", 1, 2) => STRING,
+        (b"WaitForChild" | b"BindToRenderStep", 1, _)
+        | (b"NextInteger" | b"UserOwnsGamePassAsync", _, 2)
+        | (b"NextNumber" | b"AdjustWeight", ..)
+        | (b"GetPlayerByUserId" | b"GetNameFromUserIdAsync" | b"AdjustSpeed", 0, 1)
+        | (b"GetPartBoundsInRadius" | b"Spherecast", 1, _) => NUMBER,
+        (b"PivotTo" | b"SetPrimaryPartCFrame" | b"ToObjectSpace" | b"ToWorldSpace", ..)
+        | (b"Blockcast" | b"GetPartBoundsInBox", 0, _) => CFRAME,
+        (b"PointToObjectSpace" | b"PointToWorldSpace" | b"VectorToObjectSpace" | b"VectorToWorldSpace", ..)
+        | (b"WorldToViewportPoint" | b"WorldToScreenPoint" | b"ApplyAngularImpulse", 0, 1)
+        | (b"Raycast", 0 | 1, 2 | 3)
+        | (b"Blockcast", 1 | 2, _)
+        | (b"Spherecast", 0 | 2, _)
+        | (b"GetPartBoundsInBox", 1, _)
+        | (b"GetPartBoundsInRadius", 0, _) => VECTOR3,
+        (b"Raycast", 2, 3) | (b"Blockcast" | b"Spherecast", 3, _) => PARAMS,
+        (b"GetPartBoundsInBox" | b"GetPartBoundsInRadius", 2, _) => OVERLAP,
+        (b"SetStateEnabled" | b"SetCoreGuiEnabled", 1, 2) => BOOLEAN,
+        (b"IsDescendantOf" | b"IsAncestorOf", 0, 1) | (b"AddItem" | b"HasTag" | b"AddTag" | b"RemoveTag", 0, 2) => INSTANCES,
+        _ => return None,
+    })
+}
+
+/// What has a method, if that is known.
+pub(super) fn receiver(method: &[u8]) -> Option<Types> {
+    Some(match method {
+        b"sub" | b"gsub" | b"gmatch" | b"lower" | b"upper" | b"byte" | b"split" => STRING,
+        b"match" | b"find" | b"format" | b"rep" | b"len" | b"reverse" => STRING | TABLE,
+        b"AdjustSpeed" | b"AdjustWeight" | b"GetMarkerReachedSignal" | b"GetTimeOfKeyframe" => TRACK,
+        b"Play" | b"Stop" => TRACK | TABLE,
+        b"NextNumber" | b"NextInteger" | b"NextUnitVector" => RANDOM,
+        b"ToObjectSpace" | b"ToWorldSpace" | b"PointToObjectSpace" | b"PointToWorldSpace" | b"VectorToObjectSpace"
+        | b"VectorToWorldSpace" | b"ToEulerAnglesXYZ" | b"ToEulerAnglesYXZ" | b"ToOrientation" | b"ToAxisAngle" => CFRAME,
+        b"ToHSV" | b"ToHex" => COLOR3,
+        b"SetPrimaryPartCFrame" | b"GetPrimaryPartCFrame" | b"GetExtentsSize" => MODEL,
+        b"PivotTo" | b"GetPivot" => MODEL | PART,
+        b"SetNetworkOwner" | b"ApplyAngularImpulse" => PART,
+        b"SetStateEnabled" | b"GetStateEnabled" | b"UnequipTools" => HUMANOID,
+        b"WorldToViewportPoint" | b"WorldToScreenPoint" | b"ViewportPointToRay" | b"ScreenPointToRay" => CAMERA,
+        b"IsFriendsWithAsync" | b"GetRankInGroup" | b"GetRoleInGroup" | b"LoadCharacter" | b"GetNetworkPing" => PLAYER,
+        b"FindFirstChild" | b"WaitForChild" | b"FindFirstChildOfClass" | b"FindFirstChildWhichIsA" | b"FindFirstAncestor"
+        | b"FindFirstAncestorOfClass" | b"FindFirstAncestorWhichIsA" | b"GetChildren" | b"GetDescendants" | b"IsA"
+        | b"IsDescendantOf" | b"IsAncestorOf" | b"GetFullName" | b"GetAttribute" | b"SetAttribute" | b"GetAttributes"
+        | b"GetAttributeChangedSignal" | b"GetPropertyChangedSignal" | b"HasTag" | b"AddTag" | b"RemoveTag" | b"GetTags"
+        | b"ClearAllChildren" | b"Clone" | b"Destroy" => INSTANCES | TABLE,
+        _ => return None,
+    })
+}
+
+/// Whether one type has a field: of a class only what no other has under
+/// another meaning.
+pub(super) fn has(on: Types, name: &[u8]) -> bool {
+    if on & INSTANCES != 0 && matches!(name, b"Name" | b"Parent" | b"ClassName" | b"Destroying" | b"AncestryChanged") {
+        return true;
+    }
+    match on {
+        CFRAME => matches!(
+            name,
+            b"Position" | b"Rotation" | b"X" | b"Y" | b"Z" | b"LookVector" | b"RightVector" | b"UpVector" | b"XVector"
+                | b"YVector" | b"ZVector" | b"p" | b"x" | b"y" | b"z" | b"lookVector" | b"rightVector" | b"upVector"
+        ),
+        VECTOR3 => {
+            matches!(name, b"X" | b"Y" | b"Z" | b"Magnitude" | b"Unit" | b"x" | b"y" | b"z" | b"magnitude" | b"unit")
+        }
+        VECTOR2 => matches!(name, b"X" | b"Y" | b"Magnitude" | b"Unit" | b"x" | b"y" | b"magnitude" | b"unit"),
+        COLOR3 => matches!(name, b"R" | b"G" | b"B" | b"r" | b"g" | b"b"),
+        PARAMS => matches!(name, b"FilterDescendantsInstances" | b"FilterType" | b"IgnoreWater" | b"CollisionGroup" | b"RespectCanCollide"),
+        TRACK => matches!(
+            name,
+            b"Animation" | b"IsPlaying" | b"Length" | b"Looped" | b"Priority" | b"Speed" | b"TimePosition" | b"Stopped"
+                | b"Ended" | b"DidLoop" | b"WeightCurrent" | b"WeightTarget" | b"KeyframeReached"
+        ),
+        PLAYER => matches!(
+            name,
+            b"UserId" | b"DisplayName" | b"Character" | b"CharacterAdded" | b"CharacterRemoving" | b"Team" | b"PlayerGui"
+                | b"Backpack" | b"AccountAge" | b"MembershipType" | b"Chatted"
+        ),
+        MODEL => matches!(name, b"PrimaryPart" | b"WorldPivot"),
+        PART => matches!(
+            name,
+            b"CFrame" | b"Position" | b"Orientation" | b"Size" | b"Color" | b"Material" | b"Transparency" | b"Anchored"
+                | b"CanCollide" | b"CanTouch" | b"CanQuery" | b"Massless" | b"Touched" | b"TouchEnded"
+                | b"AssemblyLinearVelocity" | b"AssemblyAngularVelocity" | b"AssemblyMass" | b"AssemblyRootPart"
+                | b"CollisionGroup" | b"CustomPhysicalProperties"
+        ),
+        HUMANOID => matches!(
+            name,
+            b"Health" | b"MaxHealth" | b"WalkSpeed" | b"JumpPower" | b"JumpHeight" | b"HipHeight" | b"MoveDirection"
+                | b"FloorMaterial" | b"RootPart" | b"SeatPart" | b"Sit" | b"PlatformStand" | b"AutoRotate" | b"Died"
+                | b"HealthChanged" | b"StateChanged" | b"RigType" | b"Jump"
+        ),
+        CAMERA => matches!(name, b"CFrame" | b"Focus" | b"FieldOfView" | b"ViewportSize" | b"CameraType" | b"CameraSubject"),
+        _ => false,
     }
 }
