@@ -82,8 +82,9 @@ pub(super) fn scopes(
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
     lives.retain(|_| kept.next() == Some(true));
     lives.extend(nameless(ir, ranges, plan));
-    // Outer ranges come first, and what they hold counts for the inner ones.
-    lives.sort_unstable_by_key(|life| (life.start, life.range));
+    // Outer ranges come first, and what they hold counts for the inner ones. The
+    // parameters are there before the first statement.
+    lives.sort_unstable_by_key(|life| (life.start, life.range, life.movable));
     let cuts: Vec<Cut> = plan.tails.iter().filter_map(|tail| Cut::of(ir, ranges, tail)).collect();
     let needs = needs(ir, ranges, plan);
     let mut most = fit(&lives, &needs, &cuts, ranges, flags, plan);
@@ -135,7 +136,9 @@ fn needs(ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
     for range in &ranges.ranges {
         let around = if range.depth == 0 { 0 } else { hidden[range.parent as usize] };
         let counts = range.around.is_some_and(|around| plan.loops[around as usize].kind == LoopKind::For);
-        hidden.push(around + if counts { LOOP } else { 0 });
+        // `for k in t` has room for a second variable.
+        let single = counts && matches!(ir.op(range.opener).form, Form::For { numeric: false, .. }) && ir.op(range.opener).writes.len() == 1;
+        hidden.push(around + if counts { LOOP } else { 0 } + usize::from(single));
     }
     // How many registers of its statement are taken where a value, the results
     // of a call or an operation inside a chosen value begins. A reader comes
@@ -153,21 +156,37 @@ fn needs(ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
             }
             _ => 0,
         });
-        let reads = plan.operands(op);
+        // Arguments and items stand side by side, also those that are variables;
+        // any other operation reads a variable where it is.
+        let row = matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_RETURN | LOP_SETLIST | LOP_CONCAT)
+            || matches!(op.form, Form::For { .. } | Form::Restored(_));
         // Luau stores the items of a list by sixteen.
-        let held = |count: usize| taken + if op.code == LOP_SETLIST { count.min(17) } else { count };
-        for (before, &read) in reads.iter().enumerate().filter(|(_, read)| !plan.variable[read.index()].known()) {
-            values[read.index()] = held(before);
-            if let Some(choice) = plan.choices.get(plan.chosen[read.index()].index()) {
-                let last = ir.block(choice.last).ops.end as usize;
-                inside[choice.head.index()..last].iter_mut().for_each(|taken| *taken = held(before).max(*taken));
+        let most = if op.code == LOP_SETLIST { 17 } else { usize::MAX };
+        let mut held = 0;
+        for &read in plan.operands(op) {
+            let named = plan.variable[read.index()].known();
+            if !named {
+                let taken = taken + held.min(most);
+                values[read.index()] = taken;
+                if let Some(choice) = plan.choices.get(plan.chosen[read.index()].index()) {
+                    let last = ir.block(choice.last).ops.end as usize;
+                    inside[choice.head.index()..last].iter_mut().for_each(|inside| *inside = taken.max(*inside));
+                }
             }
+            held += usize::from(row || !named);
         }
+        let mut held = taken + held.min(most);
         if op.consumes.known() {
-            packs[op.consumes.index()] = held(reads.len());
+            packs[op.consumes.index()] = held;
         }
+        held = match op.code {
+            LOP_RETURN => held,
+            // The results stand where the function and its arguments did.
+            LOP_CALL if op.form == Form::Plain => held.max(taken + op.writes.len()),
+            _ => held + 1,
+        };
         let range = ranges.of[op.block.index()];
-        let more = (held(reads.len()) + 1 + hidden[range as usize]).saturating_sub(REGISTERS - ROOM);
+        let more = (held + hidden[range as usize]).saturating_sub(REGISTERS - ROOM);
         if more > 0 {
             needs.push(Need { at: OpId(at as u32), range, more });
         }
@@ -309,7 +328,7 @@ fn crowded(lives: &[Life], needs: &[Need], ranges: &Ranges, scopes: &[Scope], he
             break;
         }
         close(held, &mut open, life.start);
-        while let Some(scope) = scopes.get(next).filter(|scope| scope.first <= life.start) {
+        while let Some(scope) = scopes.get(next).filter(|scope| scope.first < life.start || scope.first == life.start && life.movable) {
             next += 1;
             open.push((scope.last, life.range, held[life.range as usize]));
         }

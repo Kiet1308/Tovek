@@ -3,7 +3,8 @@
 //! blocks of its own, and each has to end where a statement does.
 //!
 //! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls`
-//! with `-g0`, `crowded_loops` and `crowded_blocks` with `-O1 -g0`.
+//! with `-g0`, `crowded_loops`, `crowded_blocks` and `crowded_registers` with
+//! `-O1 -g0`.
 
 fn decompile(bytecode: &[u8]) -> String {
     luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles")
@@ -67,4 +68,16 @@ fn blocks_inside_of_blocks_and_behind_a_loop_that_never_goes_round() {
     let (above, below) = source.split_once("\n\tdo\n\t\tlocal v = 0\n\t\tfor i = 1, callback() do\n").expect("a block for the sum");
     assert!(above.ends_with("local function fn2(callback)"), "{source}");
     assert!(below.contains("\n\t\t\treturn\n\t\tend\n\tend\n\n\tdo\n"), "{source}");
+}
+
+/// 150 parameters and calls of about 100 arguments. The first block begins with
+/// the function, and it was thought to be over with the parameters; the room a
+/// `for x in` has for a second variable was not counted. Luau refused the output:
+/// out of registers.
+#[test]
+fn registers_beside_the_parameters_and_in_loops() {
+    let source = decompile(include_bytes!("fixtures/crowded_registers.luaubc"));
+    let (blocks, loops) = source.split_once("\nend\n\nlocal function ").expect("two functions");
+    assert!(blocks.matches("\n\tdo\n").count() >= 2, "{source}");
+    assert_eq!(loops.matches("\n\t\t\tdo\n").count(), 2, "{source}");
 }
