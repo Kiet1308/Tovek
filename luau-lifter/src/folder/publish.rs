@@ -364,11 +364,6 @@ pub(super) fn write_content_addressed_file(
     }
 }
 
-#[cfg(not(windows))]
-fn publish_new_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::hard_link(temp_path, destination)
-}
-
 fn verify_content_addressed_bytes(
     path: &Path,
     existing: &[u8],
@@ -398,59 +393,6 @@ pub(super) fn hex_digest(bytes: impl AsRef<[u8]>) -> String {
         write!(output, "{byte:02x}").expect("writing to String cannot fail");
     }
     output
-}
-
-#[cfg(not(windows))]
-fn atomic_write_with_guard<G>(path: &Path, bytes: &[u8], before_publish: impl FnOnce() -> std::io::Result<G>) -> std::io::Result<G> {
-    let parent = path.parent().ok_or_else(|| {
-        std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-    })?;
-    std::fs::create_dir_all(parent)?;
-    let canonical_parent = std::fs::canonicalize(parent)?;
-    let file_name = path
-        .file_name()
-        .and_then(|name| name.to_str())
-        .unwrap_or("artifact");
-    let (temp_path, mut file) = create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
-    if let Err(error) = file.write_all(bytes).and_then(|()| file.sync_all()) {
-        drop(file);
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-    drop(file);
-
-    let validation = (|| {
-        let current_parent = std::fs::canonicalize(parent)?;
-        let temp_metadata = std::fs::symlink_metadata(&temp_path)?;
-        let canonical_temp = std::fs::canonicalize(&temp_path)?;
-        if current_parent != canonical_parent
-            || temp_metadata.file_type().is_symlink()
-            || !temp_metadata.is_file()
-            || canonical_temp.parent() != Some(canonical_parent.as_path())
-        {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "atomic write temporary path escaped or changed parent directory",
-            ));
-        }
-        Ok(())
-    })();
-    if let Err(error) = validation {
-        let _ = std::fs::remove_file(&temp_path);
-        return Err(error);
-    }
-
-    let guard = match before_publish() {
-        Ok(guard) => guard,
-        Err(error) => { let _ = std::fs::remove_file(&temp_path); return Err(error); }
-    };
-    let result = replace_file(&temp_path, path);
-    if result.is_err() {
-        let _ = std::fs::remove_file(&temp_path);
-    }
-    result?;
-    sync_parent_directory(&canonical_parent)?;
-    Ok(guard)
 }
 
 /// Atomically publishes a file below a trusted canonical root. Manifest-backed
@@ -513,69 +455,77 @@ fn atomic_write_contained_flushing<G>(
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
     #[cfg(windows)]
-    {
-        windows::atomic_write(root, path, bytes, replace_existing, flush, before_publish)
+    use windows::atomic_write;
+    atomic_write(root, path, bytes, replace_existing, flush, before_publish)
+}
+
+#[cfg(not(windows))]
+fn atomic_write<G>(
+    root: &Path,
+    path: &Path,
+    bytes: &[u8],
+    replace_existing: bool,
+    flush: bool,
+    before_publish: impl FnOnce() -> std::io::Result<G>,
+) -> std::io::Result<G> {
+    use std::io::{Error, ErrorKind};
+    let denied = |why: String| Error::new(ErrorKind::PermissionDenied, why);
+    let relative = path
+        .strip_prefix(root)
+        .map_err(|_| denied(format!("publication path {} is outside {}", path.display(), root.display())))?;
+    if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
+        return Err(denied("publication path contains a non-normal component".to_string()));
     }
-    #[cfg(not(windows))]
-    {
-        let relative = path.strip_prefix(root).map_err(|_| {
-            std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                format!(
-                    "publication path {} is outside {}",
-                    path.display(),
-                    root.display()
-                ),
-            )
-        })?;
-        if relative
-            .components()
-            .any(|component| !matches!(component, std::path::Component::Normal(_)))
+    let parent = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "path has no parent"))?;
+    std::fs::create_dir_all(parent)?;
+    let canonical_parent = std::fs::canonicalize(parent)?;
+    if !canonical_parent.starts_with(std::fs::canonicalize(root)?) {
+        return Err(denied("publication parent escaped the output root".to_string()));
+    }
+    // As on Windows: a new file needs no temporary when the manifest of the
+    // run, written last, vouches for it. None is created through a link.
+    if !flush {
+        match File::create_new(path) {
+            Ok(mut file) => {
+                if let Err(error) = file.write_all(bytes) {
+                    let _ = std::fs::remove_file(path);
+                    return Err(error);
+                }
+                return before_publish();
+            }
+            Err(error) if error.kind() == ErrorKind::AlreadyExists && replace_existing => {}
+            Err(error) => return Err(error),
+        }
+    }
+    let file_name = path.file_name().and_then(|name| name.to_str()).unwrap_or("artifact");
+    let (temp_path, mut file) = create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
+    let publish = || {
+        file.write_all(bytes)?;
+        if flush {
+            file.sync_all()?;
+        }
+        if std::fs::canonicalize(parent)? != canonical_parent
+            || !std::fs::symlink_metadata(&temp_path)?.is_file()
+            || std::fs::canonicalize(&temp_path)?.parent() != Some(canonical_parent.as_path())
         {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "publication path contains a non-normal component",
-            ));
+            return Err(denied("atomic write temporary path escaped or changed parent directory".to_string()));
         }
-        let parent = path.parent().ok_or_else(|| {
-            std::io::Error::new(std::io::ErrorKind::InvalidInput, "path has no parent")
-        })?;
-        std::fs::create_dir_all(parent)?;
-        let canonical_root = std::fs::canonicalize(root)?;
-        let canonical_parent = std::fs::canonicalize(parent)?;
-        if !canonical_parent.starts_with(&canonical_root) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "publication parent escaped the output root",
-            ));
+        let guard = before_publish()?;
+        if replace_existing {
+            std::fs::rename(&temp_path, path)?;
+        } else {
+            std::fs::hard_link(&temp_path, path)?;
         }
-        if !replace_existing {
-            let file_name = path
-                .file_name()
-                .and_then(|name| name.to_str())
-                .unwrap_or("artifact");
-            let (temp_path, mut file) =
-                create_atomic_temp_file(parent, file_name, &ATOMIC_WRITE_TEMP_ID)?;
-            if let Err(error) = file.write_all(bytes).and_then(|()| if flush { file.sync_all() } else { Ok(()) }) {
-                drop(file);
-                let _ = std::fs::remove_file(&temp_path);
-                return Err(error);
-            }
-            drop(file);
-            let guard = match before_publish() {
-                Ok(guard) => guard,
-                Err(error) => { let _ = std::fs::remove_file(&temp_path); return Err(error); }
-            };
-            let result = publish_new_file(&temp_path, path);
-            let _ = std::fs::remove_file(&temp_path);
-            result?;
-            if flush {
-                sync_parent_directory(&canonical_parent)?;
-            }
-            return Ok(guard);
-        }
-        atomic_write_with_guard(path, bytes, before_publish)
+        Ok(guard)
+    };
+    let published = publish();
+    if published.is_err() || !replace_existing {
+        let _ = std::fs::remove_file(&temp_path);
     }
+    if flush && published.is_ok() {
+        sync_parent_directory(&canonical_parent)?;
+    }
+    published
 }
 
 #[cfg(not(windows))]
@@ -609,11 +559,5 @@ fn sync_parent_directory(parent: &Path) -> std::io::Result<()> {
 
 #[cfg(not(any(unix, windows)))]
 fn sync_parent_directory(_parent: &Path) -> std::io::Result<()> {
-    // MoveFileExW uses MOVEFILE_WRITE_THROUGH in replace_file on Windows.
     Ok(())
-}
-
-#[cfg(not(windows))]
-fn replace_file(temp_path: &Path, destination: &Path) -> std::io::Result<()> {
-    std::fs::rename(temp_path, destination)
 }
