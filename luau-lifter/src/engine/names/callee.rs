@@ -253,6 +253,14 @@ impl Pool {
         }
     }
 
+    /// Whether a function calls another one with every new value of what it is
+    /// told by name.
+    pub fn watches(&self, function: Word) -> bool {
+        let text = self.str(function);
+        matches!(text, "OnChange" | "OnChanged" | "OnSet" | "onChange" | "onChanged" | "onSet")
+            || matches!(words(text).next(), Some("observe" | "Observe")) && !["Tag", "Child", "Descendant", "Key"].iter().any(|other| text.contains(other))
+    }
+
     /// A field that adds up time.
     pub fn timer(&self, field: Word) -> bool {
         words(self.str(field)).last().is_some_and(|word| {

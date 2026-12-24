@@ -178,6 +178,15 @@ impl Pool {
             || self.is(name, COUNTED) && matches!(uncounted(self.str(name)), "list" | "List" | "array" | "Array")
     }
 
+    /// `beam` of a `beamClone`: what takes it or is made of it does not ask
+    /// where it is from.
+    pub fn uncloned(&mut self, name: Word) -> Word {
+        match self.str(name).strip_suffix("Clone").filter(|rest| !rest.is_empty()).map(str::to_owned) {
+            Some(rest) => self.word(&rest),
+            None => name,
+        }
+    }
+
     /// Whether a word is `require`, however it is spelled.
     pub fn requires(&self, name: Word) -> bool {
         name == w::require || self.str(name).eq_ignore_ascii_case("require")

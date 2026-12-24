@@ -171,6 +171,8 @@ fn a_value_is_called_what_it_is_read_from() {
     check_all(&[
         ("local a = x.Humanoid print(a)", "humanoid"),
         ("local a = x._light print(a)", "light"),
+        ("local a = x.SpinTrail:Clone() print(a) local b = x.Part:Clone() print(b)", "spinTrailClone clone"),
+        ("local a = trove:Clone(x.SpinTrail) print(a) local function f(b) print(b) end f(a)", "spinTrailClone f spinTrail"),
         ("local a = x:FindFirstChild(\"UIListLayout\") print(a)", "uiListLayout"),
         ("local a = x:GetAttribute(\"OwnerId\") print(a)", "ownerId"),
         ("local a = x:GetChildren() print(a)", "children"),
@@ -583,6 +585,8 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("x:Observe({ \"Event\", \"GateOpen\" }, function(a) if a then f() end end)", "gateOpen"),
+        ("x.observeTag(\"Gate\", function(a) if a then f() end end)", "flag"),
         ("local a = if x then 1 else -1 local b = y and -1 or 1 print(a, b)", "sign sign2"),
         ("local a = 1 - x.Alpha print(a, a)", "remaining"),
         ("local a = 360 / #x local b = 1 / y.TickRate print(a, b)", "step interval"),

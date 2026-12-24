@@ -982,6 +982,14 @@ impl Namer<'_> {
                     best.offer(one, 46);
                 }
             }
+            // `store:Observe({ "Events", "GateOpen" }, function(gateOpen)`
+            if index == 0
+                && slot != 0
+                && self.pool.watches(maker)
+                && let Some(name) = own::told_by_path(self, self.arguments(call)[usize::from(slot) - 1])
+            {
+                best.offer(name, 46);
+            }
             let words: &[Word] = match maker {
                 w::Computed => &[w::r#use, w::scope],
                 w::ForPairs => &[w::r#use, w::scope, w::key, w::value],

@@ -364,7 +364,7 @@ impl Namer<'_> {
             };
             // Two vectors a function takes are not `vector3` and `b`.
             let rank = if matches!(named.name, w::vector3 | w::vector2 | w::vector) { TYPE } else { named.rank };
-            return Some(Named { name: name.unwrap_or(named.name), rank, ..named });
+            return Some(Named { name: self.pool.uncloned(name.unwrap_or(named.name)), rank, ..named });
         }
         // A function that is passed `print` is no `Print`.
         if self.global(value).is_some_and(words::builtin) {
@@ -373,7 +373,7 @@ impl Namer<'_> {
         let own = own::name(self, value).filter(|own| own.noun && !says_nothing(own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
         let name = if self.pool.constant(own.name) { self.no_constant(own.name) } else { None };
-        Some(Named { name: name.unwrap_or(own.name), rank, noun: own.noun, why: Reason::Call })
+        Some(Named { name: self.pool.uncloned(name.unwrap_or(own.name)), rank, noun: own.noun, why: Reason::Call })
     }
 
     /// `MAX_SPEED` as the name of something that is not always the same.
