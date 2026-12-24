@@ -253,6 +253,12 @@ impl Pool {
         }
     }
 
+    /// Whether a function answers with yes or no.
+    pub fn asks(&self, function: Word) -> bool {
+        let mut all = words(self.str(function)).map(str::to_ascii_lowercase);
+        all.next().is_some_and(|verb| matches!(&*verb, "is" | "are" | "has")) && all.next().is_some()
+    }
+
     /// Whether a function calls another one with every new value of what it is
     /// told by name.
     pub fn watches(&self, function: Word) -> bool {

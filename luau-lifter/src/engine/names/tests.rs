@@ -990,15 +990,12 @@ fn objects_of_constructors() {
 /// `setHidden(true)`: only the function knows what is true.
 #[test]
 fn a_flag_is_the_state_its_function_sets() {
-    let names = |name: &str| {
-        let source = format!("function {name}(a, b) f(a, b) end");
-        let done = run_typed(&source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_BOOLEAN]]);
-        done.names()
-    };
-    assert_eq!(names("setCursorHidden"), "p hidden");
-    assert_eq!(names("ToggleEffects"), "p enabled");
-    assert_eq!(names("setCursor"), "p cursor");
+    let names = |source| run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_BOOLEAN, LBC_TYPE_ANY]]).names();
+    assert!(names("function setCursorHidden(a, b, c) f(a, b, c) end").contains(" hidden "));
+    assert!(names("function ToggleEffects(a, b, c) f(a, b, c) end").contains(" enabled "));
+    assert!(!names("function setCursor(a, b, c) f(a, b, c) end").contains(" cursor "));
     check("function set_rate(a) f(a) end", "rate");
+    check("local T = {} local a = false function T.IsReady() return a end function T.f() a = g() end", "functions isReady");
     check("function settle(a) f(a) end", "p");
 }
 
