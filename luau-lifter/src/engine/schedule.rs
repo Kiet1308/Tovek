@@ -102,7 +102,8 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
 /// How many threads the functions of a script are worth.
 pub(super) fn workers(functions: usize, words: usize) -> usize {
     let worth = (words / WORDS_FOR_A_THREAD).min(functions);
-    if worth < 2 || ALONE.load(Ordering::Relaxed) {
+    // The wasm builds have one thread, and need no pool to find that out.
+    if cfg!(target_arch = "wasm32") || worth < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
     worth.min(rayon::current_num_threads())

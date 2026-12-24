@@ -26,7 +26,8 @@ pub fn enable(path: PathBuf, unnamed: String) {
 }
 
 pub fn enabled() -> bool {
-    SINK.get().is_some()
+    // Bare wasm has no files to write them to, so the code for them can go.
+    !cfg!(all(target_arch = "wasm32", target_os = "unknown")) && SINK.get().is_some()
 }
 
 pub(crate) fn record(script: Option<&str>, engine: EngineReport) {

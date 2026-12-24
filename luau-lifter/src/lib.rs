@@ -181,7 +181,7 @@ pub fn try_decompile_bytecode_with_settings(
     settings: EngineOptions,
 ) -> Result<String, String> {
     let request = Request { bytecode, encode_key, script_name, settings, analysis: false };
-    request.execute().map(|artifact| artifact.source).map_err(|error| error.message)
+    request.source().map_err(|error| error.message)
 }
 
 /// The source of a script and the analysis of its upvalues.
