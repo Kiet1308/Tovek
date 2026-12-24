@@ -34,6 +34,7 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
     let chunk = Chunk {
         version: 14,
         bytes: &[],
+        rest: &[],
         string_table: program.strings.clone(),
         functions: types.iter().map(|types| prototype(types)).collect(),
         main: 0,

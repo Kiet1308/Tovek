@@ -52,6 +52,7 @@ fn program_of(parameters: u8, instructions: Vec<Word>, constants: Vec<Constant>)
     Chunk {
         version: 9,
         bytes: &[],
+        rest: &[],
         string_table: vec![b"math", b"max"],
         functions: vec![Function { max_stack_size: 12, num_parameters: parameters, instructions, constants, ..Function::default() }],
         main: 0,

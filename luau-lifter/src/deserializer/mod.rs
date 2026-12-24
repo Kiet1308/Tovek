@@ -5,6 +5,8 @@ pub mod chunk;
 pub mod constant;
 pub mod function;
 
+use crate::op_code::OpCode::LOP_PREPVARARGS;
+
 /// What was read, or why there is none: by one pointer, so that an answer fits
 /// the registers.
 type Read<T> = Result<T, &'static &'static str>;
@@ -91,6 +93,15 @@ impl<'a> Reader<'a> {
         let length = self.number()?;
         self.take(length)
     }
+}
+
+/// What the opcodes of a script were multiplied with, as the script itself tells:
+/// the code of each begins with PREPVARARGS. `None` if the bytes are no script.
+pub fn key_of(bytecode: &[u8]) -> Option<u8> {
+    // By 0 all words are the same operation, whatever was stored.
+    let Ok(bytecode::Bytecode::Chunk(chunk)) = bytecode::Bytecode::parse(bytecode, 0) else { return None };
+    let first = chunk.functions.get(chunk.main)?.first;
+    (1..=u8::MAX).find(|&key| first.wrapping_mul(key) == LOP_PREPVARARGS as u8)
 }
 
 pub fn deserialize(bytecode: &[u8], encode_key: u8) -> Result<bytecode::Bytecode<'_>, String> {

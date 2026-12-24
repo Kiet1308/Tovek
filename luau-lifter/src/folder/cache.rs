@@ -524,7 +524,7 @@ mod tests {
     fn artifact(source: &str) -> DecompileArtifact {
         DecompileArtifact {
             source: source.into(),
-            upvalue_analysis: None,
+            ..Default::default()
         }
     }
     fn defaults() -> DecompileOptions {

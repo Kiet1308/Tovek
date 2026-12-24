@@ -5,6 +5,7 @@
 pub(super) mod tests;
 
 use super::{publish::sha256_hex, threads::everywhere};
+use crate::saved::ENDINGS;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -25,13 +26,23 @@ pub(super) struct Work {
     /// handle-relative and contained even if a parent path is attacked. Export
     /// manifest work always stores the canonical root.
     pub output_root: PathBuf,
-    /// Path relative to SRC, forward-slashed, with its extension: the name the
-    /// script is decompiled by.
+    /// Path relative to SRC, forward-slashed, with its extension.
     pub rel: String,
     /// Path relative to OUT, using the selected output extension.
     pub source_rel: String,
     pub kind: WorkKind,
     pub volt_export: Option<VoltExportMetadata>,
+}
+
+impl Work {
+    /// What the script is called: a name is read off this path, and that knows
+    /// the endings of sources only.
+    pub fn script(&self) -> &str {
+        match self.rel.rsplit_once('.') {
+            Some((name, ending)) if self.volt_export.is_none() && !ending.eq_ignore_ascii_case("lua") => name,
+            _ => &self.rel,
+        }
+    }
 }
 
 struct ManifestWorkCandidate {
@@ -133,9 +144,9 @@ pub(super) fn overwritten<'a>(src_root: &Path, out_root: &Path, work: &'a [Work]
     work.iter().find(destroys).map(|item| item.output.as_path())
 }
 
-/// Discover every `*.lua` file under SRC (recursive, sorted), resolve the SRC/OUT
-/// roots, and build the fully-resolved [`Work`] list, with the inputs it could
-/// not include. An error is the exit code of the process.
+/// Discover every file under SRC that may be a script (recursive, sorted),
+/// resolve the SRC/OUT roots, and build the fully-resolved [`Work`] list, with
+/// the inputs it could not include. An error is the exit code of the process.
 pub(super) fn build_work(src: &Path, out: &Path) -> Result<(PathBuf, PathBuf, Vec<Work>, Vec<DiscoveryFailure>), i32> {
     build_work_with_extension(src, out, "luau")
 }
@@ -194,8 +205,8 @@ pub(super) fn build_work_with_extension(
     Ok((src_root, out_root, work, failures))
 }
 
-/// The `.lua` files below `root`, as paths from there and in their order, and
-/// what could not be read. No link is followed.
+/// The files below `root` that may be scripts, as paths from there and in their
+/// order, and what could not be read. No link is followed.
 fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) {
     let found = Mutex::new((Vec::new(), Vec::new()));
     everywhere(PathBuf::new(), |folder| {
@@ -205,7 +216,7 @@ fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) 
             match entry.and_then(|entry| Ok((entry.file_type()?, folder.join(entry.file_name())))) {
                 Ok((kind, path)) if kind.is_dir() => folders.push(path),
                 Ok((kind, path)) => {
-                    if kind.is_file() && path.extension().is_some_and(|x| x.eq_ignore_ascii_case("lua")) {
+                    if kind.is_file() && path.extension().is_some_and(|x| ENDINGS.iter().any(|ending| x.eq_ignore_ascii_case(ending))) {
                         files.push(path);
                     }
                 }
@@ -223,7 +234,7 @@ fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) 
 }
 
 /// Take out every input whose output another input also writes: `A.lua` and
-/// `A.LUA` both become `A.luau`, and where the file system ignores case
+/// `A.luac` both become `A.luau`, and where the file system ignores case
 /// (Windows, macOS) so do `Main.lua` and `main.lua`. Keeping either would make
 /// the result depend on which write lands last, so all of them fail.
 fn reject_shared_outputs(work: Vec<Work>, failures: &mut Vec<DiscoveryFailure>) -> Vec<Work> {

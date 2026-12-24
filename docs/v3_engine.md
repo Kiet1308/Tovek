@@ -34,6 +34,9 @@ not the one closest to what the author may have written.
 | `names` | `Tree` | names, methods, types | What everything is called. It changes no meaning; `names/check.rs` tests that by itself. |
 | `print` | `Tree` and names | text | Line breaks, parentheses, numbers, blank lines, comments beside calls that were put back. |
 
+Before all that, `src/saved.rs` finds the bytecode in a file and the key that fits it,
+for the command line alone: a `Request` is read with the key it has, or refused.
+
 `run.rs` drives them. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,
 the script is refused. `request.rs` and `report.rs` are what a caller sees: options,

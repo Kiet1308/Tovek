@@ -26,16 +26,21 @@ pub use options::{
     NO_SYNTH_HELPERS, PRESERVE_BUILTIN_ARITY, STRICT_NO_SYNTHETIC_CONTROL, SYNTHESIZE_ARITHMETIC_LOOPS,
 };
 
+pub use deserializer::key_of;
+
 use deserializer::bytecode::Bytecode;
 use rustc_hash::FxHashMap;
 use std::sync::Once;
 
 /// What a request gives.
-#[derive(Clone, Debug, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
+#[derive(Clone, Debug, Default, Eq, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct DecompileArtifact {
     pub source: String,
     /// If it was asked for.
     pub upvalue_analysis: Option<upvalue_analysis::ScriptUpvalueAnalysis>,
+    /// Behind the script stands another one, which is not in the source.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub second_script: bool,
 }
 
 /// Why a script was refused, for a program to read.

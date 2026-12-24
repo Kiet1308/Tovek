@@ -6,10 +6,11 @@
 //! was decompiled and read without one.
 
 use super::{
-    process::{Outcome, Run, capture, size_pool},
+    process::{Outcome, Run, capture, print, size_pool},
     publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
     work::build_work,
 };
+use crate::saved;
 use luau_lifter::EngineOptions;
 use rayon::prelude::*;
 use rustc_hash::FxHashMap;
@@ -34,12 +35,12 @@ enum Solver {
 }
 
 struct FileRecord {
-    /// Relative path including `.lua`.
+    /// Relative path including its ending.
     rel: String,
     /// Absolute `.luau` output path, as luau-analyze gets it.
     output: PathBuf,
     status: Status,
-    /// First line of the decode/decompile error (for the DECOMPILE-FAIL line).
+    /// First line of the decode/decompile error.
     fail_detail: String,
     line_count: usize,
     // What luau-analyze says of an output that is there:
@@ -83,8 +84,8 @@ pub fn run(
     // The order of what is printed.
     work.sort_by(|a, b| a.rel.as_bytes().cmp(b.rel.as_bytes()));
 
-    if work.is_empty() {
-        eprintln!("no .lua files found under {}", src.display());
+    if work.is_empty() && discovery_failures.is_empty() {
+        return super::nothing_found(src);
     }
 
     let generation_lock = match acquire_output_generation_lock(&out_root) {
@@ -105,7 +106,7 @@ pub fn run(
             return 2;
         }
     }
-    let settings = Run { key, options, verbose: None, analysis: None, cache: None };
+    let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .map_init(Vec::<u8>::new, |b64, w| {
@@ -126,17 +127,15 @@ pub fn run(
                 }
                 Outcome::Skipped => rec.status = Status::Skipped,
                 Outcome::Fail(reason) => {
-                    if reason.starts_with("base64:") {
-                        rec.status = Status::DecodeFail;
-                    } else {
-                        rec.status = Status::DecompileFail;
-                        rec.fail_detail = reason.lines().next().unwrap_or("").to_string();
-                    }
+                    let undecoded = reason.starts_with("base64:") || reason == saved::SOURCE;
+                    rec.status = if undecoded { Status::DecodeFail } else { Status::DecompileFail };
+                    rec.fail_detail = reason.lines().next().unwrap_or("").to_string();
                 }
             }
             rec
         })
         .collect();
+    print(&settings.other_keys());
 
     // The largest output alone and all others in one run beside it. A checker
     // that did not run has checked nothing: that is an error, not a success.
@@ -212,7 +211,7 @@ pub fn run(
     let mut scope_report: Vec<String> = Vec::new();
     for r in &records {
         match r.status {
-            Status::DecodeFail => problem_lines.push(format!("DECODE-FAIL {}", r.rel)),
+            Status::DecodeFail => problem_lines.push(format!("DECODE-FAIL {} {}", r.rel, r.fail_detail)),
             Status::DecompileFail => {
                 problem_lines.push(format!("DECOMPILE-FAIL {} {}", r.rel, r.fail_detail));
             }

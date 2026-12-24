@@ -48,6 +48,7 @@ mod generic_for_local;
 mod grouped_call_after_table;
 mod helper_evidence;
 mod helper_shape_recovery;
+mod input_forms;
 mod inverse_calls;
 mod iteration_cell;
 mod kept_source_shapes;

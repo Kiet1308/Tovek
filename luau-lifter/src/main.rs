@@ -1,4 +1,5 @@
 mod folder;
+mod saved;
 
 use clap::{Parser, Subcommand};
 use std::path::PathBuf;
@@ -17,11 +18,12 @@ struct Cli {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// Decompile every saved-bytecode `.lua` file in a folder, in parallel.
+    /// Decompile every saved script of a folder, in parallel.
     ///
-    /// Each input is a UniversalSynSaveInstance text file (`--` comment header
-    /// then a base64 bytecode blob). The output tree mirrors SRC under OUT with
-    /// every `.lua` renamed to `.luau`.
+    /// A script is a `.lua`, `.luac`, `.luauc` or `.bin` file with the bytecode as
+    /// it is, or in base64 below comment lines that start with `--`, as
+    /// UniversalSynSaveInstance writes it. The sources go to the same places under
+    /// OUT, as `.luau`.
     DecompileFolder(FolderArgs),
     /// Decompile a folder, then have Luau's own `luau-analyze` read every
     /// output.
@@ -112,15 +114,16 @@ impl FolderSettings {
 
 #[derive(clap::Args, Debug)]
 struct FolderArgs {
-    /// Source directory containing saved-bytecode `.lua` files.
+    /// The folder with the scripts: .lua, .luac, .luauc or .bin files.
     src: PathBuf,
-    /// Output directory (mirrors SRC; `.lua` -> `.luau`).
+    /// Where the sources go, each to the place its script has in SRC.
     out: PathBuf,
     /// The key of the Roblox client (203), which is the default here.
     #[arg(short = 'e', long)]
     encoded: bool,
     /// What every opcode was multiplied by: 203 for bytecode of a Roblox
-    /// client, 1 for bytecode as Luau makes it.
+    /// client, 1 for bytecode as Luau makes it. A script it does not fit is read
+    /// with the key the script itself tells.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
     /// Threads that decompile (0 = all logical CPUs). Files have their own.
@@ -161,15 +164,16 @@ struct FolderArgs {
 
 #[derive(clap::Args, Debug)]
 struct ValidateArgs {
-    /// Source directory containing saved-bytecode `.lua` files.
+    /// The folder with the scripts: .lua, .luac, .luauc or .bin files.
     src: PathBuf,
-    /// Output directory (mirrors SRC; `.lua` -> `.luau`).
+    /// Where the sources go, each to the place its script has in SRC.
     out: PathBuf,
     /// The key of the Roblox client (203), which is the default here.
     #[arg(short = 'e', long)]
     encoded: bool,
     /// What every opcode was multiplied by: 203 for bytecode of a Roblox
-    /// client, 1 for bytecode as Luau makes it.
+    /// client, 1 for bytecode as Luau makes it. A script it does not fit is read
+    /// with the key the script itself tells.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
     /// Threads that decompile (0 = all logical CPUs). Files have their own.
@@ -519,10 +523,18 @@ fn run_single_file() {
         }
         settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
     }
-    let bytecode = std::fs::read(&file_name).unwrap_or_else(|error| {
+    let file = std::fs::read(&file_name).unwrap_or_else(|error| {
         eprintln!("error: cannot read {file_name}: {error}");
         std::process::exit(2);
     });
+    let mut scratch = Vec::new();
+    let bytecode = match saved::bytecode(&file, saved::payload(&file, &mut scratch)) {
+        Ok(bytes) if !bytes.is_empty() => bytes,
+        other => {
+            eprintln!("error: {file_name}: {}", other.err().as_deref().unwrap_or("no bytecode in it"));
+            std::process::exit(1);
+        }
+    };
     let pool_threads = if threads > 0 {
         threads
     } else {
@@ -544,25 +556,17 @@ fn run_single_file() {
         script_name: script_name.as_deref(),
         settings,
         analysis: false,
-    }.execute().map(|artifact| artifact.source).map_err(|error| error.message);
-    let mut result = decompile(key);
-    // Roblox client bytecode (from getscriptbytecode) encodes its opcodes;
-    // without -e, a file the plain key cannot read is read once more with
-    // the Roblox key before giving up.
-    if !encoded
-        && let Err(error) = &result
-        && error.starts_with("deserialize:")
-    {
-        match decompile(203) {
-            Ok(source) => result = Ok(source),
-            // Read with the Roblox key, the file failed later on: that is the
-            // error to see, not the plain key's misreading of an opcode.
-            Err(later) if !later.starts_with("deserialize:") => result = Err(later),
-            Err(_) => {}
-        }
+    }.execute().map_err(|error| error.message);
+    // Without -e nobody said anything of a key.
+    let (own, result) = saved::by_key(&bytecode, key, decompile);
+    if encoded && own != key {
+        eprintln!("{}", saved::another_key(own, key));
     }
     match result {
-        Ok(source) => {
+        Ok(luau_lifter::DecompileArtifact { source, second_script, .. }) => {
+            if second_script {
+                eprintln!("{}", saved::SECOND);
+            }
             if let Some(path) = out_path {
                 if let Err(error) = std::fs::write(&path, source.as_bytes()) {
                     eprintln!("error: cannot write {}: {error}", path.display());

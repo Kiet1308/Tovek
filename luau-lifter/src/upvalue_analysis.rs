@@ -1408,6 +1408,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             functions: vec![root, child],
             main: 0,
@@ -1453,6 +1454,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             functions: vec![root, child],
             main: 0,
@@ -1500,6 +1502,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             functions: vec![root, child],
             main: 0,
@@ -1537,6 +1540,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             functions: vec![root, child],
             main: 0,
@@ -1604,6 +1608,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             functions: vec![root, child],
             main: 0,
@@ -1640,6 +1645,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: vec![b"only_name"],
             functions: vec![proto],
             main: 0,
@@ -1678,6 +1684,7 @@ mod tests {
         let chunk = Chunk {
             version: 9,
             bytes: &[],
+            rest: &[],
             string_table: vec![b"temporary"],
             functions: vec![proto],
             main: 0,

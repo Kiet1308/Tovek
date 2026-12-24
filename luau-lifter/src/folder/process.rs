@@ -1,15 +1,17 @@
-//! One saved script: a text file of comment lines that start with `--` and then
-//! the bytecode in base64. It is read, decoded, decompiled and written.
+//! One saved script: it is read, decoded, decompiled and written.
 
 use super::{
     cache::Cache,
     publish::{OutputWriter, hex_digest, publish_contained, sha256_hex, write_content_addressed_file, write_fresh},
     work::{VoltExportMetadata, Work, WorkKind},
 };
+use crate::saved;
 use base64::prelude::*;
 use luau_lifter::{DecompileArtifact, EngineOptions, Request, upvalue_analysis::ScriptUpvalueAnalysis};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
+use std::borrow::Cow;
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -19,6 +21,8 @@ use std::sync::Mutex;
 /// What is the same for every script of a run.
 pub(super) struct Run<'a> {
     pub key: u8,
+    /// How many scripts were read with another one.
+    pub keys: Mutex<BTreeMap<u8, usize>>,
     pub options: EngineOptions,
     /// The lines for stderr of the scripts that went well, if they are wanted.
     pub verbose: Option<Mutex<String>>,
@@ -38,6 +42,12 @@ impl Run<'_> {
                 print(&std::mem::take(&mut *lines));
             }
         }
+    }
+
+    /// The scripts that needed another key than the one given, for the end.
+    pub fn other_keys(&self) -> String {
+        let keys = self.keys.lock().unwrap();
+        keys.iter().map(|(&key, count)| format!("Scripts {}: {count}\n", saved::another_key(key, self.key))).collect()
     }
 }
 
@@ -119,7 +129,7 @@ pub(super) fn capture(run: &Run<'_>, work: &Work, scratch: &mut Vec<u8>) -> (Out
         if bytecode.is_empty() {
             return Ok(None);
         }
-        let source = decompile(run, work, &bytecode, None)?.source + "\n";
+        let source = decompile(run, work, &bytecode, None)?.1.source + "\n";
         write_fresh(&work.output_root, &work.output, source.as_bytes()).map_err(|error| format!("write: {error}"))?;
         Ok(Some(source))
     });
@@ -130,20 +140,23 @@ pub(super) fn capture(run: &Run<'_>, work: &Work, scratch: &mut Vec<u8>) -> (Out
     }
 }
 
+/// A source, and the key its script was read with.
+type Read = (u8, DecompileArtifact);
+
 /// The artifact of the previous input of a duplicate group. Identical bytecode
 /// with the same module hint, options and decode key decompiles to the same
 /// artifact (the invariant the artifact cache key relies on), so later members
 /// reuse it instead of decompiling again. Failures are never shared.
 #[derive(Default)]
-pub(super) struct DuplicateMemo(std::cell::RefCell<Option<(Vec<u8>, DecompileArtifact)>>);
+pub(super) struct DuplicateMemo(std::cell::RefCell<Option<(Vec<u8>, Read)>>);
 
 impl DuplicateMemo {
     pub(super) fn get_or_compute(
         &self,
         bytecode: &[u8],
         on_hit: impl FnOnce(),
-        compute: impl FnOnce() -> Result<DecompileArtifact, String>,
-    ) -> Result<DecompileArtifact, String> {
+        compute: impl FnOnce() -> Result<Read, String>,
+    ) -> Result<Read, String> {
         if let Some((previous, artifact)) = &*self.0.borrow()
             && previous.as_slice() == bytecode
         {
@@ -196,7 +209,7 @@ pub(super) fn script(
         });
         return Done { outcome: Outcome::Ok, entry: None, unavailable, record: record(&bytecode) };
     }
-    let DecompileArtifact { source, upvalue_analysis } = match decompile(run, work, &bytecode, memo) {
+    let (key, DecompileArtifact { source, upvalue_analysis, .. }) = match decompile(run, work, &bytecode, memo) {
         Ok(artifact) => artifact,
         Err(reason) => return Done::failed(reason),
     };
@@ -214,7 +227,7 @@ pub(super) fn script(
     }
     let (mut entry, mut unavailable) = (None, None);
     if let Some(root) = run.analysis {
-        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, &bytecode, &source, &analysis)) {
+        match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, &bytecode, &source, &analysis)) {
             Some(Ok(written)) => entry = Some(written),
             Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
             None => {
@@ -229,36 +242,23 @@ pub(super) fn script(
     Done { outcome: Outcome::Ok, entry, unavailable, record }
 }
 
-/// The base64 of a saved script: all but its comment lines, without any space.
-/// A line is a comment only if it starts with the dashes.
-pub(super) fn compact_wrapper_payload(text: &[u8], b64: &mut Vec<u8>) {
-    b64.clear();
-    for line in text.split(|&b| b == b'\n') {
-        if !line.starts_with(b"--") {
-            let line = line.strip_suffix(b"\r").unwrap_or(line);
-            if line.iter().any(|&b| matches!(b, b' ' | b'\t' | b'\r')) {
-                b64.extend(line.iter().copied().filter(|&b| b != b' ' && b != b'\t' && b != b'\r'));
-            } else {
-                b64.extend_from_slice(line);
-            }
-        }
-    }
-}
-
-/// The bytecode of a saved script. The sizes that a manifest declares have to
-/// be right.
-fn decode(work: &Work, text: &[u8], scratch: &mut Vec<u8>) -> Result<Vec<u8>, String> {
-    compact_wrapper_payload(text, scratch);
+/// The bytecode of a saved script, or the source an exporter put there instead.
+/// The sizes that a manifest declares have to be right.
+fn decode<'a>(work: &Work, text: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<Cow<'a, [u8]>, String> {
+    let payload = saved::payload(text, scratch);
     if let Some(metadata) = &work.volt_export {
         let declared = metadata.payload_size_bytes.expect("saved manifest work has payload_size_bytes");
-        if declared != scratch.len() {
+        if declared != payload.len() {
             return Err(format!(
                 "export payload_size_bytes mismatch: declared {declared}, compact wrapper payload is {} bytes",
-                scratch.len()
+                payload.len()
             ));
         }
     }
-    let bytecode = BASE64_STANDARD.decode(scratch.as_slice()).map_err(|error| format!("base64: {error}"))?;
+    let bytecode = match work.kind {
+        WorkKind::RawBytecode => saved::bytecode(text, payload)?,
+        WorkKind::SourceFallback => BASE64_STANDARD.decode(payload).map_err(|error| format!("base64: {error}"))?.into(),
+    };
     if let Some(metadata) = &work.volt_export {
         let declared = metadata.raw_size_bytes.expect("saved manifest work has raw_size_bytes");
         if declared != bytecode.len() {
@@ -271,28 +271,39 @@ fn decode(work: &Work, text: &[u8], scratch: &mut Vec<u8>) -> Result<Vec<u8>, St
     Ok(bytecode)
 }
 
-fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&DuplicateMemo>) -> Result<DecompileArtifact, String> {
+fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&DuplicateMemo>) -> Result<Read, String> {
     let analysis = run.analysis.is_some();
-    let compute = || {
-        let request =
-            Request { bytecode, encode_key: run.key, script_name: Some(&work.rel), settings: run.options, analysis };
+    let script = work.script();
+    let compute = |encode_key| {
+        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis };
         request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
     };
-    let cached = || match run.cache {
-        Some(cache) => cache.get_or_compute(bytecode, run.key, &work.rel, run.options, analysis, compute),
-        None => compute(),
+    let cached = |key| match run.cache {
+        Some(cache) => cache.get_or_compute(bytecode, key, script, run.options, analysis, || compute(key)),
+        None => compute(key),
+    };
+    let read = || match saved::by_key(bytecode, run.key, cached) {
+        (key, Err(error)) if key != run.key => Err(format!("{}: {error}", saved::another_key(key, run.key))),
+        (key, done) => done.map(|artifact| (key, artifact)),
     };
     let hit = || run.cache.into_iter().for_each(Cache::record_memory_hit);
     // A request that panics fails by itself. This is for what is around it.
     let done = catch_unwind(AssertUnwindSafe(|| match memo {
-        Some(memo) => memo.get_or_compute(bytecode, hit, cached),
-        None => cached(),
+        Some(memo) => memo.get_or_compute(bytecode, hit, read),
+        None => read(),
     }));
-    done.unwrap_or_else(|payload| {
+    let (key, artifact) = done.unwrap_or_else(|payload| {
         let text = payload.downcast_ref::<String>().map(String::as_str);
         let text = text.or_else(|| payload.downcast_ref::<&str>().copied()).unwrap_or("<non-string payload>");
         Err(format!("panicked: {text}"))
-    })
+    })?;
+    if key != run.key {
+        *run.keys.lock().unwrap().entry(key).or_default() += 1;
+    }
+    if artifact.second_script {
+        print(&format!("{}: {}\n", work.rel, saved::SECOND));
+    }
+    Ok((key, artifact))
 }
 
 /// Whether nothing may lead the output of a script out of its folder.
@@ -321,6 +332,9 @@ struct ScriptSidecar<'a> {
     source_sha256: &'a str,
     tovek_version: &'static str,
     decompile_option_bits: u32,
+    /// Where it is not that of the run.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    encode_key: Option<u8>,
     #[serde(skip_serializing_if = "Option::is_none")]
     volt_export: Option<&'a VoltExportMetadata>,
     #[serde(flatten)]
@@ -331,6 +345,7 @@ fn write_analysis_sidecar(
     analysis_root: &Path,
     work: &Work,
     run: &Run<'_>,
+    key: u8,
     bytecode: &[u8],
     source_bytes: &[u8],
     analysis: &ScriptUpvalueAnalysis,
@@ -347,7 +362,7 @@ fn write_analysis_sidecar(
     let source_sha256 = sha256_hex(source_bytes);
     let mut artifact_hasher = Sha256::new();
     artifact_hasher.update(bytecode);
-    artifact_hasher.update([run.key, analysis.bytecode_version]);
+    artifact_hasher.update([key, analysis.bytecode_version]);
     let bytecode_artifact_id = format!("sha256:{}", hex_digest(artifact_hasher.finalize()));
     let mut analysis_hasher = Sha256::new();
     analysis_hasher.update(bytecode_artifact_id.as_bytes());
@@ -371,6 +386,7 @@ fn write_analysis_sidecar(
         source_sha256: &source_sha256,
         tovek_version: env!("CARGO_PKG_VERSION"),
         decompile_option_bits: run.options.bits(),
+        encode_key: (key != run.key).then_some(key),
         volt_export: work.volt_export.as_ref(),
         analysis,
     };

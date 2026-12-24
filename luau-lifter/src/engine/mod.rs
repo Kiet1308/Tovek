@@ -75,7 +75,7 @@ impl<'a> Request<'a> {
         if stats::enabled() {
             return self.execute().map(|artifact| artifact.source);
         }
-        isolated(|| request::source(self, Limits::default(), None))
+        isolated(|| request::source(self, Limits::default(), None)).map(|artifact| artifact.source)
     }
 
     /// The same, and how every function went.

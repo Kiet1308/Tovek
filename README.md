@@ -214,24 +214,31 @@ Private bytecode and output from it are not part of this repository.
 
 ### CLI
 
-Single file (raw Luau bytecode):
+Single file:
 
 ```sh
 luau-lifter <file.luac>
+luau-lifter <script.lua> --script-name "Workspace.Script"
 ```
 
-Roblox client bytecode is encoded (`op = op * 203 % 256`); pass `-e` for it:
+Decompile a whole folder in parallel. Each source goes to the place its script has, as
+`.luau`:
 
 ```sh
-luau-lifter <script.lua> -e --script-name "Workspace.Script"
+luau-lifter decompile-folder ./dump ./out
 ```
 
-Decompile a whole folder of saved-bytecode files in parallel (mirrors the input tree,
-renaming `.lua` → `.luau`):
+A script may be stored as bytecode, versions 3 to 14, or as base64 below comment lines
+that start with `--`, as UniversalSynSaveInstance writes it. What is in the file decides,
+not its name; a folder run looks at `.lua`, `.luac`, `.luauc` and `.bin` files. A file with
+source text in it is refused as such, and a folder without any script ends with exit
+code 1.
 
-```sh
-luau-lifter decompile-folder ./dump ./out          # -e/--key 203 is the default for this mode
-```
+A Roblox client multiplies every opcode, and other programs may do so with another number.
+Single files are read with key 1 (`-e`: the client's, 203), folders with 203 (`--key N`). A
+script that this key does not fit is read with the one it tells itself, since the code of
+every script begins with the same operation. With `-e` and for a folder it says
+so: `read with key 1 instead of 203`.
 
 `--threads N` says how many threads decompile. Files are read and written by threads of
 their own, since they mostly wait.

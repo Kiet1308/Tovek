@@ -9,6 +9,8 @@ pub struct Chunk<'a> {
     pub version: u8,
     /// All from the strings on.
     pub bytes: &'a [u8],
+    /// What stands behind its end.
+    pub rest: &'a [u8],
     /// The bytes themselves stay in there.
     pub string_table: Vec<&'a [u8]>,
     pub functions: Vec<Function<'a>>,
@@ -74,6 +76,7 @@ impl<'a> Chunk<'a> {
         let main = reader.number()?;
         let first_classes = version == FIRST_CLASSES;
         let version = if first_classes { CLASSES } else { version };
-        Ok(Self { version, bytes, string_table, functions, main, userdata_type_names, classes: Vec::new(), first_classes, settled: false })
+        let rest = reader.rest();
+        Ok(Self { version, bytes, rest, string_table, functions, main, userdata_type_names, classes: Vec::new(), first_classes, settled: false })
     }
 }

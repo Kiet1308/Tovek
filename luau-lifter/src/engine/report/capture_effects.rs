@@ -216,6 +216,7 @@ mod tests {
             main: 0,
             functions,
             bytes: &[],
+            rest: &[],
             string_table: Vec::new(),
             userdata_type_names: Vec::new(),
             classes: Vec::new(),

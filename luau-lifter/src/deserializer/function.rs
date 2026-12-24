@@ -171,6 +171,8 @@ pub struct Function<'a> {
     pub is_vararg: bool,
     /// `LuauProtoFlag` bits (`LPF_*`).
     pub flags: u8,
+    /// The first byte of its code as it is stored, for the [key](super::key_of).
+    pub first: u8,
     pub instructions: Vec<Word>,
     pub constants: Vec<Constant>,
     pub functions: Vec<usize>,
@@ -271,6 +273,7 @@ impl<'a> Function<'a> {
             num_upvalues,
             is_vararg: is_vararg != 0,
             flags,
+            first: code[0],
             instructions,
             constants,
             functions,

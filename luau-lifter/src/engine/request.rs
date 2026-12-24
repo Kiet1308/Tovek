@@ -10,7 +10,7 @@ use super::{
 };
 use crate::{
     DecompileArtifact, DecompileDiagnostic, DecompileFailure,
-    deserializer::{chunk::Chunk, constant::Constant},
+    deserializer::{chunk::Chunk, constant::Constant, key_of},
     stats,
     upvalue_analysis::RawUpvalueAnalysis,
 };
@@ -61,14 +61,16 @@ fn begin<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Re
 
 /// The source alone. A program that asks for nothing else, like the one in the
 /// browser, has none of the code for reports in it.
-pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Result<String, DecompileFailure> {
+pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Result<DecompileArtifact, DecompileFailure> {
     let (mut chunk, facts, settings) = match begin(request, limits, prepared)? {
-        Begun::Message(source) => return Ok(source),
+        Begun::Message(source) => return Ok(DecompileArtifact { source, ..Default::default() }),
         Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
-    run::with_storage(facts.expansion.words, |work| {
+    let done = run::with_storage(facts.expansion.words, |work| {
         run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, work))
-    }).map_err(refusal)
+    });
+    let source = done.map_err(refusal)?;
+    Ok(DecompileArtifact { source, second_script: key_of(chunk.rest).is_some(), ..Default::default() })
 }
 
 pub(super) fn run<'a>(
@@ -78,11 +80,11 @@ pub(super) fn run<'a>(
     prepared: Prepared<'a>,
 ) -> Result<DecompileArtifact, DecompileFailure> {
     if !request.analysis && report.is_none() && !stats::enabled() {
-        return source(request, limits, prepared).map(|source| DecompileArtifact { source, upvalue_analysis: None });
+        return source(request, limits, prepared);
     }
     let options = request.settings.options();
     let (mut chunk, facts, settings) = match begin(request, limits, prepared)? {
-        Begun::Message(source) => return Ok(DecompileArtifact { source, upvalue_analysis: None }),
+        Begun::Message(source) => return Ok(DecompileArtifact { source, ..Default::default() }),
         Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
     if let Some(report) = report.as_deref_mut() {
@@ -107,7 +109,7 @@ pub(super) fn run<'a>(
     }
     let raw = request.analysis.then(|| RawUpvalueAnalysis::build(&chunk));
     let upvalue_analysis = raw.map(|raw| seen.analysis(&chunk, raw, options.emit_binding_provenance));
-    Ok(DecompileArtifact { source: seen.text, upvalue_analysis })
+    Ok(DecompileArtifact { source: seen.text, upvalue_analysis, second_script: key_of(chunk.rest).is_some() })
 }
 
 /// Whether code names getfenv or setfenv, as a global or as a key

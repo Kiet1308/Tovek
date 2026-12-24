@@ -10,9 +10,7 @@ mod threads;
 pub mod validate;
 mod work;
 
-use process::{
-    AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, compact_wrapper_payload, size_pool,
-};
+use process::{AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, size_pool};
 use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
     invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
@@ -22,11 +20,18 @@ use work::{
     ExportManifestInventory, VoltExportCounts, Work, WorkKind, build_work_from_export_manifest,
     build_work_with_extension, overwritten,
 };
+use crate::saved;
 use luau_lifter::{DecompileDiagnostic, EngineOptions};
 use rayon::prelude::*;
 use serde::Serialize;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
+
+/// A run with nothing to do was started on the wrong folder: no success.
+fn nothing_found(src: &Path) -> i32 {
+    eprintln!("error: no scripts found: no .{} files under {}", saved::ENDINGS.join(", ."), src.display());
+    1
+}
 
 /// Runs the whole folder; the exit code.
 pub fn run_with_cache(
@@ -72,7 +77,10 @@ pub fn run_with_cache(
     };
 
     if work.is_empty() && inventory.total_scripts == 0 {
-        eprintln!("no .lua files found under {}", src.display());
+        if export_manifest.is_none() {
+            return nothing_found(src);
+        }
+        eprintln!("the export manifest lists no scripts");
     }
 
     if let Some(output) = overwritten(&src_root, &out_root, &work) {
@@ -138,6 +146,7 @@ pub fn run_with_cache(
     let tool = emit_upvalue_analysis.then(|| std::thread::spawn(Tool::here));
     let run = process::Run {
         key,
+        keys: Default::default(),
         options,
         verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
@@ -186,6 +195,7 @@ pub fn run_with_cache(
     let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
 
     // All that is left to tell, at once.
+    let other_keys = run.other_keys();
     let mut told = run.verbose.map_or_else(String::new, |lines| lines.into_inner().unwrap());
     if let Some(cache) = &cache {
         told += &format!("TOVEK_CACHE {}\n", cache.report());
@@ -314,6 +324,7 @@ pub fn run_with_cache(
 
     told += "----------------------------------------\n";
     told += &format!("Done: {ok} decompiled, {skipped} skipped (no bytecode), {fail} failed.\n");
+    told += &other_keys;
     if inventory.manifest_issue_count > 0 {
         told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
@@ -382,18 +393,7 @@ const PRELOAD_BUDGET: usize = 64 << 20;
 /// before exact-byte memo lookup; invalid wrappers never reuse an artifact.
 fn payload_key(text: &[u8], compact: &mut Vec<u8>) -> (u64, usize) {
     use std::hash::Hasher;
-    // Most exporters write one already compact line. Borrow it rather than
-    // allocating/copying the complete payload merely to hash its bytes.
-    let line = text.strip_suffix(b"\r\n")
-        .or_else(|| text.strip_suffix(b"\n")).unwrap_or(text);
-    let payload = if !line.starts_with(b"--")
-        && !line.iter().any(|&byte| matches!(byte, b' ' | b'\t' | b'\r' | b'\n'))
-    {
-        line
-    } else {
-        compact_wrapper_payload(text, compact);
-        compact.as_slice()
-    };
+    let payload = saved::payload(text, compact);
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(payload);
     (hasher.finish(), payload.len())
@@ -410,7 +410,7 @@ fn duplicate_groups(work: &[Work], payloads: &[Option<(u64, usize)>]) -> Vec<Vec
             continue;
         };
         let context = (*payload, item.kind == WorkKind::RawBytecode,
-            luau_lifter::engine::script_module_hint(&item.rel));
+            luau_lifter::engine::script_module_hint(item.script()));
         let group = *contexts.entry(context).or_insert_with(|| {
             groups.push(Vec::new());
             groups.len() - 1
@@ -423,7 +423,7 @@ fn duplicate_groups(work: &[Work], payloads: &[Option<(u64, usize)>]) -> Vec<Vec
 /// The kind of a failure in the manifest, and what the decompiler said of it.
 fn classify_failure(reason: &str) -> (&'static str, Option<Vec<DecompileDiagnostic>>) {
     let evidence = reason.split_once(" | diagnostics=").and_then(|(_, json)| serde_json::from_str(json).ok());
-    let kinds = [("deserialize:", "deserialize"), ("base64:", "base64"), ("panicked:", "panic")];
+    let kinds = [("deserialize:", "deserialize"), ("base64:", "base64"), (saved::SOURCE, "source_text"), ("panicked:", "panic")];
     let kind = kinds.iter().find(|(start, _)| reason.starts_with(start));
     (kind.map_or("processing_failed", |&(_, kind)| kind), evidence)
 }

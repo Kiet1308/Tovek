@@ -54,7 +54,7 @@ fn write_manifest_of(
 
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
-    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: None, analysis, cache: None };
+    let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None };
     let text = std::fs::read(&work.input).unwrap();
     OutputWriter::scope(&work.output_root, |writer| process::script(&run, work, &text, &mut Vec::new(), None, writer)).0
 }
@@ -1119,18 +1119,16 @@ fn duplicate_memo_checks_exact_bytes_and_does_not_reuse_failures() {
         memo.get_or_compute(bytes, || hits.set(hits.get() + 1), || {
             computes.set(computes.get() + 1);
             if bytes == b"bad" { return Err("invalid bytecode".into()); }
-            Ok(luau_lifter::DecompileArtifact {
-                source: String::from_utf8(bytes.to_vec()).unwrap(), upvalue_analysis: None,
-            })
+            Ok((1, luau_lifter::DecompileArtifact { source: String::from_utf8(bytes.to_vec()).unwrap(), ..Default::default() }))
         })
     };
-    assert_eq!(compute(b"one").unwrap().source, "one");
-    assert_eq!(compute(b"one").unwrap().source, "one");
+    assert_eq!(compute(b"one").unwrap().1.source, "one");
+    assert_eq!(compute(b"one").unwrap().1.source, "one");
     // Simulate a fingerprint collision or a changed, reread input.
-    assert_eq!(compute(b"two").unwrap().source, "two");
+    assert_eq!(compute(b"two").unwrap().1.source, "two");
     assert!(compute(b"bad").is_err());
     assert!(compute(b"bad").is_err());
-    assert_eq!(compute(b"two").unwrap().source, "two");
+    assert_eq!(compute(b"two").unwrap().1.source, "two");
     assert_eq!(computes.get(), 4);
     assert_eq!(hits.get(), 2);
 }
@@ -1145,14 +1143,14 @@ fn invalid_duplicate_wrappers_fail_before_reusing_a_valid_memo() {
     };
     let memo = DuplicateMemo::default();
     memo.get_or_compute(b"a", || panic!("empty memo cannot hit"), || {
-        Ok(luau_lifter::DecompileArtifact { source: "return 1".into(), upvalue_analysis: None })
+        Ok((1, luau_lifter::DecompileArtifact { source: "return 1".into(), ..Default::default() }))
     }).unwrap();
-    let run = process::Run { key: 1, options: EngineOptions::default(), verbose: None, analysis: None, cache: None };
+    let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis: None, cache: None };
     let mut scratch = Vec::new();
     // YQ== is canonical for b"a". YR== has nonzero trailing bits; YQ lacks
     // required padding. All wrappers must fail even with a matching decoded
     // artifact already in the memo, and repeated failures remain isolated.
-    for text in [b"YR==".as_slice(), b"-- duplicate\nY R==\n", b"YQ", b"bad!"] {
+    for text in [b"YR==".as_slice(), b"-- duplicate\nYR=\n=\n", b"YQ"] {
         let (done, _) = OutputWriter::scope(&work.output_root, |writer| process::script(&run, &work, text, &mut scratch, Some(&memo), writer));
         assert!(matches!(done.outcome, Outcome::Fail(reason) if reason.starts_with("base64:")));
         assert!(done.entry.is_none() && done.unavailable.is_none() && done.record.is_none());
