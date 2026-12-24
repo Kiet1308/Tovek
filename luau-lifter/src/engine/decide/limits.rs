@@ -26,6 +26,28 @@ struct Life {
     movable: bool,
 }
 
+/// The statement in front of a rest that a flag skips. A block that begins in
+/// it ends in it: the question about the flag stands beside the statement.
+#[derive(Clone, Copy, Debug)]
+struct Cut {
+    range: u32,
+    first: OpId,
+    /// Where the rest begins.
+    rest: OpId,
+}
+
+impl Cut {
+    fn of(ir: &Ir<'_>, ranges: &Ranges, tail: &Tail) -> Option<Self> {
+        let begin = |block: BlockId| OpId(ir.block(block).ops.start);
+        let own = Self { range: ranges.of[tail.body.index()], first: begin(tail.body), rest: begin(tail.tail) };
+        matches!(tail.how, How::Flag(_)).then_some(own)
+    }
+
+    fn parts(&self, first: &Life, last: OpId) -> bool {
+        self.range == first.range && self.first <= first.start && first.start < self.rest && self.rest <= last
+    }
+}
+
 /// Put blocks around variables if a function has more than Luau has room for.
 /// `size`: how many registers its bytecode uses.
 pub(super) fn scopes(
@@ -44,49 +66,101 @@ pub(super) fn scopes(
     if plan.vars.len() + flags <= room {
         return Ok(());
     }
-    // Two variables may have had one register, one after the other. What stood
-    // above all of them, calls and lists, needs as much room as before.
-    let mut taken = [false; 256];
-    plan.vars.iter().for_each(|var| taken[usize::from(var.reg.0)] = true);
-    let below = taken[..size.min(REGISTERS)].iter().filter(|&&taken| taken).count();
-    let room = ROOM.min(REGISTERS + below - size.min(REGISTERS));
     let mut lives = lives(ir, operands, variables, ranges, plan);
     // A name nothing reads takes room others need.
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
     lives.retain(|_| kept.next() == Some(true));
     // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range));
-    let mut most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
-    if most > room && style != Style::Readable {
+    let cuts: Vec<Cut> = plan.tails.iter().filter_map(|tail| Cut::of(ir, ranges, tail)).collect();
+    let needs = needs(ir, ranges, plan);
+    let mut most = fit(&lives, &needs, &cuts, ranges, flags, plan);
+    if most > ROOM && style != Style::Readable {
         share(&mut lives, operands, ranges.ranges.len(), plan);
-        most = fit(&lives, ranges, room.saturating_sub(flags), plan) + flags;
+        most = fit(&lives, &needs, &cuts, ranges, flags, plan);
     }
-    plan.full = most + LOOP > room;
+    plan.full = most + LOOP > ROOM;
     // Not all of them need a register: Luau works constants out.
-    if most <= ROOM {
+    if most <= ROOM || crowded(&lives, &[], ranges, &plan.scopes, &mut vec![0; ranges.ranges.len()]) + flags <= ROOM {
         return Ok(());
     }
     Err(Pc(0).fault("more variables at once than Luau has room for"))
 }
 
-/// Find the blocks that are needed, shorter ones first, for no more than `room`
-/// variables at once. Gives how many there still are.
-fn fit(lives: &[Life], ranges: &Ranges, room: usize, plan: &mut Plan) -> usize {
+/// A statement that needs more registers above the variables than Luau has
+/// beside 200 of them: a long list of arguments, and the loops around it.
+#[derive(Clone, Copy, Debug)]
+struct Need {
+    at: OpId,
+    range: u32,
+    /// How many variables fewer there can be.
+    more: usize,
+}
+
+fn needs(ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
+    let mut hidden: Vec<usize> = Vec::with_capacity(ranges.ranges.len());
+    for range in &ranges.ranges {
+        let around = if range.depth == 0 { 0 } else { hidden[range.parent as usize] };
+        let counts = range.around.is_some_and(|around| plan.loops[around as usize].kind == LoopKind::For);
+        hidden.push(around + if counts { LOOP } else { 0 });
+    }
+    // How many registers of its statement are taken where a value, the results
+    // of a call or an operation inside a chosen value begins. A reader comes
+    // behind all it reads.
+    let mut values = vec![0; ir.values.len()];
+    let mut packs = vec![0; ir.packs.len()];
+    let mut inside = vec![0; ir.ops.len()];
+    let mut needs = Vec::new();
+    for (at, op) in ir.ops.iter().enumerate().rev() {
+        let taken = inside[at].max(match plan.acts[at] {
+            Act::Place if op.writes.is_empty() => packs[op.produces.index()],
+            Act::Place | Act::Forward => values[op.writes.start as usize],
+            Act::Literal(id) | Act::Entry(id) => {
+                values[ir.op(plan.literals[id.index()].table).writes.start as usize] + 1
+            }
+            _ => 0,
+        });
+        let reads = plan.operands(op);
+        // Luau stores the items of a list by sixteen.
+        let held = |count: usize| taken + if op.code == LOP_SETLIST { count.min(17) } else { count };
+        for (before, &read) in reads.iter().enumerate().filter(|(_, read)| !plan.variable[read.index()].known()) {
+            values[read.index()] = held(before);
+            if let Some(choice) = plan.choices.get(plan.chosen[read.index()].index()) {
+                let last = ir.block(choice.last).ops.end as usize;
+                inside[choice.head.index()..last].iter_mut().for_each(|taken| *taken = held(before).max(*taken));
+            }
+        }
+        if op.consumes.known() {
+            packs[op.consumes.index()] = held(reads.len());
+        }
+        let range = ranges.of[op.block.index()];
+        let more = (held(reads.len()) + 1 + hidden[range as usize]).saturating_sub(REGISTERS - ROOM);
+        if more > 0 {
+            needs.push(Need { at: OpId(at as u32), range, more });
+        }
+    }
+    needs.reverse();
+    needs
+}
+
+/// Find the blocks that are needed, shorter ones first, for no more variables
+/// at once than there is room for. Gives how many there still are.
+fn fit(lives: &[Life], needs: &[Need], cuts: &[Cut], ranges: &Ranges, flags: usize, plan: &mut Plan) -> usize {
     let mut held = vec![0usize; ranges.ranges.len()];
     let mut by_range = lives.to_vec();
     by_range.sort_by_key(|life| life.range);
     plan.scopes.clear();
-    let mut most = crowded(lives, ranges, &plan.scopes, &mut held);
+    let mut most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
     for longest in [4, 8, 16, 32, 64, 128, 256, usize::MAX] {
-        if most <= room {
+        if most <= ROOM {
             break;
         }
         plan.scopes.clear();
         for own in by_range.chunk_by(|a, b| a.range == b.range) {
-            stretches(own, longest, &mut plan.scopes);
+            stretches(own, cuts, longest, &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
-        most = crowded(lives, ranges, &plan.scopes, &mut held);
+        most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
     }
     most
 }
@@ -154,42 +228,55 @@ fn unnamed(ir: &Ir<'_>, operands: &Operands, variables: &Variables, plan: &mut P
     kept
 }
 
-/// The largest number of variables in scope at once.
-fn crowded(lives: &[Life], ranges: &Ranges, scopes: &[Scope], held: &mut [usize]) -> usize {
+/// The largest number of variables in scope at once, and of those that take
+/// the room of one.
+fn crowded(lives: &[Life], needs: &[Need], ranges: &Ranges, scopes: &[Scope], held: &mut [usize]) -> usize {
     held.fill(0);
     let mut most = 0;
     // The blocks open, each with its range and what that held before.
     let mut open: Vec<(OpId, u32, usize)> = Vec::new();
-    let mut next = 0;
-    for life in lives {
+    let close = |held: &mut [usize], open: &mut Vec<(OpId, u32, usize)>, at: OpId| {
         while let Some(&(last, range, before)) = open.last()
-            && last < life.start
+            && last < at
         {
             held[range as usize] = before;
             open.pop();
         }
+    };
+    let count = |held: &[usize], mut range: u32| {
+        let mut count = held[range as usize];
+        while ranges.ranges[range as usize].depth > 0 {
+            range = ranges.ranges[range as usize].parent;
+            count += held[range as usize];
+        }
+        count
+    };
+    let (mut next, mut need) = (0, 0);
+    let behind = Life { var: VarId::NONE, range: 0, start: OpId::NONE, end: OpId::NONE, movable: false };
+    for life in lives.iter().chain([&behind]) {
+        // A variable is not there yet in the statement that makes it.
+        while let Some(&Need { at, range, more }) = needs.get(need).filter(|need| need.at <= life.start) {
+            need += 1;
+            close(held, &mut open, at);
+            most = most.max(count(held, range) + more);
+        }
+        if !life.var.known() {
+            break;
+        }
+        close(held, &mut open, life.start);
         while let Some(scope) = scopes.get(next).filter(|scope| scope.first <= life.start) {
             next += 1;
             open.push((scope.last, life.range, held[life.range as usize]));
         }
         held[life.range as usize] += 1;
-        let mut count = 0;
-        let mut range = life.range;
-        loop {
-            count += held[range as usize];
-            if ranges.ranges[range as usize].depth == 0 {
-                break;
-            }
-            range = ranges.ranges[range as usize].parent;
-        }
-        most = most.max(count);
+        most = most.max(count(held, life.range));
     }
     most
 }
 
 /// Blocks for the variables of one range whose life is short: up to `longest`
 /// others begin before it ends.
-fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
+fn stretches(own: &[Life], cuts: &[Cut], longest: usize, scopes: &mut Vec<Scope>) {
     let end = own.iter().map(|life| life.end).max().unwrap_or(OpId(0));
     // Those behind that begin before all above them have ended go along into
     // the block. For each: the first that does not, and where the block ends;
@@ -211,7 +298,7 @@ fn stretches(own: &[Life], longest: usize, scopes: &mut Vec<Scope>) {
         let (next, last) = along[at];
         // `local a, b = f()`: one statement goes into the block with all it declares.
         let whole = at.checked_sub(1).is_none_or(|above| own[above].start < first.start || !own[above].movable);
-        let fits = first.movable && whole && long[at] == long[next];
+        let fits = first.movable && whole && long[at] == long[next] && !cuts.iter().any(|cut| cut.parts(first, last));
         // What stands last in its block ends with it anyway.
         if fits && last < end {
             scopes.push(Scope { first: first.start, last });
@@ -262,7 +349,14 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     };
     let end = |block: BlockId| OpId(ir.block(block).ops.end - 1);
     for choice in &plan.choices {
-        cover(choice.head, end(choice.last), ranges.of[ir.op(choice.head).block.index()]);
+        let output = choice.output.index();
+        let mut last = end(choice.last);
+        // One without a variable is part of the statement that reads it.
+        let reader = operands.of[output].reader;
+        if reader.known() && !plan.variable[output].known() {
+            last = last.max(reader);
+        }
+        cover(choice.head, last, ranges.of[ir.op(choice.head).block.index()]);
     }
     for (at, range) in ranges.ranges.iter().enumerate().skip(1) {
         // The first operation of the statement, and the last of all its arms.
@@ -277,8 +371,8 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
         cover(first, last, range.parent);
     }
     for tail in &plan.tails {
-        let first = OpId(ir.block(tail.body).ops.start);
-        cover(first, end(BlockId(tail.join.0 - 1)), ranges.of[tail.body.index()]);
+        let from = if matches!(tail.how, How::Flag(_)) { tail.tail } else { tail.body };
+        cover(OpId(ir.block(from).ops.start), end(BlockId(tail.join.0 - 1)), ranges.of[tail.body.index()]);
     }
     let lift = |mut op: OpId, range: u32| {
         let mut inner = ranges.of[ir.op(op).block.index()];
@@ -340,6 +434,14 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
             life.end = life.end.max(lift(site.op, range));
         }
     }
+    // Outer ones come first. What began above the statement is there behind the rest.
+    for tail in &plan.tails {
+        let Some(Cut { range, first, .. }) = Cut::of(ir, ranges, tail) else { continue };
+        let last = end(BlockId(tail.join.0 - 1));
+        for life in lives.iter_mut().filter(|life| life.range == range && life.start < first && life.end >= first) {
+            life.end = life.end.max(last);
+        }
+    }
     lives
 }
 
@@ -355,9 +457,19 @@ mod tests {
     fn a_block_holds_all_that_begins_before_it_ends() {
         let mut scopes = Vec::new();
         let own = [life(0, 1, 90), life(1, 2, 5), life(2, 4, 8), life(3, 9, 9), life(4, 20, 30), life(5, 30, 40)];
-        stretches(&own, 4, &mut scopes);
+        stretches(&own, &[], 4, &mut scopes);
         let scopes: Vec<_> = scopes.iter().map(|scope| (scope.first.0, scope.last.0)).collect();
         assert_eq!(scopes, [(2, 8), (9, 9), (20, 40)]);
+    }
+
+    #[test]
+    fn no_block_begins_in_a_statement_and_ends_in_the_rest_a_flag_skips() {
+        let mut scopes = Vec::new();
+        let own = [life(0, 1, 90), life(1, 2, 3), life(2, 4, 12), life(3, 5, 6), life(4, 10, 11), life(5, 20, 30)];
+        let cut = Cut { range: 0, first: OpId(2), rest: OpId(10) };
+        stretches(&own, &[cut], 4, &mut scopes);
+        let scopes: Vec<_> = scopes.iter().map(|scope| (scope.first.0, scope.last.0)).collect();
+        assert_eq!(scopes, [(2, 3), (5, 6), (10, 11), (20, 30)]);
     }
 
     #[test]

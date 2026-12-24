@@ -20,6 +20,7 @@ mod combined_features;
 mod constructors_waiting_for_fields;
 mod continue_past_final_break;
 mod copies_of_variables;
+mod crowded_functions;
 mod deinline_budget;
 mod deinline_declared_prefix;
 mod deinline_declared_select;

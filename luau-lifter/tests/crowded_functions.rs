@@ -1,0 +1,44 @@
+//! Functions that had more variables, one after the other, than Luau has room
+//! for at once. Which of them stood in a block nothing tells; the output needs
+//! blocks of its own, and each has to end where a statement does.
+//!
+//! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls`
+//! with `-g0`.
+
+fn decompile(bytecode: &[u8]) -> String {
+    luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("fixture decompiles")
+}
+
+/// The block ended at the test inside the chosen argument, above the rest of
+/// the statement; what was left was a function without any expression in it.
+#[test]
+fn a_block_ends_behind_the_statement_whose_argument_is_chosen() {
+    let source = decompile(include_bytes!("fixtures/crowded_choice.luaubc"));
+    let block = "\t\tcell = object:set(if not flip then 3 else a):get(cell > 1 and held or -held)\n\tend\n";
+    assert!(source.contains(block), "{source}");
+}
+
+/// A block began in the statement in front of a rest that a flag skips and
+/// ended behind it: the script was refused.
+#[test]
+fn a_block_holds_a_rest_that_is_skipped_as_a_whole() {
+    decompile(include_bytes!("fixtures/crowded_rest.luaubc"));
+}
+
+/// 120 variables and a call of 100 arguments leave no room for the 60 above
+/// them. One number for the whole function said they did, and Luau refused the
+/// output: out of registers.
+#[test]
+fn a_long_call_counts_where_it_stands() {
+    let source = decompile(include_bytes!("fixtures/crowded_arguments.luaubc"));
+    assert!(source.contains("\tdo\n\t\tlocal q0 = f(0)\n"), "{source}");
+    assert!(source.contains("\tdo\n\t\tlocal p0 = f(0)\n"), "{source}");
+}
+
+/// With more than 128 registers taken Luau copies nothing. Calls left there
+/// were taken for a script in which it never does, and no call was put back.
+#[test]
+fn calls_left_for_want_of_registers_say_nothing() {
+    let source = decompile(include_bytes!("fixtures/crowded_calls.luaubc"));
+    assert!(source.contains("\tlist[i] = fn(text) -- inferred equivalent call\n"), "{source}");
+}
