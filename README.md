@@ -33,7 +33,7 @@ every script compiled with full debug info, to the engine of V2; that one is gon
 is the lifter for Lua 5.1.
 
 - None of 46,491 real scripts is refused, as with the Beta. In 9,000
-  of them 12,719 calls are back where the compiler had copied a function, from 12,525.
+  of them 12,723 calls are back where the compiler had copied a function, from 12,525.
 - Calls come back in stripped scripts too: a small function that nothing uses any more is one
   that Luau copied.
 - A short loop that `-O2` wrote out is a loop again: `for i = 0, 3 do buffer.writef32(buf, i * 4, list[i + 1]) end`.

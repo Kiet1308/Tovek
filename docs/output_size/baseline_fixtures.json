@@ -9,7 +9,7 @@
       "lines": 66
     },
     "residual/ReplicatedStorage/Part_Icles/Emit.luau": {
-      "bytes": 27011,
+      "bytes": 27138,
       "lines": 777
     },
     "residual/ReplicatedStorage/Shared/Information/Abilities.luau": {
@@ -17,7 +17,7 @@
       "lines": 98
     },
     "residual/ReplicatedStorage/Shared/TimeManager/MeshEmitter/init.luau": {
-      "bytes": 21563,
+      "bytes": 21655,
       "lines": 688
     },
     "residual/StarterPlayer/StarterCharacterScripts/Animate.client.luau": {
@@ -25,7 +25,7 @@
       "lines": 553
     },
     "residual/StarterPlayer/StarterPlayerScripts/PlayerModule/ControlModule/ClickToMoveController.luau": {
-      "bytes": 33279,
+      "bytes": 33378,
       "lines": 1168
     },
     "semantic/alias_iterators__O0.luau": {
@@ -1349,15 +1349,15 @@
       "lines": 20
     },
     "semantic/deinline_nested_and_adjacent_copies__O0.luau": {
-      "bytes": 819,
+      "bytes": 843,
       "lines": 36
     },
     "semantic/deinline_nested_and_adjacent_copies__O1.luau": {
-      "bytes": 819,
+      "bytes": 843,
       "lines": 36
     },
     "semantic/deinline_nested_and_adjacent_copies__O2.luau": {
-      "bytes": 1179,
+      "bytes": 1203,
       "lines": 37
     },
     "semantic/deinline_ordered_leading_reads__O0.luau": {
@@ -1541,15 +1541,15 @@
       "lines": 43
     },
     "semantic/deinline_select_with_truthy_arms__O0.luau": {
-      "bytes": 406,
+      "bytes": 420,
       "lines": 17
     },
     "semantic/deinline_select_with_truthy_arms__O1.luau": {
-      "bytes": 406,
+      "bytes": 420,
       "lines": 17
     },
     "semantic/deinline_select_with_truthy_arms__O2.luau": {
-      "bytes": 465,
+      "bytes": 479,
       "lines": 16
     },
     "semantic/deinline_specialization_outside_copies__O0.luau": {
@@ -2453,16 +2453,16 @@
       "lines": 350
     },
     "semantic/long_accumulation_chain__O0.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "semantic/long_accumulation_chain__O1.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "semantic/long_accumulation_chain__O2.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "semantic/long_bracket_prose_only__O0.luau": {
       "bytes": 405,
@@ -3157,8 +3157,8 @@
       "lines": 37
     },
     "semantic/readable_if_values__O2.luau": {
-      "bytes": 1158,
-      "lines": 36
+      "bytes": 1168,
+      "lines": 39
     },
     "semantic/rebuilt_call_keeps_literal_sharing__O0.luau": {
       "bytes": 800,
@@ -4033,7 +4033,7 @@
       "lines": 20
     },
     "semantic/typed_params__O2.luau": {
-      "bytes": 598,
+      "bytes": 597,
       "lines": 23
     },
     "semantic/ui_setlist_order__O0.luau": {
@@ -8213,11 +8213,11 @@
       "lines": 20
     },
     "v14/deinline_nested_and_adjacent_copies__O0.luau": {
-      "bytes": 819,
+      "bytes": 843,
       "lines": 36
     },
     "v14/deinline_nested_and_adjacent_copies__O0g0.luau": {
-      "bytes": 740,
+      "bytes": 764,
       "lines": 39
     },
     "v14/deinline_nested_and_adjacent_copies__O0g2.luau": {
@@ -8225,11 +8225,11 @@
       "lines": 36
     },
     "v14/deinline_nested_and_adjacent_copies__O1.luau": {
-      "bytes": 819,
+      "bytes": 843,
       "lines": 36
     },
     "v14/deinline_nested_and_adjacent_copies__O1g0.luau": {
-      "bytes": 740,
+      "bytes": 764,
       "lines": 39
     },
     "v14/deinline_nested_and_adjacent_copies__O1g2.luau": {
@@ -8237,11 +8237,11 @@
       "lines": 36
     },
     "v14/deinline_nested_and_adjacent_copies__O2.luau": {
-      "bytes": 1179,
+      "bytes": 1203,
       "lines": 37
     },
     "v14/deinline_nested_and_adjacent_copies__O2g0.luau": {
-      "bytes": 1099,
+      "bytes": 1123,
       "lines": 39
     },
     "v14/deinline_nested_and_adjacent_copies__O2g2.luau": {
@@ -8789,11 +8789,11 @@
       "lines": 45
     },
     "v14/deinline_select_with_truthy_arms__O0.luau": {
-      "bytes": 406,
+      "bytes": 420,
       "lines": 17
     },
     "v14/deinline_select_with_truthy_arms__O0g0.luau": {
-      "bytes": 410,
+      "bytes": 424,
       "lines": 19
     },
     "v14/deinline_select_with_truthy_arms__O0g2.luau": {
@@ -8801,11 +8801,11 @@
       "lines": 18
     },
     "v14/deinline_select_with_truthy_arms__O1.luau": {
-      "bytes": 406,
+      "bytes": 420,
       "lines": 17
     },
     "v14/deinline_select_with_truthy_arms__O1g0.luau": {
-      "bytes": 410,
+      "bytes": 424,
       "lines": 19
     },
     "v14/deinline_select_with_truthy_arms__O1g2.luau": {
@@ -8813,11 +8813,11 @@
       "lines": 18
     },
     "v14/deinline_select_with_truthy_arms__O2.luau": {
-      "bytes": 465,
+      "bytes": 479,
       "lines": 16
     },
     "v14/deinline_select_with_truthy_arms__O2g0.luau": {
-      "bytes": 438,
+      "bytes": 452,
       "lines": 17
     },
     "v14/deinline_select_with_truthy_arms__O2g2.luau": {
@@ -10133,27 +10133,27 @@
       "lines": 29
     },
     "v14/fastcall_alias_snapshot__O1.luau": {
-      "bytes": 616,
+      "bytes": 632,
       "lines": 29
     },
     "v14/fastcall_alias_snapshot__O1g0.luau": {
-      "bytes": 548,
+      "bytes": 556,
       "lines": 33
     },
     "v14/fastcall_alias_snapshot__O1g2.luau": {
-      "bytes": 692,
+      "bytes": 708,
       "lines": 29
     },
     "v14/fastcall_alias_snapshot__O2.luau": {
-      "bytes": 608,
+      "bytes": 624,
       "lines": 29
     },
     "v14/fastcall_alias_snapshot__O2g0.luau": {
-      "bytes": 540,
+      "bytes": 548,
       "lines": 33
     },
     "v14/fastcall_alias_snapshot__O2g2.luau": {
-      "bytes": 680,
+      "bytes": 696,
       "lines": 29
     },
     "v14/fastcall_argument_order__O0.luau": {
@@ -11525,8 +11525,8 @@
       "lines": 352
     },
     "v14/long_accumulation_chain__O0.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "v14/long_accumulation_chain__O0g0.luau": {
       "bytes": 12839,
@@ -11537,8 +11537,8 @@
       "lines": 3005
     },
     "v14/long_accumulation_chain__O1.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "v14/long_accumulation_chain__O1g0.luau": {
       "bytes": 12839,
@@ -11549,8 +11549,8 @@
       "lines": 3005
     },
     "v14/long_accumulation_chain__O2.luau": {
-      "bytes": 17300,
-      "lines": 754
+      "bytes": 20314,
+      "lines": 758
     },
     "v14/long_accumulation_chain__O2g0.luau": {
       "bytes": 12839,
@@ -11813,39 +11813,39 @@
       "lines": 35
     },
     "v14/loop_carried_cell_declared_before_loop__O0.luau": {
-      "bytes": 2500,
+      "bytes": 2508,
       "lines": 149
     },
     "v14/loop_carried_cell_declared_before_loop__O0g0.luau": {
-      "bytes": 2424,
+      "bytes": 2432,
       "lines": 181
     },
     "v14/loop_carried_cell_declared_before_loop__O0g2.luau": {
-      "bytes": 2547,
+      "bytes": 2555,
       "lines": 154
     },
     "v14/loop_carried_cell_declared_before_loop__O1.luau": {
-      "bytes": 2500,
+      "bytes": 2508,
       "lines": 149
     },
     "v14/loop_carried_cell_declared_before_loop__O1g0.luau": {
-      "bytes": 2424,
+      "bytes": 2432,
       "lines": 181
     },
     "v14/loop_carried_cell_declared_before_loop__O1g2.luau": {
-      "bytes": 2547,
+      "bytes": 2555,
       "lines": 154
     },
     "v14/loop_carried_cell_declared_before_loop__O2.luau": {
-      "bytes": 2500,
+      "bytes": 2508,
       "lines": 149
     },
     "v14/loop_carried_cell_declared_before_loop__O2g0.luau": {
-      "bytes": 2424,
+      "bytes": 2432,
       "lines": 181
     },
     "v14/loop_carried_cell_declared_before_loop__O2g2.luau": {
-      "bytes": 2547,
+      "bytes": 2555,
       "lines": 154
     },
     "v14/loop_exit_after_continue_and_break__O0.luau": {
@@ -12297,7 +12297,7 @@
       "lines": 53
     },
     "v14/naming_branch_consensus__O1g0.luau": {
-      "bytes": 1196,
+      "bytes": 1219,
       "lines": 75
     },
     "v14/naming_branch_consensus__O1g2.luau": {
@@ -12309,7 +12309,7 @@
       "lines": 53
     },
     "v14/naming_branch_consensus__O2g0.luau": {
-      "bytes": 1591,
+      "bytes": 1614,
       "lines": 75
     },
     "v14/naming_branch_consensus__O2g2.luau": {
@@ -13629,23 +13629,23 @@
       "lines": 37
     },
     "v14/readable_if_values__O1g0.luau": {
-      "bytes": 813,
-      "lines": 51
+      "bytes": 824,
+      "lines": 55
     },
     "v14/readable_if_values__O1g2.luau": {
       "bytes": 1018,
       "lines": 54
     },
     "v14/readable_if_values__O2.luau": {
-      "bytes": 1158,
-      "lines": 36
+      "bytes": 1168,
+      "lines": 39
     },
     "v14/readable_if_values__O2g0.luau": {
-      "bytes": 1005,
-      "lines": 51
+      "bytes": 1016,
+      "lines": 55
     },
     "v14/readable_if_values__O2g2.luau": {
-      "bytes": 1316,
+      "bytes": 1324,
       "lines": 54
     },
     "v14/rebuilt_call_keeps_literal_sharing__O0.luau": {
@@ -16241,39 +16241,39 @@
       "lines": 47
     },
     "v14/typed_params__O0.luau": {
-      "bytes": 579,
+      "bytes": 578,
       "lines": 20
     },
     "v14/typed_params__O0g0.luau": {
-      "bytes": 592,
+      "bytes": 591,
       "lines": 28
     },
     "v14/typed_params__O0g2.luau": {
-      "bytes": 542,
+      "bytes": 541,
       "lines": 21
     },
     "v14/typed_params__O1.luau": {
-      "bytes": 577,
+      "bytes": 576,
       "lines": 20
     },
     "v14/typed_params__O1g0.luau": {
-      "bytes": 590,
+      "bytes": 589,
       "lines": 28
     },
     "v14/typed_params__O1g2.luau": {
-      "bytes": 540,
+      "bytes": 539,
       "lines": 21
     },
     "v14/typed_params__O2.luau": {
-      "bytes": 598,
+      "bytes": 597,
       "lines": 23
     },
     "v14/typed_params__O2g0.luau": {
-      "bytes": 614,
+      "bytes": 613,
       "lines": 31
     },
     "v14/typed_params__O2g2.luau": {
-      "bytes": 611,
+      "bytes": 610,
       "lines": 30
     },
     "v14/ui_setlist_order__O0.luau": {
