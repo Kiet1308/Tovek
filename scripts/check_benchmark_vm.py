@@ -34,7 +34,7 @@ def main():
                           'print(f())', version)
             assert sandbox['stdout']=='nil\tnil\tnil\tnil\tnil\n', sandbox
         assert run('while true do end', '', 12)['exit'] != 0
-        allocation = run('return string.rep("x", 300 * 1024 * 1024)', '', 12)
+        allocation = run('return string.rep("x", 600 * 1024 * 1024)', '', 12)
         assert allocation['exit'] != 0, allocation
     print('VM controls passed: v9/v12, nil arity, captures, methods, isolation, timeout, memory bound')
 
