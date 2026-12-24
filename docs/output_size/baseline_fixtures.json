@@ -4036,6 +4036,18 @@
       "bytes": 598,
       "lines": 23
     },
+    "semantic/types_that_change_nothing__O0.luau": {
+      "bytes": 1632,
+      "lines": 71
+    },
+    "semantic/types_that_change_nothing__O1.luau": {
+      "bytes": 1630,
+      "lines": 71
+    },
+    "semantic/types_that_change_nothing__O2.luau": {
+      "bytes": 1706,
+      "lines": 71
+    },
     "semantic/ui_setlist_order__O0.luau": {
       "bytes": 1969,
       "lines": 86
@@ -16275,6 +16287,42 @@
     "v14/typed_params__O2g2.luau": {
       "bytes": 611,
       "lines": 30
+    },
+    "v14/types_that_change_nothing__O0.luau": {
+      "bytes": 1632,
+      "lines": 71
+    },
+    "v14/types_that_change_nothing__O0g0.luau": {
+      "bytes": 1615,
+      "lines": 74
+    },
+    "v14/types_that_change_nothing__O0g2.luau": {
+      "bytes": 1467,
+      "lines": 73
+    },
+    "v14/types_that_change_nothing__O1.luau": {
+      "bytes": 1630,
+      "lines": 71
+    },
+    "v14/types_that_change_nothing__O1g0.luau": {
+      "bytes": 1678,
+      "lines": 90
+    },
+    "v14/types_that_change_nothing__O1g2.luau": {
+      "bytes": 1452,
+      "lines": 72
+    },
+    "v14/types_that_change_nothing__O2.luau": {
+      "bytes": 1706,
+      "lines": 71
+    },
+    "v14/types_that_change_nothing__O2g0.luau": {
+      "bytes": 1754,
+      "lines": 90
+    },
+    "v14/types_that_change_nothing__O2g2.luau": {
+      "bytes": 1528,
+      "lines": 72
     },
     "v14/ui_setlist_order__O0.luau": {
       "bytes": 1969,
