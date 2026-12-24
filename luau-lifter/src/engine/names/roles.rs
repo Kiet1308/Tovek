@@ -293,7 +293,7 @@ impl Namer<'_> {
         let key = match self.is(other) {
             Is::Field { base, key } => match self.is(base) {
                 Is::Field { base, key } if self.global(base) == Some(w::Enum) => key,
-                _ if self.is_handle(base) => return None,
+                _ if self.is_handle(base) && !own::is_called(self, base, w::LocalPlayer) => return None,
                 _ => key,
             },
             Is::Method { name: w::GetAttribute, .. } => self.literal(self.argument(other, 0)?)?,
