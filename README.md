@@ -229,6 +229,17 @@ renaming `.lua` → `.luau`):
 luau-lifter decompile-folder ./dump ./out          # -e/--key 203 is the default for this mode
 ```
 
+`--threads N` says how many threads decompile. Files are read and written by threads of
+their own, since they mostly wait.
+
+On Windows most of that waiting is for Microsoft Defender. It looks at every script the
+first time somebody reads it, and at every source that is written: 1,458 scripts that were
+just dumped took 0.35 s, and 0.18 s once Defender knew them. The decompiler itself needs
+0.03 s of that on 24 threads. If you trust your dumps, keep them and the output in a folder
+that Defender leaves out (`Add-MpPreference -ExclusionPath D:\dumps` in a PowerShell run as
+administrator), or on a Dev Drive, where it looks at files later. Tovek never changes such
+settings.
+
 For repeated folder runs, add `--cache-dir ./tovek-cache`. The optional cache
 keys artifacts by the exact binary, bytecode, options and module naming context;
 it rebuilds path-specific metadata on each run. Keep the cache outside the input

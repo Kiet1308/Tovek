@@ -115,7 +115,7 @@ struct FolderArgs {
     /// client, 1 for bytecode as Luau makes it.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
-    /// Worker threads (0 = all logical CPUs).
+    /// Threads that decompile (0 = all logical CPUs). Files have their own.
     #[arg(short, long, default_value_t = 0)]
     threads: usize,
     /// Print one line per decompiled file.
@@ -164,7 +164,7 @@ struct ValidateArgs {
     /// client, 1 for bytecode as Luau makes it.
     #[arg(short, long, default_value_t = 203)]
     key: u8,
-    /// Worker threads (0 = all logical CPUs).
+    /// Threads that decompile (0 = all logical CPUs). Files have their own.
     #[arg(short, long, default_value_t = 0)]
     threads: usize,
     /// Print a timing line to stderr.
