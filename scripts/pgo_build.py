@@ -3,7 +3,7 @@
 
 The same `cargo build` runs twice: once with counters, where `examples/lab.rs`
 decompiles the fixtures of the tests; then with what was counted. On 1,500 real
-scripts, none of which it was trained on, the core takes 5% fewer cycles. All
+scripts, none of which it was trained on, the core takes 4% fewer cycles. All
 arguments go to cargo, as in
 
     python scripts/pgo_build.py --locked --release --target x86_64-pc-windows-msvc -p luau-lifter

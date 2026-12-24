@@ -465,6 +465,8 @@ cargo +nightly-2026-06-15 build --release --locked -p web-server -p luau-lifter
 The release profile is tuned for distribution: fat LTO, a single codegen unit, no debug
 info, and stripped symbols — maximum runtime speed and the smallest possible binary.
 Prebuilt binaries are attached to each [release](https://github.com/Kiet1308/Tovek/releases/latest).
+They are built by `scripts/pgo_build.py`, which takes the same arguments as `cargo build` and lays the
+code out for what the test fixtures use most: about 4% faster, and twice as long to build.
 
 ### Worker: build và cấu hình xác thực
 

@@ -137,6 +137,27 @@ So với `b798e5b`, thăm dò 7 samples: 1t +5,8%, 4t -0,7%. Xác nhận 51 samp
 | Xóa rồi tạo lại mọi file output (chống ghi xuyên symlink/hard link) | Chậm hơn 24% khi ghi đè một cây output có sẵn trên Windows (0,91 → 1,13 s, 24 luồng). Thay bằng `create_new`; file đã có mà không bị alias thì truncate tại chỗ, bằng tốc độ cũ | commit `9d39a89` |
 | Bỏ fsync từng file ở chế độ analysis (`--emit-upvalue-analysis`) | 1 luồng 31,8 → 25,1 s nhưng 24 luồng không đổi: nút thắt là metadata hệ thống file (temp + rename từng file) | v3_engine.md §9 |
 
+### Lõi mới của V3 (nhánh `v3-official`), 24/12/2026
+
+Đo trên 1.500 script game (11.284 hàm, 493.000 thao tác), một luồng, trong bộ nhớ, triệu chu kỳ, ít nhất của
+nhiều lượt xen kẽ; bản release cần 714. Chi phí theo thao tác lấy từ chạy từng lệnh một nên không phụ thuộc tải của máy.
+
+| Hướng | Kết quả đo |
+|---|---|
+| Arena, hay bất kỳ cách cấp phát nào khác | 0%: allocator rẻ nhất có thể (một luồng, danh sách theo cỡ, không kiểm tra gì) cho 752, mimalloc 748. Cả danh sách chỉ có 186.000 lần cấp phát |
+| Bỏ kiểm tra biên của **mọi** phép truy cập mảng (sửa mã trung gian) | -5% cho toàn bộ, nên không chỗ riêng lẻ nào đáng dùng `unsafe` |
+| Bỏ các luật gần như không bao giờ chạy | <3% là cận trên: mọi dòng quyết định một nhánh chạy tối đa 10 lần trên 46.491 script tốn 78 trong 2.816 chu kỳ mỗi thao tác, kể cả các `match` mà nhánh thường gặp cũng cần |
+| Bỏ 11 luật chỉ làm đẹp cùng lúc (tên học từ mã nguồn mở, tên qua lời gọi, chuỗi điều kiện xuống dòng, ...) | -3,2%, mà 6.321 trong 9.000 script đổi output. Không có luật nào đáng bỏ |
+| Không khôi phục lời gọi (`--no-deinline`) | Chậm hơn 13%: nhiều mã phải lập kế hoạch và in hơn |
+| Có PGO: thêm hot-cold-split, ext-tsp, ít inline ở chỗ nóng, không unroll, không đổi cmov thành nhánh, sắp hàm bằng lld | 0% (trong nhiễu ±1,5%) |
+| Gộp script trùng trong một lượt | Đã có. Phần còn lại (cùng nội dung, khác tên) là 2,3% số byte |
+| Chạy từng pass qua 8 đến 32 hàm một lượt thay vì từng hàm qua mọi pass | 1–3% ở khâu quyết định, 0,7–1,4% cho cả lõi: mã nằm ngoài cache giảm 87% nhưng gần như không tốn gì, còn số lần đoán nhánh sai (39 mỗi thao tác) không giảm. Từ 64 hàm trở lên thì chậm hơn |
+
+PGO nay có ích: -4% (768 → 737 triệu chu kỳ, 198 → 190 ms; hai bản giống hệt nhau lệch 0,4%) với toolchain đã ghim, -5% với
+1.99.1. Train chỉ trên các fixture trong repo; output giống từng byte trên cả 46.491 script. Chương trình lớn hơn (5,8 → 8,2 MB), build lâu gấp
+đôi. `release.yaml` dùng `scripts/pgo_build.py`. Phép đo trước đó ra gần 0% có thể vì profile không khớp: tên hàm trong profile chứa
+hash của feature và package, và một profile của bản build khác bị bỏ qua mà không báo gì.
+
 ## 6. Bẫy khi đo
 
 - **Chỉ so hai binary build cùng cấu hình.** Bản build incremental so với bản build
