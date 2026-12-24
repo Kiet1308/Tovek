@@ -7,6 +7,10 @@ use super::*;
 /// So many words may be written twice for one loop, and so many loops.
 const TWICE: usize = 160;
 const LOOPS: usize = 16;
+/// So often all blocks are looked at, once for each loop around them, and so
+/// many in any case.
+const DEEP: usize = 16;
+const FEW: usize = 1 << 16;
 
 /// The blocks of a loop, and those that something outside leads to.
 struct Tangle {
@@ -17,8 +21,9 @@ struct Tangle {
 impl Blocks<'_> {
     /// Give every loop one entry. None if that is too much code.
     pub(super) fn untangle(&mut self) -> Option<()> {
+        let mut left = FEW + DEEP * self.all.len();
         for _ in 0..LOOPS {
-            let Some(tangle) = self.tangle() else { return Some(()) };
+            let Some(tangle) = self.tangle(&mut left)? else { return Some(()) };
             self.enter_once(&tangle)?;
         }
         None
@@ -28,8 +33,8 @@ impl Blocks<'_> {
         self.ways(at).into_iter().filter(|&to| to != NONE)
     }
 
-    /// An outermost loop with more than one entry.
-    fn tangle(&self) -> Option<Tangle> {
+    /// An outermost loop with more than one entry. None if that takes too long.
+    fn tangle(&self, left: &mut usize) -> Option<Option<Tangle>> {
         let mut into: Vec<Vec<u32>> = vec![Vec::new(); self.all.len()];
         let mut reached = FxHashSet::from_iter([0]);
         let mut open = vec![0];
@@ -43,12 +48,13 @@ impl Blocks<'_> {
         }
         let mut regions = vec![reached];
         while let Some(region) = regions.pop() {
+            *left = left.checked_sub(region.len())?;
             for blocks in self.loops(&region) {
                 let mut entries: Vec<u32> =
                     blocks.iter().copied().filter(|&at| at == 0 || into[at as usize].iter().any(|from| !blocks.contains(from))).collect();
                 entries.sort_unstable();
                 if entries.len() > 1 {
-                    return Some(Tangle { blocks, entries });
+                    return Some(Some(Tangle { blocks, entries }));
                 }
                 // Without its first block only the loops inside are left.
                 let mut inside = blocks;
@@ -56,7 +62,7 @@ impl Blocks<'_> {
                 regions.push(inside);
             }
         }
-        None
+        Some(None)
     }
 
     /// The blocks of a region that all lead to each other.

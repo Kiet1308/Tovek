@@ -794,4 +794,18 @@ mod tests {
         assert!(lay(&code).is_some());
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
     }
+
+    /// The loops around a loop with two entries are looked at one by one.
+    #[test]
+    fn loops_nested_too_deep_keep_their_entries() {
+        let nested = |depth: usize| {
+            let test = |d| Word::ad(LOP_JUMPIF, 0, d);
+            let mut code = vec![Word::ad(LOP_LOADN, 1, 1); depth];
+            code.extend((1..=depth as i32).map(|at| test(-2 * at)));
+            code.extend([test(1), Word::ad(LOP_LOADN, 1, 1), Word::ad(LOP_LOADN, 1, 2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]);
+            lay(&code).is_some()
+        };
+        assert!(nested(200));
+        assert!(!nested(8000));
+    }
 }
