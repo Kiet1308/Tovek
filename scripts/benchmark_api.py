@@ -19,7 +19,7 @@ import tempfile
 import time
 
 from benchmark_v2 import peak_rss_reader
-from roadmap_v2 import sha256
+from roadmap_v2 import alone, sha256
 
 
 NAMED = {
@@ -231,7 +231,8 @@ def main():
         for group, threads in pairs:
             output = work / "output" / group
             command = [str(binaries["cli"]), "decompile-folder", str(inputs[group]), str(output),
-                       "--key", str(manifest["decode_key"]), "--threads", str(threads), "--strict-no-synthetic-control"]
+                       "--key", str(manifest["decode_key"]), "--threads", str(threads), "--strict-no-synthetic-control",
+                       *alone(binaries["cli"])]
             row = run_process(command, work / f"cli-{group}-{threads}-{index}.log", args.timeout, env)
             row.update(group=group, threads=threads, round=index, warmup=index == -1,
                        output_tree_hash=check_sources(output, groups[group]))

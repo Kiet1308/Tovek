@@ -20,7 +20,7 @@ import time
 
 from benchmark_api import check_sources, decoded_size, write_json
 from benchmark_v2 import peak_rss_reader
-from roadmap_v2 import sha256
+from roadmap_v2 import alone, sha256
 
 
 def cpu_reader(process):
@@ -170,7 +170,7 @@ def benchmark(args):
         tools[build] = dict(cli=str(cli), api=str(api), cli_sha256=sha256(cli), api_sha256=sha256(api))
         destination = work / build
         measure([cli, "decompile-folder", corpus, destination, "--key", str(args.key),
-                 "--threads", "1", "--strict-no-synthetic-control"], env, work / f"{build}.log", args.timeout)
+                 "--threads", "1", "--strict-no-synthetic-control", *alone(cli)], env, work / f"{build}.log", args.timeout)
         scripts = [dict(path=r["path"], input_sha256=r["input_sha256"], groups=["all"],
                         source_sha256=sha256((destination / r["path"]).with_suffix(".luau"))) for r in items]
         manifest = work / f"{build}.json"

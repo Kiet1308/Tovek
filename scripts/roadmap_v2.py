@@ -45,11 +45,21 @@ def checked(command, **kwargs):
     return result.stdout, elapsed
 
 
+def known(lifter, option):
+    """The option, if this lifter has it: older builds have less."""
+    told = subprocess.run([str(lifter), "decompile-folder", "--help"], capture_output=True, timeout=30).stdout
+    return [option] if option.encode() in told else []
+
+
 def own_names(lifter):
     """What keeps a lifter from taking names out of its table of public libraries:
-    measured on these very libraries, they would say nothing. Older builds have no table."""
-    told = subprocess.run([str(lifter), "decompile-folder", "--help"], capture_output=True, timeout=30).stdout
-    return ["--no-library-names"] if b"--no-library-names" in told else []
+    measured on these very libraries, they would say nothing."""
+    return known(lifter, "--no-library-names")
+
+
+def alone(lifter):
+    """What makes a folder run write every script as it is written on its own."""
+    return known(lifter, "--no-game-names")
 
 
 def observation(command, **kwargs):

@@ -74,6 +74,7 @@ def main():
         ('preserve_frames', ['--call-frames', 'preserve']),
         ('relax_frames', ['--call-frames', 'relaxed']),
         ('own_names', ['--no-library-names']),
+        ('alone', ['--no-game-names']),
     ]:
         first = run(label, flags=flags)
         again = run(label + '_warm', flags=flags)

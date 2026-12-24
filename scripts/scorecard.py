@@ -41,7 +41,7 @@ import sys
 import tempfile
 
 from bytecode_roundtrip import OP_INDEX, BytecodeError, parse_chunk
-from roadmap_v2 import own_names
+from roadmap_v2 import alone, own_names
 
 DEFAULT_SAMPLES = pathlib.Path("D:/Medal/v22-work/tmp/deinline-research")
 
@@ -285,7 +285,7 @@ def decompile(lifter: str, samples: pathlib.Path, index: list, out: pathlib.Path
             (scratch / "in").mkdir()
             for name in corpus:
                 shutil.copy(samples / "corpus" / name / "input.lua", scratch / "in" / f"{name}.lua")
-            report = [*own, *(["--stats-json", scratch / "corpus.json"] if with_stats else [])]
+            report = [*own, *alone(lifter), *(["--stats-json", scratch / "corpus.json"] if with_stats else [])]
             subprocess.run([lifter, "decompile-folder", scratch / "in", scratch / "out", "--key", "203", *report],
                            capture_output=True)
             if (scratch / "corpus.json").exists():
