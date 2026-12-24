@@ -328,8 +328,8 @@ impl<'a> Body<'_, 'a> {
             let mut at = 0;
             while at < states.len() && states.len() < 8 {
                 let to = usize::from(states[at]);
-                for (word, this) in blocks.code.iter().zip(uses).filter(|(word, this)| word.code == LOP_MOVE && this.writes.has(to)) {
-                    let _ = this;
+                let copies = blocks.code.iter().zip(uses).filter(|(word, this)| word.code == LOP_MOVE && this.writes.has(to));
+                for (word, _) in copies {
                     if !states.contains(&word.b) && !self.shared.has(word.b.into()) {
                         states.push(word.b);
                     }

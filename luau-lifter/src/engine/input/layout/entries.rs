@@ -50,8 +50,8 @@ impl Blocks<'_> {
         while let Some(region) = regions.pop() {
             *left = left.checked_sub(region.len())?;
             for blocks in self.loops(&region) {
-                let mut entries: Vec<u32> =
-                    blocks.iter().copied().filter(|&at| at == 0 || into[at as usize].iter().any(|from| !blocks.contains(from))).collect();
+                let from_outside = |at: u32| at == 0 || into[at as usize].iter().any(|from| !blocks.contains(from));
+                let mut entries: Vec<u32> = blocks.iter().copied().filter(|&at| from_outside(at)).collect();
                 entries.sort_unstable();
                 if entries.len() > 1 {
                     return Some(Some(Tangle { blocks, entries }));

@@ -55,7 +55,8 @@ impl Builder<'_, '_> {
         }
         told.sort_unstable();
         told.dedup();
-        let mut tags: Vec<(VarId, u8)> = told.iter().map(|&(value, tag)| (self.plan.variable[value], tag)).filter(|(var, _)| var.known()).collect();
+        let tagged = told.iter().map(|&(value, tag)| (self.plan.variable[value], tag));
+        let mut tags: Vec<(VarId, u8)> = tagged.filter(|(var, _)| var.known()).collect();
         tags.sort_unstable();
         tags.dedup();
         let known = |value: usize| (self.plan.variable[value], value);

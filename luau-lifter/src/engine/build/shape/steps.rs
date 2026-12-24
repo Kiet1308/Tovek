@@ -172,7 +172,7 @@ fn chain(tree: &Tree, block: List, until: Id, at: usize) -> Option<Chain> {
     let mut start = value(tree, tree.stmts[at])?;
     loop {
         match tree.expr(start) {
-            Expr::Binary { op, left, .. } if !matches!(op, Binary::Equal | Binary::NotEqual | Binary::Less | Binary::LessEqual | Binary::Greater | Binary::GreaterEqual) => {
+            Expr::Binary { op, left, .. } if op >= Binary::Concat => {
                 spine.push(start);
                 start = left;
             }
