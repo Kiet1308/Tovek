@@ -241,9 +241,9 @@ Decompile a whole folder in parallel. Each source goes to the place its script h
 luau-lifter decompile-folder ./dump ./out
 ```
 
-A script may be stored as bytecode, versions 3 to 14, or as base64 below comment lines
-that start with `--`, as UniversalSynSaveInstance writes it. What is in the file decides,
-not its name; a folder run looks at `.lua`, `.luac`, `.luauc` and `.bin` files. A file with
+A script may be stored as bytecode, versions 3 to 14, or as base64 in UTF-8 or UTF-16,
+below comment lines that start with `--`, as UniversalSynSaveInstance writes it. What is
+in the file decides, not its name; a folder run looks at `.lua`, `.luac`, `.luauc` and `.bin` files. A file with
 source text in it is refused as such, and a folder without any script ends with exit
 code 1.
 

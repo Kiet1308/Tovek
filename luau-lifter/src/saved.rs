@@ -27,6 +27,13 @@ fn is_bytecode(file: &[u8]) -> bool {
     file.iter().take(2).any(is_control)
 }
 
+/// A text in UTF-16, as PowerShell saves what a program prints, with one byte
+/// for each character. Base64 has none that needs two.
+fn narrow(file: &[u8]) -> Cow<'_, [u8]> {
+    let Some(wide) = file.strip_prefix(b"\xff\xfe") else { return file.into() };
+    wide.chunks(2).map(|pair| if let [byte, 0] = pair { *byte } else { b'?' }).collect()
+}
+
 /// A line is a comment only if it starts with the dashes.
 fn lines(file: &[u8]) -> impl Iterator<Item = &[u8]> {
     let text = file.strip_prefix(BYTE_ORDER_MARK).unwrap_or(file);
@@ -47,6 +54,10 @@ fn below_comments(file: &[u8]) -> &[u8] {
 /// What there is to decode in a file: the bytecode, or its base64 without the
 /// comment lines and any space. `scratch` takes what is not in one piece.
 pub fn payload<'a>(file: &'a [u8], scratch: &'a mut Vec<u8>) -> &'a [u8] {
+    if let Cow::Owned(text) = narrow(file) {
+        *scratch = payload(&text, &mut Vec::new()).to_vec();
+        return scratch;
+    }
     for raw in [file, below_comments(file)] {
         if is_bytecode(raw) {
             return raw;
@@ -91,6 +102,7 @@ pub fn bytecode<'a>(file: &[u8], payload: &'a [u8]) -> Result<Cow<'a, [u8]>, Str
 /// Base64 that was damaged has a strange character here and there, a program has
 /// them all over, but for one that is a single word.
 fn is_source(file: &[u8], payload: &[u8]) -> bool {
+    let file = &*narrow(file);
     let (mut strange, mut all) = (0, 0);
     for byte in lines(file).flatten() {
         all += 1;
@@ -125,6 +137,10 @@ mod tests {
         bytecode(file, payload(file, &mut Vec::new())).map(Cow::into_owned)
     }
 
+    fn utf16(text: &str) -> Vec<u8> {
+        [0xfeff].into_iter().chain(text.trim_start_matches('\u{feff}').encode_utf16()).flat_map(u16::to_le_bytes).collect()
+    }
+
     #[test]
     fn the_content_of_a_file_decides_what_it_is() {
         for version in [0, 3, 9, 10, 13, 14, 100] {
@@ -141,6 +157,7 @@ mod tests {
             assert_eq!(read(&bytes).as_ref(), Ok(&bytes));
             for text in texts {
                 assert_eq!(read(text.as_bytes()).as_ref(), Ok(&bytes), "{text:?}");
+                assert_eq!(read(&utf16(&text)).as_ref(), Ok(&bytes), "{text:?} in UTF-16");
             }
             // A version that is not known yet says so later.
             let later = [[15].as_slice(), &bytes].concat();
@@ -168,6 +185,7 @@ mod tests {
         let program = "local Bag = {}\n\nfunction Bag.new()\n\treturn Bag\nend\n\nreturn Bag\n";
         for source in [program, "do\n\tprint(1)\nend", "\n\nprint(1)", "\tf()", "return", "return 42", "return nil", "-- Empty\nreturn\n"] {
             assert_eq!(read(source.as_bytes()), Err(SOURCE.into()), "{source:?}");
+            assert_eq!(read(&utf16(source)), Err(SOURCE.into()), "{source:?} in UTF-16");
         }
         assert_eq!(read(BASE64_STANDARD.encode(program).as_bytes()), Err(SOURCE.into()));
     }
