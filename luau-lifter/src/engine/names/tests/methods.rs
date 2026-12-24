@@ -71,6 +71,12 @@ fn a_method_calls_and_is_called_with_a_colon() {
     // On something else, which has a function of that name as well.
     check_methods("local T = {} function T.play(p) p.x = 1 end Audio.Effects:play()", "");
     check("local T = {} function T.play(p) return p.x end Audio.Effects:play()", "functions self");
+    // A sound is stopped, and this table has a `Stop` for something else.
+    let sounds = "local T = {} function T.Restart(a) a:Stop() a:Play() end function T.Stop(a) x.find(a).Playing = false end";
+    check_methods(sounds, "");
+    check_methods("local T = {} function T.Restart(a) a:Stop() end function T.Stop(a) a.Playing = false end", "Restart Stop");
+    // What is some Instance is called that, and not `self`.
+    check("local T = {} function T.Clone(a, b) local c = a:Clone() c.Parent = b end", "functions instance parent clone");
     // It only passes the call on.
     check_methods("local T = {} function T.fade(p, x) return p:fade(x, 1) end", "");
     // Called with something else.

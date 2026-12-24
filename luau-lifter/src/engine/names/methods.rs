@@ -593,9 +593,16 @@ impl Script {
                 continue;
             }
             let (mut calls, mut shares) = (false, false);
+            // `sound:Stop() sound:Play()` is a sound, whatever the table calls its own `Stop`.
+            let instance = namer.like_an_instance(receiver)
+                || namer.census.uses(receiver).iter().any(|used| used.kind == Kind::Receiver && !self.is_marked(used.name, FUNCTION));
             for used in namer.census.uses(receiver).iter().filter(|used| MEMBERS & any(&[used.kind]) != 0) {
                 shares |= self.is_marked(used.name, OWN);
-                if used.kind == Kind::Receiver && used.name != definition.name && self.is_marked(used.name, FUNCTION) {
+                if used.kind == Kind::Receiver
+                    && used.name != definition.name
+                    && self.is_marked(used.name, FUNCTION)
+                    && !(instance && api::of_roblox(namer.text(used.name)))
+                {
                     self.mark(used.name, CALLED);
                     calls = true;
                 }
@@ -628,7 +635,8 @@ impl Script {
             if like_them && !namer.stands_apart(group[at].name) {
                 judged[at] = Receiver::Method;
             } else if reads && judged[at] == Receiver::Method && namer.tree.locals[receiver.index()].debug == 0 {
-                judged[at] = Receiver::Worked;
+                // `function Effects.fade(part)`: that it is some object says more than `self`.
+                judged[at] = if namer.like_an_instance(receiver) { Receiver::None } else { Receiver::Worked };
             }
         }
     }
