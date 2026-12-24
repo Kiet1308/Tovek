@@ -36,8 +36,8 @@ pub(crate) use input::validate_graph;
 #[doc(hidden)]
 pub use names::script_module_hint;
 pub(crate) use program::is_name;
-pub(crate) use request::forget_storage;
 pub use report::{EngineReport, HelperCalls, OwnedCalls, RestoredCalls, Route};
+pub(crate) use run::forget_storage;
 pub use schedule::BatchLimits;
 
 use crate::{DecompileArtifact, DecompileFailure, stats};

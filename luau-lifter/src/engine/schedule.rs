@@ -8,10 +8,10 @@ pub(crate) use jobs::requests;
 
 use rayon::prelude::*;
 use std::{
+    cell::Cell,
     cmp::Reverse,
-    panic::AssertUnwindSafe,
     sync::{
-        Condvar, Mutex, MutexGuard, PoisonError,
+        Mutex, MutexGuard, PoisonError,
         atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
@@ -46,6 +46,12 @@ impl Default for BatchLimits {
     }
 }
 
+thread_local! {
+    // Each request restores the scope it interrupted, including work stolen
+    // while executing another script's function queue.
+    static FILE_PRESSURE: Cell<usize> = const { Cell::new(1) };
+}
+
 /// Set by a program that decompiles one small script and is done: starting
 /// the threads of a pool would take longer than the script.
 static ALONE: AtomicBool = AtomicBool::new(false);
@@ -54,9 +60,22 @@ pub(crate) fn alone() {
     ALONE.store(true, Ordering::Relaxed);
 }
 
-/// So many words are worth one more thread. Planning them takes about 0.1 ms,
-/// some times as long as waking one.
+/// So many words are worth one more thread for the functions of a script.
+/// Planning them takes about 0.1 ms, some times as long as waking one.
 const WORDS_FOR_A_THREAD: usize = 1024;
+
+struct FileScope(usize);
+
+impl FileScope {
+    fn enter(remaining: usize) -> Self {
+        Self(FILE_PRESSURE.replace(remaining.max(1)))
+    }
+}
+impl Drop for FileScope {
+    fn drop(&mut self) {
+        FILE_PRESSURE.set(self.0);
+    }
+}
 
 fn fits(order: &[usize], sizes: &[usize], workers: usize, budget: usize) -> bool {
     // Check only the largest possible simultaneous set. Once it fits,
@@ -92,7 +111,10 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     order.sort_unstable_by_key(|&i| (Reverse(sizes[i]), i));
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
     if fits(&order, sizes, workers, budget) {
-        scatter(&order, workers, &mut results, work);
+        scatter(&order, workers, &mut results, |index, pending| {
+            let _scope = FileScope::enter(pending);
+            work(index)
+        });
     } else {
         admission::run(sizes, &mut results, workers, budget, work);
     }
@@ -106,91 +128,42 @@ pub(super) fn workers(functions: usize, words: usize) -> usize {
     if cfg!(target_arch = "wasm32") || worth < 2 || ALONE.load(Ordering::Relaxed) {
         return 1;
     }
-    worth.min(rayon::current_num_threads())
+    // While files wait each thread is worth more with one of its own, and all
+    // functions planned at once would have to be kept.
+    let capacity = rayon::current_num_threads();
+    if FILE_PRESSURE.get() >= capacity { 1 } else { capacity.min(worth) }
 }
 
-/// Things to do that idle threads begin with while this one goes on: see [`ahead`].
-pub(super) struct Ahead<T, R> {
-    steps: Mutex<Steps<T, R>>,
-    done: Condvar,
-}
-
-struct Steps<T, R> {
-    each: Vec<Step<T, R>>,
-    /// Those to begin with, the last one first.
-    order: Vec<usize>,
-}
-
-pub(super) enum Step<T, R> {
-    /// Nobody has begun with it.
-    Open(T),
-    Begun,
-    Done(R),
-    /// It was taken before, or came to nothing.
-    Gone,
-}
-
-impl<T, R> Ahead<T, R> {
-    /// What there is for `index`: its result, or what it is made from if no
-    /// other thread has begun with it.
-    pub fn take(&self, index: usize) -> Step<T, R> {
-        let mut steps = locked(&self.steps);
-        while matches!(steps.each[index], Step::Begun) {
-            steps = self.done.wait(steps).unwrap_or_else(PoisonError::into_inner);
-        }
-        std::mem::replace(&mut steps.each[index], Step::Gone)
-    }
-
-    fn begin(&self) -> Option<(usize, T)> {
-        let steps = &mut *locked(&self.steps);
-        while let Some(index) = steps.order.pop() {
-            match std::mem::replace(&mut steps.each[index], Step::Begun) {
-                Step::Open(input) => return Some((index, input)),
-                other => steps.each[index] = other,
-            }
-        }
-        None
-    }
-
-    fn work(&self, mut run: impl FnMut(usize, T) -> R) {
-        while let Some((index, input)) = self.begin() {
-            // Whoever needs what panics here does it again, and panics himself.
-            let done = std::panic::catch_unwind(AssertUnwindSafe(|| run(index, input)));
-            let panicked = done.is_err();
-            locked(&self.steps).each[index] = done.map_or(Step::Gone, Step::Done);
-            self.done.notify_all();
-            if panicked {
-                // What is left in the storage is no good for the next.
-                return;
-            }
-        }
-    }
-}
-
-/// `needs` everything in an order of its own, which nobody has to know before.
-/// Threads with nothing else to do run ahead of it, the heaviest first. On a
-/// pool that is busy all of it is left to the thread that needs it, and then no
-/// more than one result is there at a time. `W`: storage of one thread.
-pub(super) fn ahead<T: Send, R: Send, W: Default, O>(
+/// Process an owned set of functions in cost order while preserving the
+/// original occurrence number for stable local IDs and diagnostics.
+pub(super) fn functions<T: Send, R: Send>(
     inputs: Vec<T>,
-    workers: usize,
-    weight: impl Fn(usize) -> usize,
-    run: impl Fn(&mut W, usize, T) -> R + Sync,
-    needs: impl FnOnce(&Ahead<T, R>) -> O,
-) -> O {
-    let mut order: Vec<_> = (0..inputs.len()).collect();
-    order.sort_unstable_by_key(|&index| (weight(index), Reverse(index)));
-    let each = inputs.into_iter().map(Step::Open).collect();
-    let ahead = Ahead { steps: Mutex::new(Steps { each, order }), done: Condvar::new() };
-    rayon::in_place_scope(|scope| {
-        (1..workers).for_each(|_| scope.spawn(|_| {
-            let mut work = W::default();
-            ahead.work(|index, input| run(&mut work, index, input));
-        }));
-        let done = needs(&ahead);
-        locked(&ahead.steps).order.clear();
-        done
-    })
+    words: usize,
+    weight: impl Fn(&T) -> usize,
+    run: impl Fn((usize, T)) -> R + Sync,
+) -> Vec<R> {
+    let workers = workers(inputs.len(), words);
+    if workers <= 1 {
+        return inputs.into_iter().enumerate().map(run).collect();
+    }
+    let weights = inputs.iter().map(weight).collect::<Vec<_>>();
+    if weights.iter().filter(|&&n| n > 0).take(2).count() < 2 {
+        return inputs.into_iter().enumerate().map(run).collect();
+    }
+    let mut order = (0..inputs.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (Reverse(weights[i]), i));
+    let mut results: Vec<_> = (0..inputs.len()).map(|_| None).collect();
+    let inputs: Vec<_> = inputs
+        .into_iter()
+        .map(|input| Mutex::new(Some(input)))
+        .collect();
+    scatter(&order, workers, &mut results, |index, _| {
+        let task = locked(&inputs[index])
+            .take()
+            .expect("one owner per occurrence");
+        run((index, task))
+    });
+    finish(results)
 }
 
 /// A worker owns its completed items until the join. There is no global
@@ -199,7 +172,7 @@ fn scatter<R: Send>(
     order: &[usize],
     workers: usize,
     results: &mut [Option<R>],
-    work: &(impl Fn(usize) -> R + Sync),
+    work: impl Fn(usize, usize) -> R + Sync,
 ) {
     let cursor = AtomicUsize::new(0);
     let workers = workers.min(order.len());
@@ -210,7 +183,7 @@ fn scatter<R: Send>(
             loop {
                 let pos = cursor.fetch_add(1, Ordering::Relaxed);
                 let Some(&index) = order.get(pos) else { break };
-                done.push((index, work(index)));
+                done.push((index, work(index, order.len() - pos)));
             }
             done
         })
@@ -237,32 +210,33 @@ mod tests {
     use super::*;
 
     #[test]
-    fn what_is_done_ahead_comes_out_as_if_it_was_done_when_it_is_needed() {
-        let run = |done: &mut usize, index: usize, input: usize| {
-            *done += 1;
-            assert_ne!(input, 7, "somebody else does it again");
-            index * 100 + input
-        };
-        let script = |file: usize| {
-            ahead((0..40).collect(), 4, |index| index % 5, run, |ahead| {
-                let mut here = 0;
-                let needed = (0..40).rev().chain([3, 7]).map(|index| match ahead.take(index) {
-                    Step::Done(result) => result,
-                    Step::Open(input) if input != 7 => run(&mut here, index, input),
-                    _ => index * 100 + index + file,
-                });
-                needed.collect::<Vec<_>>()
+    fn nested_work_returns_in_input_order_under_pressure() {
+        let sizes = [17, 15, 10, 7, 5, 2, 2, 1, 0];
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(4)
+            .build()
+            .unwrap();
+        let result = pool.install(|| {
+            files(&sizes, 16, |i| {
+                functions(vec![1, 4, 2, 5], 4096, |&w| w, |(id, v)| (i, id, v))
             })
-        };
-        for threads in [1, 4] {
-            let pool = rayon::ThreadPoolBuilder::new().num_threads(threads).build().unwrap();
-            let files = pool.install(|| files(&[17, 15, 10, 7, 5, 2, 2, 1, 0], 16, script));
-            for (file, results) in files.iter().enumerate() {
-                let again = [303 + file, 707 + file];
-                let expected = (0..40).rev().map(|index| index * 101 + if index == 7 { file } else { 0 }).chain(again);
-                assert!(results.iter().copied().eq(expected), "{results:?}");
-            }
+        });
+        for (i, values) in result.iter().enumerate() {
+            assert_eq!(values, &[(i, 0, 1), (i, 1, 4), (i, 2, 2), (i, 3, 5)]);
         }
+    }
+
+    #[test]
+    fn a_script_gets_threads_by_its_size_and_none_while_files_wait() {
+        let pool = rayon::ThreadPoolBuilder::new().num_threads(4).build().unwrap();
+        pool.install(|| {
+            let all = [(9, 2047), (9, 2048), (1, 9000), (3, 9000), (9, 9000)];
+            assert_eq!(all.map(|(functions, words)| workers(functions, words)), [1, 2, 1, 3, 4]);
+            let _scope = FileScope::enter(3);
+            assert_eq!(workers(9, 9000), 4);
+            let _scope = FileScope::enter(4);
+            assert_eq!(workers(9, 900_000), 1);
+        });
     }
 
     #[test]

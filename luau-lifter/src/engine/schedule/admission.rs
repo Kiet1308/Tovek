@@ -2,7 +2,7 @@
 //! together. A worker never waits for bytes while holding its job. The
 //! next completion refills every slot for which a smaller job still fits.
 
-use super::{Mutex, Reverse, locked};
+use super::{FileScope, Mutex, Reverse, locked};
 use rayon::ScopeFifo;
 use std::collections::BTreeSet;
 
@@ -38,7 +38,7 @@ impl<'a, R> Queue<'a, R> {
         }
     }
 
-    fn take(&mut self) -> Option<usize> {
+    fn take(&mut self) -> Option<(usize, usize)> {
         if self.active == self.workers {
             return None;
         }
@@ -50,10 +50,15 @@ impl<'a, R> Queue<'a, R> {
             let remaining = self.budget.checked_sub(self.used)?;
             self.pending.range(..=(remaining, Reverse(0))).next_back()?
         };
+        let pending = if size > self.budget {
+            1
+        } else {
+            self.pending.len()
+        };
         self.pending.remove(&(size, Reverse(index)));
         self.used += size;
         self.active += 1;
-        Some(index)
+        Some((index, pending))
     }
 
     fn publish(&mut self, index: usize, result: R) {
@@ -70,11 +75,14 @@ fn fill<'scope, R: Send, F: Fn(usize) -> R + Sync>(
     work: &'scope F,
 ) {
     loop {
-        let Some(index) = locked(queue).take() else {
+        let Some((index, pending)) = locked(queue).take() else {
             return;
         };
         scope.spawn_fifo(move |scope| {
-            let result = work(index);
+            let result = {
+                let _scope = FileScope::enter(pending);
+                work(index)
+            };
             locked(queue).publish(index, result);
             fill(scope, queue, work);
         });
@@ -102,17 +110,17 @@ mod tests {
         let sizes = [8, 7, 3, 2, 1, 2];
         let mut result = [None; 6];
         let mut q = Queue::new(&sizes, &mut result, 4, 10);
-        assert_eq!(q.take().unwrap(), 0);
-        assert_eq!(q.take().unwrap(), 3);
+        assert_eq!(q.take().unwrap().0, 0);
+        assert_eq!(q.take().unwrap().0, 3);
         assert!(q.take().is_none());
         q.publish(3, 3);
-        assert_eq!(q.take().unwrap(), 5);
+        assert_eq!(q.take().unwrap().0, 5);
         q.publish(0, 0);
-        assert_eq!(q.take().unwrap(), 1);
-        assert_eq!(q.take().unwrap(), 4);
+        assert_eq!(q.take().unwrap().0, 1);
+        assert_eq!(q.take().unwrap().0, 4);
         assert_eq!(q.used, 10);
         q.publish(1, 1);
-        assert_eq!(q.take().unwrap(), 2);
+        assert_eq!(q.take().unwrap().0, 2);
     }
 
     #[test]
@@ -122,7 +130,7 @@ mod tests {
             let mut queue = Queue::new(sizes, &mut result, workers, limit);
             let mut active = Vec::new();
             for completion in done.iter().copied().map(Some).chain([None]) {
-                while let Some(id) = queue.take() {
+                while let Some((id, _)) = queue.take() {
                     assert!(active.len() < workers);
                     assert!(!active.contains(&id) && queue.results[id].is_none());
                     active.push(id);

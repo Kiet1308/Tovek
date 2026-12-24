@@ -5,7 +5,7 @@ use super::{
     EngineReport, Libraries, Limits, Request, budget,
     input::{Input, VerifiedChunk},
     report::Route,
-    run::{self, Settings, Stop, Workspace},
+    run::{self, Settings, Stop},
 };
 use crate::{
     DecompileArtifact, DecompileDiagnostic, DecompileFailure,
@@ -13,25 +13,6 @@ use crate::{
     stats,
     upvalue_analysis::RawUpvalueAnalysis,
 };
-use std::cell::RefCell;
-
-thread_local! { static WORK: RefCell<Option<Box<Workspace>>> = RefCell::default(); }
-
-/// The storage a thread keeps is as large as its largest script needs, some
-/// 200 bytes for a word. That of a larger one than this is given back: few are,
-/// and with many threads it would add up.
-const KEPT_WORDS: usize = 16 << 10;
-
-/// See [`crate::forget_storage`].
-pub(crate) fn forget_storage() {
-    WORK.set(None);
-}
-
-fn give_back(work: Box<Workspace>, words: usize) {
-    if words <= KEPT_WORDS {
-        WORK.set(Some(work));
-    }
-}
 
 /// A script that was read, if anybody did so already.
 type Prepared<'a> = Option<Result<Input<'a>, DecompileFailure>>;
@@ -83,12 +64,9 @@ pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepare
         Begun::Message(source) => return Ok(source),
         Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
-    let words = facts.expansion.words;
-    // Taken, not borrowed: what a panic leaves behind is no good for the next.
-    let mut work = WORK.take().unwrap_or_default();
-    let done = run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work));
-    give_back(work, words);
-    done.map_err(refusal)
+    run::with_storage(facts.expansion.words, |work| {
+        run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, work))
+    }).map_err(refusal)
 }
 
 pub(super) fn run<'a>(
@@ -105,14 +83,13 @@ pub(super) fn run<'a>(
         Begun::Message(source) => return Ok(DecompileArtifact { source, upvalue_analysis: None }),
         Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
-    let words = facts.expansion.words;
     if let Some(report) = report.as_deref_mut() {
         report.attempts = 1;
     }
-    let mut work = WORK.take().unwrap_or_default();
     let brief = options.compact_annotations;
-    let done = run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, &mut work));
-    give_back(work, words);
+    let done = run::with_storage(facts.expansion.words, |work| {
+        run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, work))
+    });
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
             report.functions = vec![Route::refused(&chunk, proto, fault.pc, fault.reason)];

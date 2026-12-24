@@ -8,7 +8,7 @@ use super::{
     CallFrames, build, calls, check, decide, input::{self, Guarded}, names, print,
     program::{self, Facts, Program},
     report::{Origins, Seen},
-    schedule::{self, Step},
+    schedule,
     ssa::{self, Asks, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
     stages::{Stage, timed},
     tree::{FnId, Local, Tree},
@@ -60,6 +60,34 @@ struct Planner {
     values: ssa::Workspace,
     plans: decide::Workspace,
     proofs: check::Workspace,
+}
+
+thread_local! {
+    /// For the functions of a large script.
+    static PLANNER: std::cell::RefCell<Planner> = std::cell::RefCell::default();
+    static WORK: std::cell::RefCell<Option<Box<Workspace>>> = std::cell::RefCell::default();
+}
+
+/// The storage a thread keeps is as large as its largest script needs, some
+/// 200 bytes for a word. That of a larger one than this is given back: few are,
+/// and with many threads it would add up.
+const KEPT_WORDS: usize = 16 << 10;
+
+/// `work` with the storage of this thread, on a script of so many words.
+pub(in crate::engine) fn with_storage<T>(words: usize, work: impl FnOnce(&mut Workspace) -> T) -> T {
+    // Taken, not borrowed: what a panic leaves behind is no good for the next.
+    let mut storage = WORK.take().unwrap_or_default();
+    let done = work(&mut storage);
+    if words <= KEPT_WORDS {
+        WORK.set(Some(storage));
+    }
+    done
+}
+
+/// See [`crate::forget_storage`].
+pub(crate) fn forget_storage() {
+    WORK.set(None);
+    PLANNER.set(Planner::default());
 }
 
 /// A function as far as it goes without the ones around it. Both are large, so
@@ -353,50 +381,42 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
     let calls = Calls::new(program, recovered);
     let functions = &program.chunk.functions;
     let words = functions.iter().map(|function| function.instructions.len()).sum();
+    // Functions know nothing of each other up to here, so those of a large
+    // script are planned side by side.
+    let mut ahead = Vec::new();
+    if schedule::workers(functions.len(), words) > 1 {
+        let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
+        ahead = schedule::functions(built.drain(..).enumerate().collect(), words, weight, |(_, (id, built))| {
+            PLANNER.with_borrow_mut(|planner| Some(planner.plan(program, ProtoId(id as u32), &calls, built)))
+        });
+    }
     build.begin(program, settings.no_nan, &mut tree);
-    let mut write_all = |ahead: &mut dyn FnMut(usize) -> Step<Option<Built>, _>| {
-        let mut at = 0;
-        while at < tree.functions.len() || build.lost(program, &mut tree) {
-            let proto = ProtoId(tree.functions[at].proto);
-            let refused = |fault: Fault| {
-                if fault.reason == ssa::ASKS { Stop::Asks(kept(program, &calls)) } else { Stop::Refused(proto, fault) }
-            };
-            let mut planned = match ahead(proto.index()) {
-                Step::Done(planned) => planned,
-                Step::Open(built) => planner.plan(program, proto, &calls, built),
-                // One made at two places is written at both.
-                Step::Gone | Step::Begun => planner.plan(program, proto, &calls, None),
-            }.map_err(refused)?;
-            let first = Local(tree.locals.len() as u32);
-            let mut write = |(ir, plan): &(Box<Ir>, Box<decide::Plan>), tree: &mut Tree| {
-                timed(Stage::Build, || build::function(program, ir, plan, FnId(at as u32), tree, build))
-            };
-            if let Err(fault) = write(&planned, &mut tree) {
-                if planned.0.restored.is_empty() {
-                    return Err(refused(fault));
-                }
-                planner.recycle(planned);
-                planned = planner.plain(program, proto, &calls).map_err(refused)?;
-                write(&planned, &mut tree).map_err(refused)?;
-            }
-            if let Some(origins) = origins.as_deref_mut() {
-                origins.functions.push((first, Local(tree.locals.len() as u32)));
-                trace(&planned.0, &planned.1, first, origins);
+    let mut at = 0;
+    while at < tree.functions.len() || build.lost(program, &mut tree) {
+        let proto = ProtoId(tree.functions[at].proto);
+        let refused = |fault: Fault| if fault.reason == ssa::ASKS { Stop::Asks(kept(program, &calls)) } else { Stop::Refused(proto, fault) };
+        // One made at two places is written at both.
+        let planned = ahead.get_mut(proto.index()).and_then(Option::take);
+        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
+        let mut planned = planned.map_err(refused)?;
+        let first = Local(tree.locals.len() as u32);
+        let mut write = |(ir, plan): &(Box<Ir>, Box<decide::Plan>), tree: &mut Tree| {
+            timed(Stage::Build, || build::function(program, ir, plan, FnId(at as u32), tree, build))
+        };
+        if let Err(fault) = write(&planned, &mut tree) {
+            if planned.0.restored.is_empty() {
+                return Err(refused(fault));
             }
             planner.recycle(planned);
-            at += 1;
+            planned = planner.plain(program, proto, &calls).map_err(refused)?;
+            write(&planned, &mut tree).map_err(refused)?;
         }
-        Ok(())
-    };
-    // Functions know nothing of each other until they are written, so those of
-    // a large script are planned ahead.
-    let workers = schedule::workers(functions.len(), words);
-    if workers > 1 {
-        let weight = |id: usize| functions[id].instructions.len();
-        let plan = |planner: &mut Planner, id, built| planner.plan(program, ProtoId(id as u32), &calls, built);
-        schedule::ahead(built, workers, weight, plan, |ahead| write_all(&mut |id| ahead.take(id)))?;
-    } else {
-        write_all(&mut |id| Step::Open(built[id].take()))?;
+        if let Some(origins) = origins.as_deref_mut() {
+            origins.functions.push((first, Local(tree.locals.len() as u32)));
+            trace(&planned.0, &planned.1, first, origins);
+        }
+        planner.recycle(planned);
+        at += 1;
     }
     build.finish(program, &mut tree);
     // Names and text are found by recursion.
