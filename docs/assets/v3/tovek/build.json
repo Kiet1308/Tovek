@@ -1,8 +1,8 @@
 {
   "version": "V3",
-  "commit": "db7e97cc",
-  "sha256": "4b5777ef895498db9a452b50cc627d1d552f631d23d75ab719d850e2a4f526c2",
-  "bytes": 2170015,
-  "gzip_bytes": 893531,
-  "bytes_before_wasm_opt": 4016436
+  "commit": "79da43e7",
+  "sha256": "d392eabf66a8b35c90824d7f0f469279618132e021152c362a700f1889b3358b",
+  "bytes": 2170032,
+  "gzip_bytes": 893528,
+  "bytes_before_wasm_opt": 4016464
 }
