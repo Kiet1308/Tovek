@@ -42,6 +42,8 @@ pub(super) enum Place {
     Alone,
     /// Beside another operand of arithmetic, where a part of a turn reads well.
     Operand,
+    /// In the brackets of a key, which names something and counts nothing.
+    Key,
     /// Taken for its bits.
     Mask,
 }
@@ -174,6 +176,8 @@ fn angle(number: f64, operand: bool) -> Spelled {
 // ---- fractions
 
 const MAX_DENOMINATOR: u64 = 1000;
+/// Where the numerator is one: `1 / 4500`. No other number is among so few by chance.
+const MAX_PARTS: f64 = 1e6;
 const MAX_NUMERATOR: u64 = 1 << 31;
 /// A decimal of fewer digits reads as well as any fraction.
 const MIN_DIGITS: usize = 10;
@@ -254,11 +258,12 @@ fn fractions(numbers: &[f64]) -> FxHashMap<u64, (u64, u64)> {
 }
 
 fn lowest(number: f64) -> Option<Fraction> {
-    let range = 1.0 / MAX_DENOMINATOR as f64..MAX_NUMERATOR as f64;
+    let range = 1.0 / MAX_PARTS..MAX_NUMERATOR as f64;
     if !range.contains(&number) || is_whole(number) || is_short(number) {
         return None;
     }
-    let (p, q) = convergent(number)?;
+    let parts = (1.0 / number).round();
+    let (p, q) = if 1.0 / parts == number { (1, parts as u64) } else { convergent(number)? };
     let mut buffer = ryu::Buffer::new();
     let decimal = buffer.format_finite(number);
     let digits =
@@ -279,7 +284,10 @@ fn lowest(number: f64) -> Option<Fraction> {
 /// it is a convergent of the continued fraction, and so close that the next one
 /// has a larger denominator than is looked for: only the last one can be it.
 fn convergent(number: f64) -> Option<(u64, u64)> {
-    // number = mantissa / 2^shift; in range, 22 <= shift <= 62.
+    if number < 1.0 / MAX_DENOMINATOR as f64 {
+        return None;
+    }
+    // number = mantissa / 2^shift, with 22 <= shift <= 62.
     let bits = number.to_bits();
     let mantissa = (bits & ((1 << 52) - 1)) | (1 << 52);
     let shift = 1075 - (bits >> 52) as u32;

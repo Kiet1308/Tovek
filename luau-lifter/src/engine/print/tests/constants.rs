@@ -70,7 +70,7 @@ fn computed(text: &str) -> f64 {
             return f64::INFINITY;
         }
         let end = text.find([' ', ')']).unwrap_or(text.len());
-        let number = text[..end].parse().expect("a number");
+        let number = text[..end].replace('_', "").parse().expect("a number");
         *text = &text[end..];
         number
     }
@@ -106,6 +106,14 @@ fn bits(count: usize) -> impl Iterator<Item = u64> {
         state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
         state ^ state >> 31
     })
+}
+
+impl Build {
+    fn vector(&self, parts: [f64; 4]) -> Id {
+        let at = self.0.borrow().tree.vectors.len() as u32;
+        self.0.borrow_mut().tree.vectors.push(parts);
+        self.add(Expr::Vector(at))
+    }
 }
 
 /// The text of every value, printed as one list.
@@ -148,6 +156,7 @@ fn numbers_read_back_to_the_same_bits() {
     ];
     numbers.extend(bits(4000).map(f64::from_bits));
     numbers.extend(bits(4000).map(|bits| (bits as i64 >> (bits % 60)) as f64));
+    numbers.extend(bits(4000).map(|bits| (bits as i64 >> 14 >> (bits % 50)) as f64 * 1000.0));
     let shown = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &Spelling::default());
     for (&number, shown) in numbers.iter().zip(&shown) {
         assert!(same(computed(shown), number), "{number:?}: {shown}");
@@ -161,6 +170,53 @@ fn numbers_read_back_to_the_same_bits() {
     let whole = [0, 5, -42, 9007199254740993, i64::MAX, i64::MIN];
     let shown = texts(|b| whole.iter().map(|&number| b.add(Expr::Integer(number))).collect(), &Spelling::default());
     assert_eq!(shown, ["0i", "5i", "-42i", "9007199254740993i", "9223372036854775807i", "0x8000000000000000i"]);
+}
+
+#[test]
+fn amounts_of_thousands_are_grouped() {
+    let shown = |number: f64| value(|b| b.number(number));
+    for (number, text) in [
+        (99000.0, "99000"),
+        (100000.0, "100_000"),
+        (1234000.0, "1_234_000"),
+        (1250000.0, "1_250_000"),
+        (1234567.0, "1234567"),
+        (1234500.0, "1234500"),
+        (-500000.0, "-500_000"),
+        (-1e6, "-1_000_000"),
+        (999999999999000.0, "999_999_999_999_000"),
+        (1e15, "1000000000000000"),
+        // Not a time: it takes ten digits, and these are too early and too late.
+        (1299999000.0, "1_299_999_000"),
+        (1300000000.0, "1300000000"),
+        (1735689000.0, "1735689000"),
+        (2200000000.0, "2200000000"),
+        (2200001000.0, "2_200_001_000"),
+        // Six digits, but behind the point.
+        (100000.5, "100000.5"),
+    ] {
+        assert_eq!(shown(number), text);
+    }
+    assert_eq!(value(|b| b.add(Expr::Integer(100000))), "100000i");
+    // A key or an id is no amount, and neither is a mask.
+    let large = |b: &Build| b.number(5e6);
+    assert_eq!(value(|b| b.index(b.global("t"), large(b))), "t[5000000]");
+    assert_eq!(value(|b| b.index(b.global("t"), b.binary(b.global("x"), Binary::Add, large(b)))), "t[x + 5_000_000]");
+    let entry = |b: &Build| b.items(&[Item { key: Key::Value(large(b)), value: large(b), line: 0 }]);
+    assert_eq!(value(entry), "{ [5000000] = 5_000_000 }");
+    let (id, amount) = ("5000000", "5_000_000");
+    for (name, text) in [("AssetId", id), ("ID", id), ("Id", id), ("Price", amount), ("Bid", amount)] {
+        assert_eq!(value(|b| b.record(&[(name, large(b))])), format!("{{ {name} = {text} }}"));
+        let stored = program(|b| vec![b.assign(&[b.path(&format!("a.{name}"))], &[large(b)])]);
+        assert_eq!(stored, format!("a.{name} = {text}"));
+    }
+    let call = |b: &Build, number: f64| b.call(b.path("bit32.band"), &[b.global("x"), b.number(number)]);
+    let shown = texts(
+        |b| vec![call(b, 1048575.0), call(b, 1e10)],
+        &Spelling::new(false, Constructor::Create, true, &[]),
+    );
+    assert_eq!(shown, ["bit32.band(x, 0xFFFFF)", "bit32.band(x, 10000000000)"]);
+    assert_eq!(value(|b| call(b, 1e6)), "bit32.band(x, 1_000_000)");
 }
 
 #[test]
@@ -324,6 +380,7 @@ fn spelled_numbers_give_the_same_bits() {
     numbers.extend(
         bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()),
     );
+    numbers.extend(bits(2000).map(|bits| 1.0 / (bits >> 40 & 0xFFFFF) as f64).filter(|number| number.is_finite()));
     for math in [true, false] {
         let spelling = Spelling::new(math, Constructor::Create, false, &numbers);
         let alone = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &spelling);
@@ -375,6 +432,19 @@ fn fractions_take_the_denominator_the_source_had() {
     assert_eq!(alone(0.35), "0.35");
     assert_eq!(alone(1000.0 / 1001.0), "0.999000999000999");
     assert_eq!(alone(f64::from(0.1f32)), "0.10000000149011612");
+    // One part of many, but not two, and not where the decimal is short.
+    assert_eq!(alone(1.0 / 1300.0), "1 / 1300");
+    assert_eq!(alone(-1.0 / 4500.0), "-1 / 4500");
+    assert_eq!(alone(1.0 / 347500.0), "1 / 347500");
+    assert_eq!(alone(1.0 / 375000.0), "1 / 375_000");
+    assert_eq!(alone(1.0 / 999999.0), "1 / 999999");
+    assert_eq!(alone(1.0 / 1000001.0), "9.99999000001e-7");
+    assert_eq!(alone(2.0 / 4501.0), "0.00044434570095534326");
+    assert_eq!(alone(f64::from_bits((1.0f64 / 4500.0).to_bits() + 1)), "0.00022222222222222226");
+    assert_eq!(alone(1.0 / 4096.0), "0.000244140625");
+    assert_eq!(alone(1e-6), "1e-6");
+    // Other fractions of the program keep theirs.
+    assert_eq!(over(&[1.0 / 4500.0, 1.0 / 9000.0, 8.0 / 11.0], 8.0 / 11.0), "8 / 11");
 }
 
 /// A spelling is an expression: it groups, and a line may go on behind it.
@@ -441,13 +511,7 @@ fn the_bits_a_library_takes_are_hexadecimal() {
 #[test]
 fn vectors_are_made_by_the_constructor_of_their_host() {
     let shown = |parts: [f64; 4], vector: Constructor, math: bool| {
-        let spelling = Spelling::new(math, vector, false, &[]);
-        let vector = |b: &Build| {
-            b.0.borrow_mut().tree.vectors.push(parts);
-            let count = b.0.borrow().tree.vectors.len() as u32;
-            b.add(Expr::Vector(count - 1))
-        };
-        texts(|b| vec![vector(b), b.binary(b.global("x"), Binary::Pow, vector(b))], &spelling).remove(0)
+        texts(|b| vec![b.vector(parts)], &Spelling::new(math, vector, false, &[])).remove(0)
     };
     use Constructor::*;
     assert_eq!(shown([0.1, 1.0, -0.0, 0.0], Create, false), "vector.create(0.1, 1, -0)");
@@ -457,6 +521,55 @@ fn vectors_are_made_by_the_constructor_of_their_host() {
     // The compiler folds the sign of a whole vector into its parts.
     assert_eq!(shown([-0.0, -10.0, -0.0, 0.0], Vector3, false), "-Vector3.new(0, 10, 0)");
     assert_eq!(shown([-1.0, -10.0, -3.0, 0.0], Vector3, false), "Vector3.new(-1, -10, -3)");
-    assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10000000000, 16777216)");
+    assert_eq!(shown([1e-7, 1e10, 16777216.0, 0.0], Vector3, false), "Vector3.new(1e-7, 10_000_000_000, 16777216)");
     assert_eq!(shown([f64::NAN, 1.0, 2.0, 0.0], Vector3, false), "Vector3.new(-(0 / 0), 1, 2)");
+}
+
+#[test]
+fn a_vector_the_library_names_has_that_name() {
+    let vector3 = Spelling::new(false, Constructor::Vector3, false, &[]);
+    let shown = |build: &dyn Fn(&Build) -> Id| texts(|b| vec![build(b)], &vector3).remove(0);
+    for (parts, name) in [
+        ([0.0, 0.0, 0.0], "zero"),
+        ([1.0, 1.0, 1.0], "one"),
+        ([1.0, 0.0, 0.0], "xAxis"),
+        ([0.0, 1.0, 0.0], "yAxis"),
+        ([0.0, 0.0, 1.0], "zAxis"),
+    ] {
+        let [x, y, z] = parts;
+        let name = format!("Vector3.{name}");
+        assert_eq!(shown(&|b| b.vector([x, y, z, 0.0])), name);
+        assert_eq!(value(|b| b.vector([x, y, z, 0.0])), format!("vector.create({x}, {y}, {z})"));
+        assert_eq!(shown(&|b| b.vector([x, y, z, 1.0])), format!("vector.create({x}, {y}, {z}, 1)"));
+        // Where a name stands a path does, and a call.
+        assert_eq!(shown(&|b| b.field(b.vector([x, y, z, 0.0]), "X")), format!("{name}.X"));
+        assert_eq!(shown(&|b| b.method(b.vector([x, y, z, 0.0]), "Dot", &[b.global("up")])), format!("{name}:Dot(up)"));
+        assert_eq!(shown(&|b| b.call(b.global("f"), &[b.vector([x, y, z, 0.0])])), format!("f({name})"));
+        assert_eq!(shown(&|b| b.binary(b.vector([x, y, z, 0.0]), Binary::Mul, b.global("x"))), format!("{name} * x"));
+        // `-0` is another number.
+        for at in 0..3 {
+            let mut parts = [x, y, z, 0.0];
+            parts[at] = if parts[at] == 0.0 { -0.0 } else { -1.0 };
+            let [x, y, z, _] = parts;
+            assert_eq!(shown(&|b| b.vector(parts)), format!("Vector3.new({x}, {y}, {z})"));
+        }
+        // The sign of the whole one was folded into every part.
+        let negative = |b: &Build| b.vector([-x, -y, -z, 0.0]);
+        if name == "Vector3.one" {
+            assert_eq!(shown(&negative), "Vector3.new(-1, -1, -1)");
+            continue;
+        }
+        assert_eq!(shown(&negative), format!("-{name}"));
+        assert_eq!(shown(&|b| b.field(negative(b), "X")), format!("(-{name}).X"));
+        assert_eq!(shown(&|b| b.binary(b.global("x"), Binary::Sub, negative(b))), format!("x - -{name}"));
+        assert_eq!(shown(&|b| b.unary(Unary::Minus, negative(b))), format!("-(-{name})"));
+    }
+    assert_eq!(shown(&|b| b.field(b.vector([4.0, 1.0, 2.0, 0.0]), "X")), "Vector3.new(4, 1, 2).X");
+    // The name may be called, as the bracket of the constructor.
+    let b = Build::default();
+    let body = [
+        b.assign(&[b.global("x")], &[b.vector([0.0; 4])]),
+        b.run(b.call(b.or(&[b.global("f"), b.global("g")]), &[])),
+    ];
+    assert_eq!(b.spelled(&body, &vector3), "x = Vector3.zero;\n(f or g)()");
 }

@@ -7,6 +7,16 @@ use crate::engine::program::{EACH, all_bytes, is_name};
 /// Shorter strings are not worth breaking.
 const LONG_BINARY: usize = 256;
 
+/// The vectors that `Vector3` has names for. The compiler of a game folds a name
+/// as it does the constructor, so the bytecode says nothing of which it was.
+const NAMED: [([f64; 3], &str); 5] = [
+    ([0.0, 0.0, 0.0], "Vector3.zero"),
+    ([1.0, 1.0, 1.0], "Vector3.one"),
+    ([1.0, 0.0, 0.0], "Vector3.xAxis"),
+    ([0.0, 1.0, 0.0], "Vector3.yAxis"),
+    ([0.0, 0.0, 1.0], "Vector3.zAxis"),
+];
+
 /// Adds a word that lies in `around`. Most are short: so many bytes are copied
 /// always, and what stands behind the word falls off again. A copy that asks
 /// for the size takes three times as long, as no two in a row are alike.
@@ -216,13 +226,21 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
 
     pub(super) fn number(&mut self, number: f64, place: Place) {
         if place != Place::Mask && is_whole(number) {
-            return decimal(&mut self.out, number);
+            // What stands behind `assetId = ` is no amount either.
+            let amount = is_round(number)
+                && place != Place::Key
+                && ![b"Id = ", b"ID = "].iter().any(|name| self.out.ends_with(*name));
+            return if amount { thousands(&mut self.out, number) } else { decimal(&mut self.out, number) };
         }
         let sign = if number.is_sign_negative() { "-" } else { "" };
         match self.spelling.of(number, place) {
             Spelled::Decimal => decimal(&mut self.out, number),
             Spelled::Hexadecimal => self.put(&format!("0x{:X}", number as u64)),
-            Spelled::Fraction(p, q) => self.product(p, " / ", q),
+            Spelled::Fraction(p, q) => {
+                self.number(p, Place::Alone);
+                self.put(" / ");
+                self.number(q, Place::Alone);
+            }
             Spelled::Pi => self.put(if sign.is_empty() { "math.pi" } else { "-math.pi" }),
             Spelled::Huge => self.put(if sign.is_empty() { "math.huge" } else { "-math.huge" }),
             Spelled::Turns(turns) => {
@@ -242,12 +260,6 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
         }
     }
 
-    fn product(&mut self, left: f64, operator: &str, right: f64) {
-        decimal(&mut self.out, left);
-        self.put(operator);
-        decimal(&mut self.out, right);
-    }
-
     pub(super) fn integer(&mut self, number: i64) {
         // The magnitude of the least one is no decimal token.
         if number == i64::MIN {
@@ -264,15 +276,22 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             self.byte(b'-');
             parts = parts.map(|part| -part);
         }
-        self.put(match self.spelling.vector {
-            Constructor::Vector3 if count == 3 => "Vector3.new(",
-            _ => "vector.create(",
-        });
+        let vector3 = self.spelling.vector == Constructor::Vector3 && count == 3;
+        // Bit for bit: `-0` is no `0`.
+        let same = |named: &[f64; 3]| named.iter().zip(&parts).all(|(named, part)| named.to_bits() == part.to_bits());
+        if let Some((_, name)) = NAMED.iter().find(|(named, _)| vector3 && same(named)) {
+            return self.put(name);
+        }
+        self.put(if vector3 { "Vector3.new(" } else { "vector.create(" });
         for (at, &part) in parts[..count].iter().enumerate() {
             if at != 0 {
                 self.put(", ");
             }
-            if part.is_infinite() { self.number(part, Place::Alone) } else { decimal(&mut self.out, part) }
+            if part.is_infinite() || is_whole(part) {
+                self.number(part, Place::Alone);
+            } else {
+                decimal(&mut self.out, part);
+            }
         }
         self.byte(b')');
     }
@@ -285,6 +304,28 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             && parts[3] == 0.0
             && parts[..3].iter().all(|part| part.is_sign_negative() && !part.is_nan())
             && parts[..3].contains(&0.0)
+    }
+}
+
+/// Whether a whole number is an amount of thousands. With other digits at its end
+/// it is most often an id, and between these two of ten digits a time.
+fn is_round(number: f64) -> bool {
+    let number = number.abs();
+    (1e5..1e15).contains(&number) && number as u64 % 1000 == 0 && !(1.3e9..=2.2e9).contains(&number)
+}
+
+/// `2_500_000`.
+fn thousands(out: &mut Vec<u8>, number: f64) {
+    if number < 0.0 {
+        out.push(b'-');
+    }
+    let mut buffer = itoa::Buffer::new();
+    let digits = buffer.format(number.abs() as u64).as_bytes();
+    let (first, others) = digits.split_at((digits.len() - 1) % 3 + 1);
+    out.extend_from_slice(first);
+    for three in others.chunks(3) {
+        out.push(b'_');
+        out.extend_from_slice(three);
     }
 }
 
