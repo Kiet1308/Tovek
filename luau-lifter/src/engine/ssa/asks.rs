@@ -135,6 +135,7 @@ impl Builder<'_, '_> {
             },
             (_, [Some(_)]) => true,
             (LOP_JUMPIF | LOP_JUMPIFNOT, _) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, true),
+            (_, [None]) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, false),
             (code, [None]) => {
                 before.known() && self.is_told(test, before, &mut search.above) || code == LOP_JUMPXEQKN && self.is_state(first, search)
             }

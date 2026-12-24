@@ -20,6 +20,7 @@ mod select;
 mod shape;
 mod store;
 mod table;
+mod types;
 mod value;
 
 use super::{decide::*, program::Program, ssa::*, tree::*};
@@ -418,6 +419,7 @@ impl Builder<'_, '_> {
         if !self.program.proto(self.ir.proto()).typed {
             return;
         }
+        self.annotate();
         let types = self.program.function(self.ir.proto()).type_info.as_ref();
         let first = self.program.chunk.string_table.len();
         for typed in types.iter().flat_map(|types| &types.local_types).filter(|typed| typed.end_pc > typed.start_pc) {

@@ -386,7 +386,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         for at in range.clone() {
             let Stmt::Declare { names, .. } = self.tree.stmts[at] else { unreachable!("joined as names") };
             self.comma(at != range.start);
-            self.local(self.tree.bindings[names.start as usize], Role::Declaration);
+            self.declaration(self.tree.bindings[names.start as usize]);
         }
     }
 
@@ -658,7 +658,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             match taker {
                 Taker::Declared(local) => {
                     p.put("local ");
-                    p.local(local, Role::Declaration);
+                    p.declaration(local);
                     p.put(" = ");
                 }
                 Taker::Stored(target) => {
@@ -675,7 +675,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         let outer = std::mem::take(&mut self.at.next);
         if let Taker::Declared(local) = taker {
             self.put("local ");
-            self.local(local, Role::Declaration);
+            self.declaration(local);
             self.newline();
             self.indent();
         }
@@ -924,6 +924,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             if SEEN {
                 spans.push(start..self.out.len());
             }
+            self.annotation(self.tree.locals[name.index()].annotation);
         }
         if bare { Ok(()) } else { self.stored(names.len(), values, &spans) }
     }
@@ -1177,6 +1178,11 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         self.indent();
         self.parameters_end(function);
         Ok(())
+    }
+
+    fn declaration(&mut self, local: Local) {
+        self.local(local, Role::Declaration);
+        self.annotation(self.tree.locals[local.index()].annotation);
     }
 
     fn parameter(&mut self, local: Local) {

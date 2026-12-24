@@ -390,3 +390,13 @@ fn a_result_only_closures_read_is_that_of_a_call() {
         assert!(source.contains("\tif not p2 then\n\t\tp2 = "), "{source}");
     }
 }
+
+/// Nobody writes a loop into a function that nothing calls, so the one other
+/// loop like it is a copy, though no line or name tells. Built with
+/// `luau-compile --binary -O2 -g0`.
+#[test]
+fn a_loop_in_a_function_nothing_calls_was_copied() {
+    let bytecode = include_bytes!("fixtures/helper_of_one_loop.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\tlocal result = fn(a, b) -- inferred equivalent call\n"), "{source}");
+}

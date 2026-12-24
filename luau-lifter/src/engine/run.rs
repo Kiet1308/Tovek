@@ -356,8 +356,8 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
-    let vector3 = !tree.vectors.is_empty() && program.key == 203 && program.is_library(b"Vector3");
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, reasons };
+    let vector3 = !tree.vectors.is_empty() && program.is_game() && program.is_library(b"Vector3");
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, game: program.is_game(), reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());

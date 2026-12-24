@@ -540,7 +540,7 @@ mod tests {
         let kept: Vec<Kept> = (0..chunk.functions.len()).map(all).collect();
         assert!(settle(&mut chunk, &kept).is_empty());
         let mut before = settle(&mut chunk, &[]);
-        assert_eq!(before.len(), 5);
+        assert_eq!(before.len(), 6);
         let settled = chunk.functions[0].instructions.clone();
         exchange(&mut chunk, &mut before);
         assert!(chunk.functions[0].instructions.len() > settled.len());

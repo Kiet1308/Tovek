@@ -577,6 +577,8 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let Some(side) = self.raw(id).filter(|_| unread == Some(true)) else { return false };
         let steps = (0..side.ir.ops.len() as u32).map(|op| match side.ir.op(OpId(op)) {
             Op { form: Form::Dead, .. } => 0,
+            // A loop is one, whatever it asks for.
+            Op { code: LOP_JUMPBACK, .. } => 1,
             Op { effect: Effect::Control, writes, .. } => u32::from(writes.is_empty() && side.ir.op(OpId(op)).reads.len() == 2),
             Op { code: LOP_MOVE | LOP_LOADK | LOP_LOADN | LOP_LOADB | LOP_LOADNIL | LOP_GETUPVAL, .. } => 0,
             _ => 1,
