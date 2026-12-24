@@ -410,6 +410,15 @@ fn what_a_copy_gives_back_may_be_read_by_nothing_behind_it() {
     assert!(source.contains("\twhile true do\n\t\tp3 = get() == 3 -- inferred equivalent call\n\tend\n"), "{source}");
 }
 
+/// The same without a loop around it: only closures read the variable it goes into.
+#[test]
+fn what_a_copy_gives_back_may_be_kept_for_closures_alone() {
+    let bytecode = include_bytes!("fixtures/copy_for_a_variable_closures_keep.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("return fn(), a -- inferred equivalent call\n"), "{source}");
+    assert!(source.ends_with("\nc = fn2() -- inferred equivalent call"), "{source}");
+}
+
 /// Luau makes the table of `x = { .. }` elsewhere and moves it. One that is made in
 /// a variable closures share comes from the code of a function, and they see it
 /// before it is full: no constructor does that. Built with `luau-compile --binary

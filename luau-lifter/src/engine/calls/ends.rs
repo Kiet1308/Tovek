@@ -740,7 +740,8 @@ impl Results {
         // `f(), nil` is as likely as a second result. A loop takes three.
         let ir = &compare.caller.ir;
         let looped = || {
-            let reader = ir.ops.get(ir.value(value).reader.index());
+            // None if only closures read it.
+            let reader = ir.values.get(value.index()).and_then(|value| ir.ops.get(value.reader.index()));
             reader.is_some_and(|op| matches!(op.code, LOP_FORGPREP | LOP_FORGPREP_NEXT | LOP_FORGPREP_INEXT))
         };
         // On the line of the `return`, and not of what stands before, it is
