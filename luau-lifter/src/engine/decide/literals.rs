@@ -238,6 +238,12 @@ impl Table {
             unsure |= last;
             last = !is_something(program, ir, stored);
         }
+        // A constructor has as many places for a list as it lists `[1] = a`,
+        // `[2] = b`. For more of them stores further down sized a `{}`, and a
+        // place that was there from the start counts in `#` behind a hole.
+        if program.optimized && (sizes.places() as f64) < array {
+            return 0;
+        }
         // Of the two the literal reads better, unless functions stand in it, or
         // it needs a name in brackets to be the same table.
         let bracketed = unsure && sizes.listed == 0;
@@ -303,7 +309,11 @@ impl Sizes {
     }
 
     fn hashed(self) -> usize {
-        if self.other { self.count } else { self.count - self.listed }
+        self.count - self.places()
+    }
+
+    fn places(self) -> usize {
+        if self.other { 0 } else { self.listed }
     }
 }
 
