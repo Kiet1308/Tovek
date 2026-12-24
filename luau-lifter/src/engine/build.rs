@@ -369,8 +369,8 @@ impl Builder<'_, '_> {
                 }
             }
         }
-        for &Named { pc, .. } in ir.called {
-            let made = ir.op(ir.by_pc[pc.index()]);
+        for (&Named { pc, .. }, made) in ir.named() {
+            let made = ir.op(made);
             if !made.closure.known()
                 && let Some(var) = plan.variable.get(made.writes.start as usize).filter(|var| var.known())
             {

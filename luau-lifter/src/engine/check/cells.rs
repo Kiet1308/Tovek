@@ -64,8 +64,7 @@ impl Checker<'_, '_> {
         }
         // A call put back in a function inside names this one, whenever it runs.
         // A variable is shared because something stores in it.
-        for &Named { pc, .. } in self.ir.called {
-            let made = self.ir.by_pc[pc.index()];
+        for (_, made) in self.ir.named() {
             let var = self.plan.variable[self.ir.op(made).writes.start as usize];
             if self.work.vars.get(var.index()).is_none_or(|known| known.values != 1 || known.shared != NONE) {
                 return self.fault(made, "a function that is called by a name it does not keep");

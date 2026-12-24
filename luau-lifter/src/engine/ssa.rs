@@ -609,6 +609,13 @@ impl<'a> Ir<'a> {
         ProtoId(self.proto)
     }
 
+    /// The operations that make [`Self::called`]. Code nothing leads to makes
+    /// none, also where Luau put a copy there.
+    pub fn named(&self) -> impl Iterator<Item = (&Named, OpId)> {
+        let made = self.called.iter().map(|named| (named, self.by_pc[named.pc.index()]));
+        made.filter(|&(_, made)| self.block(self.op(made).block).live)
+    }
+
     /// The line an operation starts on, 0 if unknown.
     /// The line of an operation, 0 if nothing tells: without lines, and where a
     /// function was copied, whose lines the copy has.

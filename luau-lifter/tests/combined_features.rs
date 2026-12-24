@@ -233,6 +233,14 @@ fn a_function_in_dead_code_has_no_value() {
     assert!(source.starts_with("print(pcall(function() end))"), "{source}");
 }
 
+/// -O2 -g1. Behind the endless loop Luau copied `counter`, with the function in
+/// there whose calls were copied as well. Nothing leads to that copy either.
+#[test]
+fn a_copy_in_dead_code_makes_no_function() {
+    let source = output(include_bytes!("fixtures/combined_copy_in_dead_code.luaubc"));
+    assert_eq!(source.matches("-- inferred equivalent call").count(), 2, "{source}");
+}
+
 /// -O2 -g0. Luau makes the table right in `list`, before it reads that for the
 /// first item, so the table holds itself. Nobody can have given it a metatable
 /// by then, and storing the item is the same.

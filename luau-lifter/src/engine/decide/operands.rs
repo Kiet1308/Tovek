@@ -91,8 +91,8 @@ impl Operands {
                 self.of[value.index()].captured = true;
             }
         }
-        for &Named { pc, .. } in ir.called {
-            let made = &mut self.of[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
+        for (_, made) in ir.named() {
+            let made = &mut self.of[ir.op(made).writes.start as usize];
             made.captured = true;
             made.uses += 1;
         }

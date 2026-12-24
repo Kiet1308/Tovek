@@ -330,8 +330,8 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     }
     // One that calls put back name in the functions inside can be called by
     // every closure made behind it.
-    for &Named { pc, .. } in ir.called.iter().filter(|named| !named.here) {
-        let var = plan.variable[ir.op(ir.by_pc[pc.index()]).writes.start as usize];
+    for (_, made) in ir.named().filter(|(named, _)| !named.here) {
+        let var = plan.variable[ir.op(made).writes.start as usize];
         let range = lives.get(var.index()).map_or(0, |life| life.range);
         let inside = |site: &&Site| ranges.encloses(range, ranges.of[ir.op(site.op).block.index()]);
         if let (Some(life), Some(site)) = (lives.get_mut(var.index()), ir.closures.iter().rev().find(inside)) {
