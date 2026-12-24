@@ -586,6 +586,7 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
         ("function M.f(a) return x:IsKeyDown(a) end", "keyCode"),
+        ("function f(a) return a == game.Players.LocalPlayer.UserId end", "userId"),
         ("local function f(a, b) return random:NextNumber(a, b) end f()", "f min max"),
         ("x:Observe({ \"Event\", \"GateOpen\" }, function(a) if a then f() end end)", "gateOpen"),
         ("x.observeTag(\"Gate\", function(a) if a then f() end end)", "flag"),
@@ -977,6 +978,8 @@ fn what_cannot_be_self() {
     // A method inside that uses the outer object.
     check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
     check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "functions self p");
+    // Another thing has a method of that name.
+    check_methods("local S = game:GetService(\"StarterGui\") function shared.SetCore(a) S:SetCore(\"A\", 1) f(a) end", "");
     // No colon can stand before a computed place, nor in a table.
     check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
     check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
