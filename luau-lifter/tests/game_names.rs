@@ -59,12 +59,14 @@ fn only_one_class_with_a_name_of_its_own_says_anything() {
     // The same class at another place, and one that has only one of the methods.
     assert_eq!(turret_of("Turret.lua", &[("Old/Turret.lua", TURRET), ("Crane.lua", CRANE)]), "turret");
     assert_eq!(turret_of("Turret.lua", &[("Cannon.lua", TURRET)]), "object");
-    for file in ["Turret v1.2.lua", "Turret.Old.lua", "ModuleScript.lua", "turret.lua", "TURRET.lua", "Object.lua", "Game.lua"] {
+    for file in ["Turret v1.2.lua", "Turret.Old.lua", "ModuleScript.lua", "turret.lua", "TURRET.lua", "Object.lua", "Game.lua", "Encode.lua",
+        "GetTurret.lua"] {
         assert_eq!(turret_of(file, &[]), "object", "{file}");
     }
     assert_eq!(turret_of("BaseTurret.lua", &[]), "turret");
     assert_eq!(turret_of("AbstractTurret.lua", &[("Turret.lua", CRANE)]), "abstractTurret");
     assert_eq!(turret_of("Turrets.lua", &[]), "turret");
+    assert_eq!(turret_of("Lock.lua", &[]), "lock");
     assert_eq!(turret_of("TurretUtils.lua", &[]), "object");
     // The class itself.
     let own = together(&[("Turret.lua", TURRET), ("Turret.lua", BATTERY)]);

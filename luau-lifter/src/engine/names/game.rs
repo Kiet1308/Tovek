@@ -166,7 +166,7 @@ pub(super) fn objects(namer: &mut Namer<'_>, game: &Game) {
             }
         }
         let Some(class) = game.class(&methods[..count]) else { continue };
-        if namer.file.and_then(script_module_hint).as_deref() == Some(class) {
+        if namer.pool.is_deed(class) || namer.file.and_then(script_module_hint).as_deref() == Some(class) {
             continue;
         }
         let class = namer.pool.word(game.without_prefix(class));

@@ -34,6 +34,14 @@ impl Pool {
         Callee { name, verb, whole, rest }
     }
 
+    /// Whether a name says what is done, like `Encode` and `CreateButton`, and
+    /// not what does it. Verbs that are nouns too, `lock` or `request`, do not.
+    pub fn is_deed(&self, name: &str) -> bool {
+        matches!(self.callee(name).verb, w::apply | w::calculate | w::compress | w::compute | w::convert | w::create | w::decode
+            | w::decompress | w::deserialize | w::encode | w::ensure | w::fetch | w::find | w::generate | w::get | w::make | w::merge
+            | w::normalize | w::parse | w::remove | w::resolve | w::serialize | w::set | w::validate)
+    }
+
     /// The word of the vocabulary a verb is, whatever its first letter.
     pub fn verb(&self, verb: &str) -> Word {
         let mut small = [0; 24];
