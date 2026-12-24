@@ -154,7 +154,12 @@ vocabulary! {
     findLast, forEach, each, some, every, any, all, flatMap, filterMap, partition, Filter, Map, ForEach, Each, Some,
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
     playSound, assetIds, title, caption, suffix, prefix, price, visible, handler, userdata, ColorSequence,
-    NumberSequence,
+    NumberSequence, Rate, Drag, AssemblyCenterOfMass, Width0, Width1, CurveSize0, CurveSize1, beam, C0, C1, joint,
+    Shadows, Acceleration, Brightness, EmissionDirection, Lifetime, LightEmission, LightInfluence, RotSpeed, Speed,
+    Squash, Texture, TimeScale, VelocityInheritance, VelocitySpread, ZOffset, WindAffectsDrag, Shape, ShapeStyle,
+    ShapeInOut, ShapePartial, FlipbookMode, FlipbookFramerate, FlipbookStartRandom, Attachment0, Attachment1,
+    FaceCamera, Segments, TextureLength, TextureMode, TextureSpeed, Part0, Part1, Active, Transform, MaxVelocity,
+    CurrentAngle, DesiredAngle, Range, Face,
     vector2, vector3, udim, done, changed, black, white, yellow, length, dict, functions, proxy, invokeServer, bits, difference, ratio, product, response, entry, maxDistance, counts,
     ARG, Arg, DATA, INDEX, ITEM, Index, Item, KEY, Key, RESULT, Result, TYPE, Type, VAL, VALUE, Val, arg, val,
 }

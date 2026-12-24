@@ -83,6 +83,7 @@ fn field(name: Word) -> u32 {
             w::X | w::x => AXIS_X,
             w::Y | w::y => AXIS_Y,
             w::Z | w::z => AXIS_Z,
+            name if api::of_effect(name) => EFFECT,
             _ => 0,
         }
     }
@@ -116,6 +117,10 @@ const BLUE: u32 = 1 << 21;
 const AXIS_X: u32 = 1 << 22;
 const AXIS_Y: u32 = 1 << 23;
 const AXIS_Z: u32 = 1 << 24;
+/// Emitters, beams, joints and lights have it.
+const EFFECT: u32 = 1 << 25;
+/// What every Instance or thing on a screen may have.
+const OF_INSTANCE: u32 = ONLY_INSTANCE | PARENT | PROPERTY | CFRAME | PLACED | SCREEN;
 
 /// Everything the uses of one variable say of the kind of thing it is.
 #[derive(Default)]
@@ -131,8 +136,10 @@ struct Shape {
     defaults: u8,
     instance: bool,
     string: bool,
-    /// Has a method no Instance, string or value type of Roblox has.
+    /// Has a method no Instance, string or value type of Roblox has; or one
+    /// that only one class has.
     object: bool,
+    special: bool,
     called: bool,
     written: bool,
     indexed: bool,
@@ -148,6 +155,8 @@ struct Shape {
     axes: bool,
     /// All its fields have names like those of an Instance.
     titled: bool,
+    /// It has a field no emitter, beam, joint or light has.
+    custom: bool,
     /// Most of what is read of it need not be there.
     optional: bool,
     /// Added to a field, and whether that counts time.
@@ -363,7 +372,8 @@ impl Namer<'_> {
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
         let (mut optional, mut read, mut texts) = (0, 0, 0);
-        let mut owners = Agreed::Unseen;
+        // Whose members it has, and whether all of them could be of a table too.
+        let (mut owners, mut common) = (Agreed::Unseen, true);
         let (mut parent, mut like, mut one_of) = (false, Agreed::Unseen, Agreed::Unseen);
         for &used in self.census.uses(local) {
             match used.kind {
@@ -387,11 +397,13 @@ impl Namer<'_> {
                 Kind::Field | Kind::FieldSet => {
                     let name = self.text(used.name);
                     let titled = self.pool.is(name, CAPITALIZED);
+                    let field = field(name);
                     if titled && let Some(owner) = api::owner(name) {
                         owners.note(owner);
+                        common &= api::is_common(name);
                     }
+                    shape.custom |= field & (OF_INSTANCE | EFFECT) == 0;
                     shape.titled &= titled;
-                    let field = field(name);
                     shape.fields |= field;
                     shape.axes &= field & (AXIS_X | AXIS_Y | AXIS_Z) != 0;
                     shape.different.note(used.name);
@@ -455,13 +467,21 @@ impl Namer<'_> {
                 Kind::Receiver => {
                     let first = self.arguments(used.node).first().copied();
                     let name = self.text(used.name);
-                    if let Some(owner) = api::owner(name) {
+                    let owner = api::owner(name);
+                    if let Some(owner) = owner {
                         owners.note(owner);
+                        common &= api::is_common(name);
                     }
                     let kinds = api::kinds(name);
                     shape.instance |= kinds & api::OF_INSTANCE != 0;
                     shape.string |= kinds & api::OF_STRING != 0;
-                    shape.object |= kinds == 0;
+                    if kinds == 0 {
+                        // Scripts write remotes of their own.
+                        match owner {
+                            None | Some(w::remoteEvent | w::remoteFunction) => shape.object = true,
+                            Some(_) => shape.special = true,
+                        }
+                    }
                     match name {
                         w::IsA => classes.extend(first.and_then(|first| self.literal(first))),
                         w::New if first.is_some_and(|first| self.literal(first).is_some()) => best.offer(w::scope, 50),
@@ -541,15 +561,26 @@ impl Namer<'_> {
         if mixed {
             best.own = told;
         }
-        if let Some(owner) = owners.on()
-            && !mixed
-            && !shape.object
-            && !self.holds_table(local)
-        {
+        let owner = owners.on().filter(|&owner| {
+            !mixed
+                && !shape.object
+                && !self.holds_table(local)
+                && !(shape.custom && api::is_copied(owner))
+                // Asked for another class, it has the member only sometimes.
+                && classes.iter().all(|&class| self.of_class(class) == Some(owner))
+                && (!common
+                    || shape.written
+                    || shape.of_instance()
+                    || best.own.is_some_and(|own| matches!(own.name, w::child | w::descendant)))
+        });
+        shape.object |= shape.special && owner.is_none();
+        if let Some(owner) = owner {
             // The parent of a script is its tool, if tools alone have what is
             // used of it.
             let place = best.own.is_some_and(|own| matches!(own.name, w::parent | w::child | w::descendant));
-            best.offer(owner, if place { own::PARENT + 1 } else { 35 });
+            if best.own.is_none_or(|own| place || super::weak(own.name) || matches!(own.name, w::item | w::k)) {
+                best.offer(owner, if place { own::PARENT + 1 } else { 35 });
+            }
         }
         shape.optional = optional > 1 && optional * 2 >= read;
         if let Some((name, rank)) = checked.on()
@@ -638,6 +669,12 @@ impl Namer<'_> {
             if shape.key && !binding.has_other_than(any(&[Kind::Set, Kind::Key, Kind::Tested])) {
                 best.offer(if self.is_number(binding.only) { w::index } else { w::key }, 18);
             }
+        }
+        if let Some(owner) = owner
+            && let Some(own) = &mut best.own
+            && matches!(own.name, w::instance | w::guiObject)
+        {
+            own.name = owner;
         }
         if texts > 1 {
             // What a call answers is no kind of thing.
@@ -757,9 +794,8 @@ impl Namer<'_> {
     /// common, or only that it is an Instance.
     fn classes(&mut self, local: Local, classes: &[Word], best: &mut Best) {
         let Some((&first, rest)) = classes.split_first() else { return };
-        let mut named = |class| words::of_class(class).or_else(|| self.pool.camel(class));
-        let name = named(first);
-        if rest.iter().all(|&class| named(class) == name) {
+        let name = self.of_class(first);
+        if rest.iter().all(|&class| self.of_class(class) == name) {
             if let Some(name) = name {
                 best.offer(name, 55);
             }
@@ -772,6 +808,11 @@ impl Namer<'_> {
             };
             best.offer(child.unwrap_or(w::instance), if child.is_some() { 56 } else { 41 });
         }
+    }
+
+    /// The name of a variable that is asked for a class.
+    fn of_class(&mut self, class: Word) -> Option<Word> {
+        words::of_class(class).or_else(|| self.pool.camel(class))
     }
 
     /// Whether a use takes a variable for a number.
@@ -790,7 +831,6 @@ impl Namer<'_> {
     /// Whether a variable has nothing but what every Instance or thing on a
     /// screen has.
     pub(super) fn like_an_instance(&mut self, local: Local) -> bool {
-        const OF_INSTANCE: u32 = ONLY_INSTANCE | PARENT | PROPERTY | CFRAME | PLACED | SCREEN;
         let mut members = false;
         for used in self.census.uses(local) {
             let of_instance = match used.kind {

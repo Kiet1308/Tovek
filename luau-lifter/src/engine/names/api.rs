@@ -321,6 +321,28 @@ pub(super) fn owner(member: Word) -> Option<Word> {
     MEMBERS.get(member.0 as usize)?.owner
 }
 
+/// Whether the tables and objects of scripts have it as well.
+pub(super) fn is_common(member: Word) -> bool {
+    matches!(member, w::Rate | w::Drag | w::Emit)
+}
+
+/// Whether scripts keep tables with fields like the properties of these.
+pub(super) fn is_copied(owner: Word) -> bool {
+    matches!(owner, w::emitter | w::beam | w::joint | w::light)
+}
+
+/// What an emitter, a beam, a joint or a light has. A thing with other fields
+/// is a table of the script.
+pub(super) const fn of_effect(field: Word) -> bool {
+    matches!(owned_by(field), Some(w::emitter | w::beam | w::joint | w::light))
+        || matches!(field, w::Acceleration | w::EmissionDirection | w::Lifetime | w::RotSpeed | w::Speed | w::Squash
+            | w::TimeScale | w::VelocityInheritance | w::VelocitySpread | w::WindAffectsDrag | w::Shape | w::ShapeStyle
+            | w::ShapeInOut | w::ShapePartial | w::FlipbookMode | w::FlipbookFramerate | w::FlipbookStartRandom | w::Texture
+            | w::LightEmission | w::LightInfluence | w::Brightness | w::ZOffset | w::Attachment0 | w::Attachment1
+            | w::FaceCamera | w::Segments | w::TextureLength | w::TextureMode | w::TextureSpeed | w::Part0 | w::Part1
+            | w::Active | w::Transform | w::MaxVelocity | w::CurrentAngle | w::DesiredAngle | w::Range | w::Angle | w::Face)
+}
+
 const fn owned_by(member: Word) -> Option<Word> {
     Some(match member {
         w::Equipped | w::Unequipped | w::RequiresHandle | w::GripPos | w::ToolTip => w::tool,
@@ -333,13 +355,17 @@ const fn owned_by(member: Word) -> Option<Word> {
         w::HumanoidRootPart => w::character,
         w::CharacterAdded | w::CharacterRemoving | w::PlayerGui | w::PlayerScripts | w::leaderstats => w::player,
         w::AssemblyLinearVelocity | w::AssemblyAngularVelocity | w::AssemblyMass | w::TouchEnded | w::CanCollide | w::Anchored
-        | w::SetNetworkOwner | w::ApplyImpulse | w::BrickColor => w::part,
-        w::PrimaryPart | w::SetPrimaryPartCFrame | w::GetExtentsSize => w::model,
+        | w::SetNetworkOwner | w::ApplyImpulse | w::BrickColor | w::CanQuery | w::CanTouch | w::AssemblyCenterOfMass => w::part,
+        w::PrimaryPart | w::SetPrimaryPartCFrame | w::GetExtentsSize | w::ScaleTo => w::model,
         w::SoundId | w::PlaybackSpeed | w::TimeLength | w::PlaybackLoudness => w::sound,
         w::AnimationId => w::animation,
         w::KeyframeReached | w::AdjustSpeed | w::AdjustWeight | w::GetMarkerReachedSignal | w::GetTimeOfKeyframe => w::track,
         w::CanvasPosition | w::CanvasSize | w::AbsoluteCanvasSize | w::ScrollingEnabled => w::scrollingFrame,
-        w::SpreadAngle | w::LockedToPart | w::FlipbookLayout => w::emitter,
+        w::SpreadAngle | w::LockedToPart | w::FlipbookLayout | w::Rate | w::Drag | w::Emit => w::emitter,
+        w::Width0 | w::Width1 | w::CurveSize0 | w::CurveSize1 => w::beam,
+        // Of a weld and of a motor.
+        w::C0 | w::C1 => w::joint,
+        w::Shadows => w::light,
         w::WorldPosition | w::WorldCFrame | w::WorldAxis => w::attachment,
         w::FilterType | w::FilterDescendantsInstances => w::raycastParams,
         w::FireServer | w::OnClientEvent | w::FireAllClients | w::FireClient => w::remoteEvent,

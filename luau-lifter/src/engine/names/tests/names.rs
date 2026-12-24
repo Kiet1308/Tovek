@@ -140,3 +140,48 @@ fn a_parameter_of_several_kinds_has_the_name_of_none() {
         ),
     ]);
 }
+
+#[test]
+fn what_one_class_alone_has_names_the_thing() {
+    check_all(&[
+        ("for _, a in x:GetChildren() do a:Emit(5) end", "_ emitter"),
+        ("for _, a in x:GetDescendants() do a.Rate = 5 end", "_ emitter"),
+        ("function f(a) a.Drag *= 2 end", "emitter"),
+        ("function f(a) a.Parent = y a:Emit(5) a:Destroy() end", "emitter"),
+        ("function f(a) a:ScaleTo(2) end", "model"),
+        ("function f(a) a.CanQuery = false end", "part"),
+        ("function f(a) a.CanTouch = false a.Enabled = z end", "part"),
+        ("function f(a) print(a.AssemblyCenterOfMass) end", "part"),
+        ("function f(a) a.Width0 = 1 a.CurveSize1 = 2 end", "beam"),
+        ("function f(a) a.C0 = a.C1 end", "joint"),
+        ("function f(a) a.Shadows = false end", "light"),
+        ("function f(a) a:AdjustSpeed(2) end", "track"),
+        // A clone says more, and so does what the value is read from.
+        ("local a = x:Clone() a:ScaleTo(2)", "clone"),
+        ("local a = x:Clone() a.CanQuery = false", "clone"),
+        ("local a = x.Hat a.CanQuery = false", "hat"),
+    ]);
+}
+
+#[test]
+fn what_others_have_too_names_nothing() {
+    check_all(&[
+        // A signal of the script, and tables that say how fast and how much.
+        ("function f(a) a:Emit(5) end", "object"),
+        ("function f(a) print(a.Rate) end", "p"),
+        ("function f(a) a.Rate = 1 a.Damage = 2 end", "state"),
+        ("function f(a) a.Width0 = 1 a.Damage = 2 end", "state"),
+        ("function f(a) a:FireServer(5) end", "remote"),
+        // Owners that disagree, and a class it is asked for that is another.
+        ("function f(a) a.Width0 = 1 a.C0 = 2 end", "state"),
+        ("for _, a in x:GetChildren() do if a:IsA(\"BasePart\") then a.CanQuery = false elseif a:IsA(\"Decal\") then a:Destroy() end end", "_ child"),
+        ("for _, a in x:GetChildren() do if a:IsA(\"BasePart\") then a.CanQuery = false end end", "_ part"),
+        ("local a = script.Parent if not a:IsA(\"Tool\") then return end a.Equipped:Connect(f)", "tool"),
+        ("function f(a) if typeof(a) == \"Instance\" then a.CanQuery = false elseif typeof(a) == \"table\" then a.go() end end", "value"),
+        // Shared by many: a label, a button and a box; a light, a beam and a trail; a part and `RaycastParams`.
+        ("for _, a in x:GetChildren() do a.TextTransparency = 1 end", "_ child"),
+        ("for _, a in x:GetChildren() do a.Brightness = 1 end", "_ child"),
+        ("for _, a in x:GetChildren() do a.CollisionGroup = y end", "_ child"),
+        ("for _, a in x:GetChildren() do a.TimePosition = 0 end", "_ child"),
+    ]);
+}
