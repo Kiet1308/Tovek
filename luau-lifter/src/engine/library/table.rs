@@ -31,7 +31,8 @@ pub struct Source {
 pub(super) struct Row {
     pub key: u64,
     file: usize,
-    head: usize,
+    /// None for the chunk itself.
+    head: Option<usize>,
     /// As [`Table::names`] has them; empty for one that is not known.
     names: Vec<String>,
 }
@@ -47,7 +48,9 @@ pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
     let (mut keys, mut files, mut starts, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut lists: HashMap<Vec<u16>, u32> = HashMap::new();
     for row in &rows {
-        heads[row.head >> 3] |= 1 << (row.head & 7);
+        if let Some(head) = row.head {
+            heads[head >> 3] |= 1 << (head & 7);
+        }
         keys.extend(row.key.to_le_bytes());
         files.extend(small(row.file)?.to_le_bytes());
         let list = row.names.iter().map(|name| words.number(name)).collect::<Result<_, _>>()?;
@@ -120,7 +123,8 @@ pub(super) fn rows(sources: &[Source]) -> Result<Vec<Row>, String> {
             let walked = walk(&tree, &chunk.string_table, at, own, &mut work);
             if walked.size >= SMALLEST {
                 let names = work.order[walked.order].iter().map(|local| names.get(local).cloned().unwrap_or_default());
-                rows.push(Row { key: walked.key, file, head: head(&tree, &chunk.string_table, at).1, names: names.collect() });
+                let head = (at != 0).then(|| head(&tree, &chunk.string_table, at).1);
+                rows.push(Row { key: walked.key, file, head, names: names.collect() });
             }
         }
     }

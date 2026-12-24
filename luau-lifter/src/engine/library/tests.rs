@@ -1,5 +1,6 @@
-//! `library_of_mine` is made a table of; the others are scripts that may hold
-//! some of it, compiled another way: `luau-compile --binary -O1 -g1`.
+//! `library_of_mine`, `library_small`, `library_unnamed` and `library_folder`
+//! are made a table of; the others are scripts that may hold some of them,
+//! compiled another way: `luau-compile --binary -O1 -g1`.
 
 use super::{Table, table};
 use crate::engine::{
@@ -10,10 +11,16 @@ use crate::engine::{
 const MINE: &[u8] = include_bytes!("../../../tests/fixtures/library_of_mine.luaubc");
 const EDITED: &[u8] = include_bytes!("../../../tests/fixtures/library_edited.luaubc");
 const ALONE: &[u8] = include_bytes!("../../../tests/fixtures/library_alone.luaubc");
+const SMALL: &[u8] = include_bytes!("../../../tests/fixtures/library_small.luaubc");
+const SMALL_USED: &[u8] = include_bytes!("../../../tests/fixtures/library_small_used.luaubc");
 
 fn made(libraries: &[(&str, &[u8])]) -> Vec<u8> {
     let source = |&(library, bytecode): &(&str, &[u8])| table::Source { library: library.into(), bytecode: bytecode.into() };
     table::make(&libraries.iter().map(source).collect::<Vec<_>>()).unwrap()
+}
+
+fn rows(bytecode: &[u8]) -> Vec<table::Row> {
+    table::rows(&[table::Source { library: String::new(), bytecode: bytecode.into() }]).unwrap()
 }
 
 fn source(bytecode: &[u8], table: &[u8]) -> String {
@@ -52,8 +59,38 @@ fn one_function_alone_says_nothing() {
     assert!(!text.contains("same as") && !text.contains("candidate"), "{text}");
     // It is the same function indeed.
     let table = Table::read(&table);
-    let rows = |bytecode: &[u8]| table::rows(&[table::Source { library: String::new(), bytecode: bytecode.into() }]).unwrap();
     assert_eq!(rows(ALONE).iter().filter(|row| !table.same(row.key).is_empty()).count(), 1);
+}
+
+/// But a module of one function is all of a file, wherever the game keeps it.
+#[test]
+fn a_script_that_is_one_whole_file_is_told() {
+    let beside: &[u8] = include_bytes!("../../../tests/fixtures/library_small_beside.luaubc");
+    let table = made(&[("shelf", MINE), ("crates 1.0 (me/crates, MIT)", SMALL)]);
+    let text = source(SMALL_USED, &table);
+    let heading = "-- 1 of 2 functions is the same as in crates 1.0 (me/crates, MIT) and takes its names from there; others: the main chunk\n";
+    assert!(text.starts_with(heading) && text.contains("function spread(crates, gap)\n\tlocal places = {}\n"), "{text}");
+    let text = source(beside, &table);
+    assert!(!text.contains("same as") && !text.contains("places"), "{text}");
+}
+
+#[test]
+fn a_function_without_a_name_is_told_too() {
+    let unnamed: &[u8] = include_bytes!("../../../tests/fixtures/library_unnamed.luaubc");
+    let used: &[u8] = include_bytes!("../../../tests/fixtures/library_unnamed_used.luaubc");
+    let text = source(used, &made(&[("crates", unnamed)]));
+    let told = "-- 1 of 1 functions is the same as in crates and takes its names from there\n";
+    assert!(text.starts_with(told) && text.contains("return function(crates, limit)\n\tlocal chosen = {}\n"), "{text}");
+}
+
+/// Two scripts whose chunks do the same are two scripts.
+#[test]
+fn a_chunk_alone_says_nothing() {
+    let folder: &[u8] = include_bytes!("../../../tests/fixtures/library_folder.luaubc");
+    let used: &[u8] = include_bytes!("../../../tests/fixtures/library_folder_used.luaubc");
+    assert_eq!(rows(folder)[0].key, rows(used)[0].key);
+    let text = source(used, &made(&[("themes", folder)]));
+    assert!(!text.contains("same as") && !text.contains("theme"), "{text}");
 }
 
 /// The names of a variable that two sources call different things.

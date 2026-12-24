@@ -100,6 +100,12 @@ libraries and what their variables are called there. The names go in as if the b
 had recorded them, so nothing behind it knows of the table but the reports and the line
 at the top.
 
+A function alone says little, small ones are alike by chance. So it counts if 40 tokens of
+other functions of its file are in the script too, or if the script is that file: the same
+functions and no others, 20 tokens or more. What its main chunk does is no matter there: it
+says where a game keeps the other modules. Libraries of many small modules (Freeze, Sift,
+Vide) are told by the second rule.
+
 The keys depend on how `decide` and `build` shape a program. After a change there the
 table is stale: scripts lose names, and no name becomes wrong. `tests/library.rs` or the
 CI step `library_table.py --check` notices. Then make it again and build once more:

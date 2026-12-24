@@ -11,10 +11,10 @@
 //! makes it.
 //!
 //! Small functions are alike by chance, so one counts only if others of the same
-//! file are in the script too. The names go in as if the bytecode had recorded
-//! them: they are spelled and checked like those, and cannot make a program
-//! wrong. The line at the top says where they are from, and which functions are
-//! not the same.
+//! file are in the script too, or if the script is that file function by
+//! function. The names go in as if the bytecode had recorded them: they are
+//! spelled and checked like those, and cannot make a program wrong. The line at
+//! the top says where they are from, and which functions are not the same.
 
 pub mod table;
 #[cfg(test)]
@@ -28,8 +28,10 @@ use std::{fmt::Write, ops::Range};
 
 /// A function of fewer tokens says too little.
 const SMALLEST: u32 = 12;
-/// So many tokens of other functions of the same file have to be there.
+/// So many tokens of other functions of the same file have to be there...
 const AROUND: u32 = 40;
+/// ...or so many in all if the script has the functions of that file and no others.
+const WHOLE: u32 = 20;
 /// So many names are listed, and so many libraries.
 const LISTED: usize = 5;
 const LIBRARIES: usize = 3;
@@ -38,7 +40,7 @@ const LIBRARIES: usize = 3;
 /// in little endian, read where they lie.
 #[derive(Clone, Copy)]
 pub(in crate::engine) struct Table<'a> {
-    /// One bit for each function's name and parameters, by [`head`].
+    /// One bit for each function but the chunks, by [`head`].
     heads: &'a [u8],
     /// Of the functions, sorted.
     keys: &'a [u8],
@@ -112,6 +114,14 @@ impl<'a> Table<'a> {
         number::<2>(self.files, function) as u32
     }
 
+    /// How many different functions a file has.
+    fn functions(&self, file: u32) -> usize {
+        let of_file = (0..self.keys.len() / 8).filter(|&at| self.file(at) == file);
+        let mut keys: Vec<u64> = of_file.map(|at| number::<8>(self.keys, at)).collect();
+        keys.dedup();
+        keys.len()
+    }
+
     fn library(&self, file: u32) -> u32 {
         number::<2>(self.libraries, file as usize) as u32
     }
@@ -143,13 +153,35 @@ fn hash(text: &[u8]) -> u64 {
     })
 }
 
-/// The hash of a function's name, zero without one, and with what it takes its
-/// bit in [`Table::heads`].
+/// The hash of a function's name, zero without one, and its bit in
+/// [`Table::heads`]: by that and what it takes, or without a name by the
+/// statements it is made of.
 fn head(tree: &Tree, strings: &[&[u8]], function: usize) -> (u64, usize) {
-    let function = &tree.functions[function];
-    let name = function.name.checked_sub(1).map_or(0, |name| hash(tree.text(strings, Text(name))));
-    let takes = u64::from(function.parameters.len) << 1 | u64::from(function.vararg);
-    (name, mix(name, takes) as usize % HEADS)
+    let Function { name, parameters, vararg, body, .. } = tree.functions[function];
+    let takes = u64::from(parameters.len) << 1 | u64::from(vararg);
+    let name = name.checked_sub(1).map_or(0, |name| hash(tree.text(strings, Text(name))));
+    let known = if name == 0 { tree.stmts[body.range()].iter().fold(1, |hash, &stmt| mix(hash, token(stmt))) } else { name };
+    (name, mix(known, takes) as usize % HEADS)
+}
+
+/// What a statement is, and how much of it there is.
+fn token(stmt: Stmt) -> u64 {
+    let of = |kind: u64, one: List, other: List| kind | u64::from(one.len) << 8 | u64::from(other.len) << 32;
+    match stmt {
+        Stmt::Declare { names, values } => of(10, names, values),
+        Stmt::Assign { targets, values } => of(11, targets, values),
+        Stmt::Compound { op, .. } => 12 | (op as u64) << 8,
+        Stmt::Call(_) => 13,
+        Stmt::If { arms, .. } => of(14, arms, List::EMPTY),
+        Stmt::While { .. } => 15,
+        Stmt::Repeat { .. } => 16,
+        Stmt::Count { .. } => 17,
+        Stmt::Each { names, values, .. } => of(18, names, values),
+        Stmt::Return(values) => of(19, values, List::EMPTY),
+        Stmt::Break => 20,
+        Stmt::Continue => 21,
+        Stmt::Do(_) => 22,
+    }
 }
 
 /// Storage that goes from script to script.
@@ -292,24 +324,23 @@ impl Walk<'_> {
     }
 
     fn stmt(&mut self, stmt: Stmt) {
-        let of = |kind: u64, one: List, other: List| kind | u64::from(one.len) << 8 | u64::from(other.len) << 32;
+        let token = token(stmt);
         match stmt {
-            Stmt::Declare { names, values } => self.say(of(10, names, values), [All(values), Names(names)]),
-            Stmt::Assign { targets, values } => self.say(of(11, targets, values), [All(targets), All(values)]),
-            Stmt::Compound { op, target, value } => self.say(12 | (op as u64) << 8, [One(target), One(value)]),
-            Stmt::Call(call) => self.say(13, [One(call)]),
-            Stmt::If { arms, other } => self.say(of(14, arms, List::EMPTY), [Arms(arms), Block(other)]),
-            Stmt::While { test, body } => self.say(15, [One(test), Block(body)]),
-            Stmt::Repeat { body, until } => self.say(16, [Block(body), One(until)]),
+            Stmt::Declare { names, values } => self.say(token, [All(values), Names(names)]),
+            Stmt::Assign { targets, values } => self.say(token, [All(targets), All(values)]),
+            Stmt::Compound { target, value, .. } => self.say(token, [One(target), One(value)]),
+            Stmt::Call(call) => self.say(token, [One(call)]),
+            Stmt::If { arms, other } => self.say(token, [Arms(arms), Block(other)]),
+            Stmt::While { test, body } => self.say(token, [One(test), Block(body)]),
+            Stmt::Repeat { body, until } => self.say(token, [Block(body), One(until)]),
             Stmt::Count { local, from, to, step, body } => {
                 self.local(local);
-                self.say(17, [One(from), One(to), One(step), Block(body)]);
+                self.say(token, [One(from), One(to), One(step), Block(body)]);
             }
-            Stmt::Each { names, values, body } => self.say(of(18, names, values), [All(values), Names(names), Block(body)]),
-            Stmt::Return(values) => self.say(of(19, values, List::EMPTY), [All(values)]),
-            Stmt::Break => self.say(20, []),
-            Stmt::Continue => self.say(21, []),
-            Stmt::Do(body) => self.say(22, [Block(body)]),
+            Stmt::Each { names, values, body } => self.say(token, [All(values), Names(names), Block(body)]),
+            Stmt::Return(values) => self.say(token, [All(values)]),
+            Stmt::Break | Stmt::Continue => self.say(token, []),
+            Stmt::Do(body) => self.say(token, [Block(body)]),
         }
     }
 
@@ -384,10 +415,11 @@ pub(in crate::engine) fn recognize(
     table: Table<'_>,
     work: &mut Workspace,
 ) {
-    // Most scripts end here or a few lines below: what they call their functions
-    // is in no library, or these are other ones.
-    let known = |&at: &usize| tree.functions[at].name != 0 && table.knows(head(tree, strings, at).1);
-    let known: Vec<usize> = (0..tree.functions.len()).filter(known).collect();
+    // Most scripts end here or a few lines below: no library has a function that
+    // looks like one of theirs, or these are other ones. The chunk itself says
+    // nothing: many load all modules of a folder in the same way.
+    let known = |&at: &usize| table.knows(head(tree, strings, at).1);
+    let known: Vec<usize> = (1..tree.functions.len()).filter(known).collect();
     if known.is_empty() {
         return;
     }
@@ -422,10 +454,22 @@ pub(in crate::engine) fn recognize(
     }
     weights.sort_unstable();
     weights.dedup();
+    // The functions of the script, if the table has them all. Without the chunk itself: where the
+    // other modules are is another thing in every game.
+    let inner = || found.iter().filter(|found| found.function != 0);
+    let all = inner().count() == large.iter().filter(|&&at| at != 0).count();
+    let mut script: Vec<usize> = inner().filter(|_| all).map(|found| found.same.start).collect();
+    script.sort_unstable();
+    script.dedup();
+    let is_script = |file: &[(u32, usize, u32)]| {
+        let has = |function: &usize| file.iter().any(|weight| weight.1 == *function);
+        // The one more is the chunk of the file.
+        !script.is_empty() && script.iter().all(has) && table.functions(file[0].0) <= script.len() + 1
+    };
     // A file counts if one of its functions has enough of the others beside it.
     let total = |file: &[(u32, usize, u32)]| {
         let (all, least) = file.iter().fold((0, u32::MAX), |(all, least), weight| (all + weight.2, least.min(weight.2)));
-        (file[0].0, if all - least < AROUND { 0 } else { all })
+        (file[0].0, if all - least >= AROUND || all >= WHOLE && is_script(file) { all } else { 0 })
     };
     let totals: Vec<(u32, u32)> = weights.chunk_by(|a, b| a.0 == b.0).map(total).collect();
     let total = |other: usize| totals[totals.partition_point(|total| total.0 < table.file(other))].1;
