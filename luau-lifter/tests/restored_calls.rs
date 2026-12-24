@@ -425,3 +425,12 @@ fn a_table_that_closures_see_while_it_fills_is_that_of_a_call() {
     let source = request.execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source;
     assert!(source.contains("\t\tresult = {}\n\t\tresult[1] = nil\n\t\tresult[2] = nil + 1\n\t\tresult.k = nil\n"), "{source}");
 }
+
+/// A copy that calls a variable closures share, right behind an `if` that stores in
+/// it: what meets there is no value of the function, since nothing reads it.
+#[test]
+fn a_copy_may_call_what_nothing_reads_by_itself() {
+    let bytecode = include_bytes!("fixtures/copy_that_calls_what_is_joined.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tend\n\t\tgive() -- inferred equivalent call\n\t\treturn give\n"), "{source}");
+}
