@@ -154,6 +154,15 @@ fn long_lists_of_numbers_go_in_even_rows() {
     // Short words too, where nothing says that they had lines.
     let words = returned(|b| b.array(&["Jan", "Feb", "Mar"].repeat(4).iter().map(|name| b.string(*name)).collect::<Vec<_>>()));
     assert_eq!(words.lines().count(), 3, "{words}");
+    // They stand as those with other letters would, also inside of a call.
+    let list = |letter: &str, wrap: bool| {
+        let text = returned(|b| {
+            let list = b.array(&vec![b.string(letter.repeat(6)); 24]);
+            if wrap { b.call(b.global("f"), &[b.number(1.0), list]) } else { list }
+        });
+        text.replace(letter, "e")
+    };
+    assert_eq!([list("é", false), list("é", true)], [list("e", false), list("e", true)]);
     // Twelve are a position and three axes.
     let cframe = returned(|b| b.call(b.path("CFrame.new"), &vec![b.number(-0.123456789); 12]));
     assert_eq!(cframe.lines().map(|line| line.matches("-0.123456789").count()).collect::<Vec<_>>(), [0, 3, 3, 3, 3, 0]);

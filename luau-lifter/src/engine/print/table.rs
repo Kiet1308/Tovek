@@ -345,12 +345,14 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             return None;
         }
         let mut widths = Vec::with_capacity(values.len());
-        let start = self.out.len();
+        let (at, limit, start) = (self.at, self.limit, self.out.len());
+        let column = self.column();
         for &value in values {
             // A word and nothing that could break.
             let _ = self.value(value);
-            widths.push(self.out.len() - start + ", ".len());
+            widths.push(self.column() - column + ", ".len());
             self.out.truncate(start);
+            (self.at, self.limit) = (at, limit);
         }
         let room = (WIDTH + 1).saturating_sub(4 * (self.at.level + 1));
         let fits = |columns: usize| widths.chunks(columns).all(|row| row.iter().sum::<usize>() <= room);
