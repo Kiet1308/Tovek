@@ -93,7 +93,9 @@ lại nửa sau (đặt tên và các pass AST) vào lõi mới.
 | Tạo file theo handle của thư mục (`NtCreateFile`) thay vì theo đường dẫn | 0% |
 | Báo trước kích thước, thuộc tính `temporary` hoặc `not indexed`, đuôi khác, `FILE_FLAG_SEQUENTIAL_SCAN`, không chia sẻ | 0% |
 | Đọc với kích thước đã biết, bằng một lời gọi | 3 µs trong 35–60 µs của mỗi file, khoảng 0,1% của cả lượt |
-| Mở file cũ trước, chỉ tạo mới khi không có | 18 µs mỗi file đã có, 1% của một lượt chạy lại |
+| Luôn mở file cũ trước, chỉ tạo mới khi không có | Chậm hơn 100 µs mỗi file mới. File đã có thì nhanh hơn 40 µs trong 125 µs, nên file sau bắt đầu bằng cách đã đúng với file trước (đã nhận) |
+| Tạo file với `FILE_DELETE_ON_CLOSE`, ghi xong mới gỡ, để lượt bị giết không để lại file rỗng | Lượt chạy nhanh hơn 100 ms, nhưng Defender dời việc quét sang lần đọc đầu tiên: đọc 1.500 file mất 489 ms thay vì 104 ms. Ghi qua handle thứ hai thì tránh được, nhưng mỗi file đắt thêm khoảng một nửa |
+| Đánh dấu xóa ngay sau khi tạo, ghi xong thì gỡ | Không tốn gì và không giúp gì: lượt bị giết gần như luôn dừng bên trong lời gọi tạo file |
 | Dịch ngay khi file đầu tiên được đọc xong | Không nhanh hơn, bản thử chậm hơn khoảng 20%: đọc và ghi cùng chờ một hệ thống |
 | Tạo thư mục theo từng tầng, song song | Chậm hơn tuần tự khi máy bận, vì tầng nào cũng chờ luồng chậm nhất. Mỗi thư mục cha là một task thì nhanh gấp 2–3 lần (đã nhận) |
 | Đóng handle thư mục song song; dựng pool trong lúc liệt kê | 0% |
