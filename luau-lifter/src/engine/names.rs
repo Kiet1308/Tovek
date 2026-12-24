@@ -70,6 +70,8 @@ pub(in crate::engine) enum Reason {
     /// The bytecode names the variable, or the function it holds.
     Recorded,
     Function,
+    /// Its function is one of a public library, whose author called it that.
+    Library,
     /// The script returns it.
     Module,
     /// What it holds.
@@ -490,12 +492,15 @@ impl<'w> Namer<'w> {
         for &local in &self.census.order {
             let Variable { debug, class, exported, .. } = self.tree.locals[local.index()];
             let recorded = if debug != 0 && !exported { debug } else { class };
-            let (text, rank, why) = if recorded != 0 {
+            let borrowed = self.tree.borrowed != 0 && recorded >= self.tree.borrowed;
+            let (text, rank, why) = if recorded != 0 && !borrowed {
                 (Text(recorded - 1), RECORDED, Reason::Recorded)
             } else if let Some(function) = self.function_in(local)
                 && let Some(name) = self.tree.functions[function.index()].name.checked_sub(1)
             {
                 (Text(name), FUNCTION, Reason::Function)
+            } else if borrowed {
+                (Text(recorded - 1), RECORDED, Reason::Library)
             } else {
                 continue;
             };

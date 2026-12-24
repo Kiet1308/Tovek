@@ -187,6 +187,7 @@ impl Seen {
                     Reason::Nothing => "generated",
                     Reason::Recorded => "recorded_variable",
                     Reason::Function => "recorded_function",
+                    Reason::Library => "public_library",
                     Reason::Module => "returned_by_the_script",
                     Reason::Value => "its_value",
                     Reason::Use => "its_uses",

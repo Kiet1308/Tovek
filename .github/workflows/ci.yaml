@@ -145,6 +145,15 @@ jobs:
             -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR="$RUNNER_TEMP/luau"
           cmake --build "$RUNNER_TEMP/benchmark-vm" --target benchmark-vm --parallel 2
 
+      # The keys in the table depend on how decide and build shape a program.
+      # If this fails: make it again (without --check) and build once more.
+      - name: The table of public libraries has every function of the pinned sources
+        run: |
+          python3 scripts/library_table.py --check --manifest docs/source_corpus_v2.json \
+            --vendor "$RUNNER_TEMP/library-vendor" \
+            --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
+            --lifter target/release/luau-lifter
+
       - name: Semantic round-trip of every source fixture
         run: |
           python3 scripts/semantic_roundtrip.py --newest --bytecode-version 14 \
@@ -517,6 +526,8 @@ jobs:
               --report "$RUNNER_TEMP/engine-$group.json"
           done
 
+      # Without --ast: names are not compared, so they may come from the table of
+      # public libraries, and the outputs have to do the same with them.
       - name: The same library sources as version 14, the bytecode of Roblox
         run: |
           for manifest in source_corpus_v2 engine-v3/source-holdout engine-v3/source-support; do
@@ -526,7 +537,6 @@ jobs:
               --vendor "$RUNNER_TEMP/roadmap-v2-vendor" --checkout \
               --compiler "$RUNNER_TEMP/luau-build/luau-compile" \
               --lifter target/release/luau-lifter \
-              --ast "$RUNNER_TEMP/luau-build/luau-ast" \
               --keep "$RUNNER_TEMP/v14-${manifest##*/}" \
               --report "$RUNNER_TEMP/v14-${manifest##*/}.json"
           done

@@ -1,0 +1,211 @@
+//! Makes the [`Table`] from libraries whose sources were compiled with all they
+//! record (`-O2 -g2`), or holds the one of this program against them:
+//! `scripts/library_table.py` runs both. A source is planned as if nothing had
+//! been recorded, as a script that uses it will be; the names come after.
+
+use super::{HEADS, PUBLIC, SMALLEST, Table, Workspace, head, walk};
+use crate::{
+    deserializer::{
+        chunk::Chunk,
+        function::{DebugLocal, Function},
+    },
+    engine::{
+        input::{Input, VerifiedChunk},
+        names::Names,
+        program::Program,
+        report::Origins,
+        run::{self, Settings, Stop},
+        tree::{Local, Tree},
+    },
+};
+use std::collections::{BTreeMap, HashMap};
+
+/// A compiled source and the library it is from.
+pub struct Source {
+    pub library: String,
+    pub bytecode: Vec<u8>,
+}
+
+/// One function of a source.
+#[derive(PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct Row {
+    pub key: u64,
+    file: usize,
+    head: usize,
+    /// As [`Table::names`] has them; empty for one that is not known.
+    names: Vec<String>,
+}
+
+/// The table of these sources.
+pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
+    let mut rows = rows(sources)?;
+    rows.sort();
+    rows.dedup();
+    let mut words = Words::default();
+    words.number("")?;
+    let mut heads = vec![0; HEADS / 8];
+    let (mut keys, mut files, mut starts, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
+    let mut lists: HashMap<Vec<u16>, u32> = HashMap::new();
+    for row in &rows {
+        heads[row.head >> 3] |= 1 << (row.head & 7);
+        keys.extend(row.key.to_le_bytes());
+        files.extend(small(row.file)?.to_le_bytes());
+        let list = row.names.iter().map(|name| words.number(name)).collect::<Result<_, _>>()?;
+        let start = *lists.entry(list).or_insert_with_key(|list| {
+            names.extend(list);
+            (names.len() - list.len()) as u32
+        });
+        starts.extend(start.to_le_bytes());
+    }
+    let libraries = sources.iter().map(|source| words.number(&source.library)).collect::<Result<Vec<u16>, _>>()?;
+    let counts = [rows.len(), names.len(), libraries.len(), words.ends.len()];
+    let mut table: Vec<u8> = counts.iter().flat_map(|&count| (count as u32).to_le_bytes()).collect();
+    for part in [heads, keys, files, starts] {
+        table.extend(part);
+    }
+    table.extend(names.iter().chain(&libraries).flat_map(|number| number.to_le_bytes()));
+    table.extend(words.ends.iter().flat_map(|end| end.to_le_bytes()));
+    table.extend(words.text.as_bytes());
+    Ok(table)
+}
+
+/// The functions of these sources that the table of this program does not have
+/// under their library with the same names, and how many there are in all.
+pub fn missing(sources: &[Source]) -> Result<(Vec<String>, usize), String> {
+    let table = Table::read(PUBLIC.ok_or("this program has no table")?);
+    let rows = rows(sources)?;
+    let missing = rows.iter().filter(|row| {
+        !table.same(row.key).any(|same| {
+            table.word(table.library(table.file(same))) == sources[row.file].library
+                && row.names.iter().enumerate().all(|(at, name)| table.word(table.name(same, at)) == name)
+        })
+    });
+    let missing = missing.map(|row| format!("{}: {:016x} {}", sources[row.file].library, row.key, row.names.join(" ")));
+    Ok((missing.collect(), rows.len()))
+}
+
+fn small(number: usize) -> Result<u16, String> {
+    u16::try_from(number).map_err(|_| "more than 65,535 words or files".into())
+}
+
+/// Every word once.
+#[derive(Default)]
+struct Words {
+    numbers: HashMap<String, u16>,
+    ends: Vec<u32>,
+    text: String,
+}
+
+impl Words {
+    fn number(&mut self, word: &str) -> Result<u16, String> {
+        if let Some(&number) = self.numbers.get(word) {
+            return Ok(number);
+        }
+        let number = small(self.ends.len())?;
+        self.text.push_str(word);
+        self.ends.push(self.text.len() as u32);
+        self.numbers.insert(word.into(), number);
+        Ok(number)
+    }
+}
+
+pub(super) fn rows(sources: &[Source]) -> Result<Vec<Row>, String> {
+    let mut rows = Vec::new();
+    let mut work = Workspace::default();
+    for (file, Source { library, bytecode }) in sources.iter().enumerate() {
+        let Unnamed { tree, chunk, owned, names, .. } =
+            unnamed(bytecode).map_err(|why| format!("{library}, source {file}: {why}"))?;
+        work.begin(&tree, &chunk.string_table);
+        for (at, &own) in owned.iter().enumerate() {
+            let walked = walk(&tree, &chunk.string_table, at, own, &mut work);
+            if walked.size >= SMALLEST {
+                let names = work.order[walked.order].iter().map(|local| names.get(local).cloned().unwrap_or_default());
+                rows.push(Row { key: walked.key, file, head: head(&tree, &chunk.string_table, at).1, names: names.collect() });
+            }
+        }
+    }
+    Ok(rows)
+}
+
+/// A program made without the recorded names, and these beside it.
+pub(in crate::engine) struct Unnamed<'a> {
+    pub tree: Tree,
+    pub chunk: Chunk<'a>,
+    /// As [`super::recognize`] takes it.
+    pub owned: Vec<(Local, Local)>,
+    pub names: BTreeMap<Local, String>,
+    /// What they are called without them.
+    pub guessed: Names,
+}
+
+pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String> {
+    let input = Input::read(bytecode, 1, Default::default()).map_err(|failure| failure.message)?;
+    let Input::Program(VerifiedChunk { mut chunk, facts }) = input else { return Err("it does not compile".into()) };
+    let settings = Settings {
+        key: 1, script: None, calls: true, frames: Default::default(), replaceable: false, no_nan: false, unique: false,
+        compact: false, longest: usize::MAX, library: None,
+    };
+    let mut work = run::Workspace::default();
+    let refused = |stop| match stop {
+        Stop::Refused(proto, fault) => format!("prototype {}, pc {}: {}", proto.0, fault.pc.0, fault.reason),
+        _ => "no plan".into(),
+    };
+    // Whatever is put in order in the chunk moves the records too. So once with them...
+    let named = |chunk: &Chunk, facts| run::named(&Program::with(chunk, facts, 1, false), &settings, &mut work, None).map(drop);
+    run::in_order(&mut chunk, facts, named).map_err(refused)?;
+    let take = |function: &mut Function<'_>| {
+        function.has_debug_info = false;
+        function.debug_upvalue_name_indices.clear();
+        std::mem::take(&mut function.debug_locals)
+    };
+    let recorded: Vec<Vec<DebugLocal>> = chunk.functions.iter_mut().map(take).collect();
+    // ...and then without.
+    let mut origins = Origins::default();
+    let done = run::named(&Program::new(&chunk, 1, false), &settings, &mut work, Some(&mut origins));
+    let (tree, guessed) = done.map_err(refused)?;
+    let names = names(&tree, &chunk, &recorded, &origins);
+    Ok(Unnamed { tree, chunk, owned: origins.functions, names, guessed })
+}
+
+/// What the source calls each variable, where that is known.
+fn names(tree: &Tree, chunk: &Chunk, recorded: &[Vec<DebugLocal>], origins: &Origins) -> BTreeMap<Local, String> {
+    let mut names = BTreeMap::new();
+    let mut stores: BTreeMap<Local, Vec<usize>> = BTreeMap::new();
+    for &(local, pc) in &origins.stores {
+        stores.entry(local).or_default().push(pc.0 as usize);
+    }
+    for (function, &(first, last)) in tree.functions.iter().zip(&origins.functions) {
+        let recorded = &recorded[function.proto as usize];
+        let mut name = |local: Local, index: usize| {
+            if let Some(name) = index.checked_sub(1).and_then(|at| std::str::from_utf8(chunk.string_table.get(at)?).ok()) {
+                names.insert(local, name.to_owned());
+            }
+        };
+        for (register, &local) in tree.bindings[function.parameters.range()].iter().enumerate() {
+            if let Some(own) = recorded.iter().find(|own| usize::from(own.register) == register && own.start_pc == 0) {
+                name(local, own.name_index);
+            }
+        }
+        let register = |local: Local| tree.locals[local.index()].register;
+        for (&local, pcs) in stores.range(first..last).filter(|(local, _)| !tree.locals[local.index()].parameter) {
+            // The recorded variable that most of its stores go to: the one in the
+            // register there, else the next one, unless another store comes first.
+            let same = || recorded.iter().filter(|other| other.register == register(local));
+            let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
+            for &pc in pcs {
+                let taken = |until: usize| stores.range(first..last).any(|(&other, pcs)| {
+                    other != local && register(other) == register(local) && pcs.iter().any(|&other| pc < other && other < until)
+                });
+                let held = same().find(|other| other.start_pc <= pc && pc < other.end_pc);
+                let next = || same().filter(|other| other.start_pc > pc).min_by_key(|other| other.start_pc);
+                if let Some(held) = held.or_else(|| next().filter(|next| !taken(next.start_pc))) {
+                    *votes.entry(held.name_index).or_default() += 1;
+                }
+            }
+            if let Some((&index, _)) = votes.iter().max_by_key(|vote| vote.1) {
+                name(local, index);
+            }
+        }
+    }
+    names
+}

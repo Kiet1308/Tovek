@@ -12,6 +12,7 @@ pub(in crate::engine) enum Stage {
     Decide,
     Check,
     Build,
+    Library,
     Names,
     Print,
 }
@@ -40,7 +41,7 @@ mod on {
         sync::atomic::{AtomicU64, Ordering::Relaxed},
     };
 
-    const ALL: [Stage; 9] = [Read, Facts, Calls, Values, Decide, Check, Build, Names, Print];
+    const ALL: [Stage; 10] = [Read, Facts, Calls, Values, Decide, Check, Build, Library, Names, Print];
     static CYCLES: [AtomicU64; ALL.len()] = [const { AtomicU64::new(0) }; ALL.len()];
     thread_local! { static NOW: Cell<(Option<Stage>, u64)> = const { Cell::new((None, 0)) }; }
 

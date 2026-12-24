@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "selection": "The camera, control and other scripts Roblox puts into every game. They come with Studio and no licence text lies beside them, so they are not in the table that is shipped. To add them, put this file into MANIFESTS of scripts/library_table.py and run it.",
+  "archive": {
+    "url": "https://setup.rbxcdn.com/version-f4c79f07a7ec40d0-extracontent-scripts.zip",
+    "sha256": "cbd320e4deb8b5f5ee9b758c1aa7eace912d01a2044cbb667e48f4ca6f0d0a31"
+  },
+  "repositories": [
+    {"name": "the default player scripts", "production_root": "PlayerScripts", "lineage": "Roblox Studio", "license": {"spdx": null, "copyright": ["Copyright (c) Roblox Corporation"]}}
+  ],
+  "sources": []
+}

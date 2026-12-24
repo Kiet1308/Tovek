@@ -4,8 +4,8 @@
 //! concerns all functions, `calls` finds the calls that Luau copied a function
 //! to. Then each function goes through `ssa` (operations and values), `decide`
 //! (a plan of what the source said), `check` (which proves the plan) and
-//! `build` (statements in one `tree`). On the finished tree `names` calls
-//! everything something, and `print` writes it down. `run` drives them;
+//! `build` (statements in one `tree`). On the finished tree `library` finds the
+//! functions of public libraries, `names` calls everything something, and `print` writes it down. `run` drives them;
 //! `request` and `report` are what a caller sees of it.
 
 mod budget;
@@ -16,6 +16,8 @@ mod decide;
 mod input;
 #[doc(hidden)]
 pub mod lab;
+#[doc(hidden)]
+pub mod library;
 mod names;
 mod print;
 mod program;
@@ -28,8 +30,8 @@ mod stages;
 mod tree;
 
 pub use crate::options::{
-    CallFrames, Engine, EngineOptions, FORCE_GENERAL_CFG, Flags, Libraries, PRESERVE_BUILTIN_ARITY,
-    PRESERVE_CALL_FRAMES, RELAX_CALL_FRAMES,
+    CallFrames, Engine, EngineOptions, FORCE_GENERAL_CFG, Flags, Libraries, NO_LIBRARY_NAMES,
+    PRESERVE_BUILTIN_ARITY, PRESERVE_CALL_FRAMES, RELAX_CALL_FRAMES,
 };
 pub use budget::Limits;
 pub(crate) use input::validate_graph;

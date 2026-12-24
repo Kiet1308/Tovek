@@ -33,8 +33,10 @@ pub const FORCE_GENERAL_CFG: u32 = 1 << 11;
 pub const PRESERVE_CALL_FRAMES: u32 = 1 << 12;
 /// See [`CallFrames::Relaxed`].
 pub const RELAX_CALL_FRAMES: u32 = 1 << 13;
+/// Take no names from public libraries, and do not say which are in a script.
+pub const NO_LIBRARY_NAMES: u32 = 1 << 14;
 
-const NAMES: [(&str, u32); 14] = [
+const NAMES: [(&str, u32); 15] = [
     ("DONT_REUSE_VAR", DONT_REUSE_VAR),
     ("NO_SYNTH_HELPERS", NO_SYNTH_HELPERS),
     ("ASSUME_NO_NAN", ASSUME_NO_NAN),
@@ -49,6 +51,7 @@ const NAMES: [(&str, u32); 14] = [
     ("FORCE_GENERAL_CFG", FORCE_GENERAL_CFG),
     ("PRESERVE_CALL_FRAMES", PRESERVE_CALL_FRAMES),
     ("RELAX_CALL_FRAMES", RELAX_CALL_FRAMES),
+    ("NO_LIBRARY_NAMES", NO_LIBRARY_NAMES),
 ];
 
 /// The first ten bits.
@@ -166,6 +169,9 @@ pub struct EngineOptions {
     replaceable: bool,
     pub engine: Engine,
     pub frames: CallFrames,
+    /// A function that is one of a public library does not take its names from
+    /// there.
+    pub no_library_names: bool,
 }
 
 impl From<DecompileOptions> for EngineOptions {
@@ -202,6 +208,7 @@ impl EngineOptions {
             | u32::from(self.engine == Engine::General) * FORCE_GENERAL_CFG
             | u32::from(self.frames == CallFrames::Preserve) * PRESERVE_CALL_FRAMES
             | u32::from(self.frames == CallFrames::Relaxed) * RELAX_CALL_FRAMES
+            | u32::from(self.no_library_names) * NO_LIBRARY_NAMES
     }
 
     /// None for an unknown bit, and for two that contradict each other.
@@ -217,7 +224,8 @@ impl EngineOptions {
         if has(PRESERVE_CALL_FRAMES) && has(RELAX_CALL_FRAMES) {
             return Err("preserve-call-frames conflicts with relax-call-frames".into());
         }
-        let own = PRESERVE_BUILTIN_ARITY | FORCE_GENERAL_CFG | PRESERVE_CALL_FRAMES | RELAX_CALL_FRAMES;
+        let own =
+            PRESERVE_BUILTIN_ARITY | FORCE_GENERAL_CFG | PRESERVE_CALL_FRAMES | RELAX_CALL_FRAMES | NO_LIBRARY_NAMES;
         let options = DecompileOptions::from_flag_bits(bits & !own)
             .ok_or_else(|| format!("unsupported decompile flag bits: {bits}"))?;
         Ok(Self {
@@ -231,6 +239,7 @@ impl EngineOptions {
             } else {
                 CallFrames::Conservative
             },
+            no_library_names: has(NO_LIBRARY_NAMES),
         })
     }
 
@@ -315,7 +324,7 @@ mod tests {
 
     #[test]
     fn all_bits_go_there_and_back_but_for_those_that_contradict() {
-        for bits in 0..(RELAX_CALL_FRAMES << 1) {
+        for bits in 0..(NO_LIBRARY_NAMES << 1) {
             let parsed = EngineOptions::from_flag_bits(bits);
             let conflict = bits & PRESERVE_BUILTIN_ARITY != 0 && bits & ASSUME_STANDARD_LIBRARIES != 0
                 || bits & RELAX_CALL_FRAMES != 0 && bits & PRESERVE_CALL_FRAMES != 0;

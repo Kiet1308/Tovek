@@ -3,6 +3,8 @@
 
 This checks strict decompilation/recompilation and reports separate dataflow and
 AST metrics. It does not execute Roblox modules or certify their equivalence.
+With --ast the names are compared with the source, so the lifter may not take them
+from its table of public libraries: these modules are in it.
 """
 import argparse
 import collections
@@ -16,7 +18,7 @@ import tempfile
 
 from bytecode_roundtrip import compare_chunks, parse_chunk
 from bytecode_dataflow import compare_dataflow
-from roadmap_v2 import ROOT, checked, compile_source, compiler_flags, fixture_path, run, sha256
+from roadmap_v2 import ROOT, checked, compile_source, compiler_flags, fixture_path, own_names, run, sha256
 from source_fidelity import compare_ast, parse_ast
 from source_profiles import check_profiles, write_lock
 from output_quality import analyze_tree
@@ -38,6 +40,32 @@ def restore_pinned_line_endings(path, expected_sha256):
             path.write_bytes(candidate)
             return
     raise ValueError(f'file differs from pinned content: {path}')
+
+
+def checkout(manifest, vendor, *, fetch, timeout=30):
+    """Hold the repositories of a manifest against it; `fetch` those that are missing."""
+    for repository in manifest["repositories"]:
+        path = fixture_path(vendor, repository["name"])
+        commit = repository["commit"]
+        if not re.fullmatch(r"[0-9a-f]{40}", commit):
+            raise ValueError("manifest commit must be a full SHA")
+        if not path.exists() and fetch:
+            checked(["git", "clone", "--no-checkout", repository["url"], path], timeout=180)
+            checked(["git", "-C", path, "checkout", "--detach", commit], timeout=60)
+        head, _ = checked(["git", "-C", path, "rev-parse", "HEAD"], timeout=timeout)
+        if head.decode().strip() != commit:
+            raise ValueError(f"wrong commit: {repository['name']}")
+        license_ = repository["license"]
+        if fetch:
+            # Keep all subsequent consumers (including the exact source registry)
+            # on the same locked byte representation on Windows and Linux.
+            pinned_files = [(license_["path"], license_["sha256"])]
+            pinned_files.extend((entry["file"], entry["source_sha256"])
+                                for entry in manifest["sources"] if entry["repo"] == repository["name"])
+            for relative, digest in pinned_files:
+                restore_pinned_line_endings(fixture_path(path, relative), digest)
+        if sha256(fixture_path(path, license_["path"])) != license_["sha256"]:
+            raise ValueError(f"license hash mismatch: {repository['name']}")
 
 
 # Accept only a single canonical header. The compiler checks the literal
@@ -104,32 +132,12 @@ def main():
     if manifest["schema_version"] != 1 or not manifest["sources"]:
         parser.error("unsupported or empty manifest")
     args.vendor.mkdir(parents=True, exist_ok=True)
-    for repository in manifest["repositories"]:
-        path = fixture_path(args.vendor, repository["name"])
-        commit = repository["commit"]
-        if not re.fullmatch(r"[0-9a-f]{40}", commit):
-            parser.error("manifest commit must be a full SHA")
-        if not path.exists() and args.checkout:
-            checked(["git", "clone", "--no-checkout", repository["url"], path], timeout=180)
-            checked(["git", "-C", path, "checkout", "--detach", commit], timeout=60)
-        head, _ = checked(["git", "-C", path, "rev-parse", "HEAD"], timeout=args.timeout)
-        if head.decode().strip() != commit:
-            parser.error(f"wrong commit: {repository['name']}")
-        license_ = repository["license"]
-        if args.checkout:
-            # Keep all subsequent consumers (including the exact source registry)
-            # on the same locked byte representation on Windows and Linux.
-            pinned_files = [(license_["path"], license_["sha256"])]
-            pinned_files.extend((entry["file"], entry["source_sha256"])
-                                for entry in manifest["sources"] if entry["repo"] == repository["name"])
-            for relative, digest in pinned_files:
-                try:
-                    restore_pinned_line_endings(fixture_path(path, relative), digest)
-                except ValueError as error:
-                    parser.error(str(error))
-        if sha256(fixture_path(path, license_["path"])) != license_["sha256"]:
-            parser.error(f"license hash mismatch: {repository['name']}")
+    try:
+        checkout(manifest, args.vendor, fetch=args.checkout, timeout=args.timeout)
+    except ValueError as error:
+        parser.error(str(error))
     args.keep.mkdir(parents=True, exist_ok=True)
+    naming = own_names(args.lifter) if args.ast else []
     work = pathlib.Path(tempfile.mkdtemp(prefix="pv2-", dir=args.keep)).resolve()
 
     def process(item):
@@ -146,7 +154,7 @@ def main():
             bytecode = directory / (source.name + ".luaubc")
             bytecode.write_bytes(raw)
             decompiled, elapsed = run([args.lifter, bytecode, "--strict-no-synthetic-control",
-                                      "--script-name", entry["file"], *args.lifter_arg], timeout=args.timeout)
+                                      "--script-name", entry["file"], *naming, *args.lifter_arg], timeout=args.timeout)
             row["input"] = str(bytecode)
             if decompiled.returncode != 0:
                 raise RuntimeError(f"exit {decompiled.returncode}: {decompiled.stderr.decode(errors='replace')[:2000]}")

@@ -363,9 +363,22 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
                 self.newline();
             }
         }
+        self.heading();
         self.left_out(main)?;
         self.block(main.body)?;
         if self.out.len() > self.budget { Err(Stop::Over) } else { Ok(()) }
+    }
+
+    /// What libraries the functions of the program are from.
+    fn heading(&mut self) {
+        for line in self.tree.heading.lines() {
+            self.note(line);
+            self.newline();
+        }
+        if !self.tree.heading.is_empty() {
+            // It is not about the first statement.
+            self.newline();
+        }
     }
 
     /// The text and the events. Leaves the storage in `room`.

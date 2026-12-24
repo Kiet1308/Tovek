@@ -3,7 +3,7 @@
 
 use luau_lifter::{
     ASSUME_NO_NAN, ASSUME_STANDARD_LIBRARIES, COMPACT_STYLE, DONT_REUSE_VAR, EngineOptions, NO_DEINLINE,
-    NO_SYNTH_HELPERS, PRESERVE_BUILTIN_ARITY, STRICT_NO_SYNTHETIC_CONTROL, SYNTHESIZE_ARITHMETIC_LOOPS,
+    NO_LIBRARY_NAMES, NO_SYNTH_HELPERS, PRESERVE_BUILTIN_ARITY, STRICT_NO_SYNTHETIC_CONTROL, SYNTHESIZE_ARITHMETIC_LOOPS,
     engine::{FORCE_GENERAL_CFG, PRESERVE_CALL_FRAMES, RELAX_CALL_FRAMES},
     try_decompile_bytecode_with_settings,
 };
@@ -43,7 +43,7 @@ fn every_option_bit_does_what_it_says_or_nothing() {
     let by_compiler = copied.iter().filter(|(path, _)| !path.to_string_lossy().contains("guarded_calls"));
     assert!(by_compiler.flat_map(|(_, done)| done).all(|source| !source.contains("inferred")));
     for used in
-        [DONT_REUSE_VAR, ASSUME_NO_NAN, COMPACT_STYLE, NO_DEINLINE, PRESERVE_BUILTIN_ARITY, RELAX_CALL_FRAMES]
+        [DONT_REUSE_VAR, ASSUME_NO_NAN, COMPACT_STYLE, NO_DEINLINE, NO_LIBRARY_NAMES, PRESERVE_BUILTIN_ARITY, RELAX_CALL_FRAMES]
     {
         assert_ne!(all(used), plain, "bit {used}");
     }

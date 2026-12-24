@@ -61,6 +61,7 @@ Thumbs.db
 # Internal plans, reviews and generated acceptance evidence stay local.
 *.md
 !/README.md
+!/docs/library/NOTICES.md
 /docs/roadmap_v2_acceptance/
 /docs/roadmap_v2_research/
 /docs/bytecode_roundtrip/baseline_corpus*.json
@@ -79,3 +80,4 @@ Thumbs.db
 !/docs/bytecode_roundtrip/baseline_semantic_roundtrip.json
 !/docs/v2_8/public_proof_results.json
 !/docs/engine-v3/*.json
+!/docs/library/*.json

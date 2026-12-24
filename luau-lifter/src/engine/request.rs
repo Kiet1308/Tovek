@@ -4,6 +4,7 @@
 use super::{
     EngineReport, Libraries, Limits, Request, budget,
     input::{Input, VerifiedChunk},
+    library,
     report::Route,
     run::{self, Settings, Stop, Workspace},
 };
@@ -55,6 +56,7 @@ pub(super) fn run<'a>(
         unique: options.dont_reuse_var,
         compact: options.compact_style,
         longest: limits.output_bytes,
+        library: library::PUBLIC.filter(|_| !request.settings.no_library_names).map(library::Table::read),
     };
     if let Some(report) = report.as_deref_mut() {
         report.attempts = 1;

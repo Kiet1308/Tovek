@@ -50,6 +50,7 @@ mod inverse_calls;
 mod iteration_cell;
 mod kept_source_shapes;
 mod late_readability;
+mod library;
 mod library_constants;
 mod locals_over_limit_debug_names;
 mod long_elseif_chain;
