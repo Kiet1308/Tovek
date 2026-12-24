@@ -379,6 +379,13 @@ const CALLED: u32 = 4;
 /// What a method uses of its object.
 const KEPT: u32 = 8;
 
+/// The variable of a table that gets functions under names.
+fn variable(namer: &Namer<'_>, group: &[Definition]) -> Option<Local> {
+    let stored = group.iter().find(|definition| !definition.entry)?;
+    let Place::Field(base, _) = namer.census.functions[stored.function.index()].place else { return None };
+    namer.local(base)
+}
+
 impl Script {
     fn classes(&mut self, namer: &Namer<'_>) {
         let metatables = namer.census.metatables.iter().map(|&call| namer.arguments(call)[1]);
@@ -434,6 +441,15 @@ impl Script {
                     }
                 }
                 _ => {}
+            }
+        }
+        // `event:Connect(T.m)`: it gets what the event gives.
+        for &call in &census.connections {
+            if let Some(&given) = namer.arguments(call).first()
+                && let Expr::Field { base, name } = namer.bare(given)
+                && namer.on.fields.any(name)
+            {
+                self.on_others.extend(namer.path(base).map(|path| joined(path, name.0)));
             }
         }
         self.on_others.sort_unstable();
@@ -542,11 +558,9 @@ impl Script {
     /// The variable of a table that is made here, is no class and gets functions
     /// under names: they are called with the table or with something else.
     fn plain_table(&self, namer: &Namer<'_>, group: &[Definition]) -> Option<Local> {
-        let stored = group.iter().find(|definition| !definition.entry)?;
-        let Place::Field(base, _) = namer.census.functions[stored.function.index()].place else { return None };
-        let table = namer.local(base)?;
+        let table = variable(namer, group)?;
         let made = matches!(namer.bare(namer.binding(table).only), Expr::Table { .. });
-        (made && self.classes.binary_search(&stored.owner).is_err()).then_some(table)
+        (made && self.classes.binary_search(&group[0].owner).is_err()).then_some(table)
     }
 
     /// Which functions of such a table that look like methods are. One that works
@@ -651,6 +665,17 @@ impl Script {
             if !definition.entry && !namer.is_of(receiver, LBC_TYPE_ANY) {
                 open.push(at);
             }
+        }
+        // `Handlers[action](player, data)`: what is taken out by its key gets
+        // something else.
+        let uses = variable(namer, group).map_or(&[][..], |table| namer.census.uses(table));
+        let by_key = |used: &Use| match used.kind {
+            Kind::Index | Kind::Iterated => true,
+            Kind::Argument => matches!(namer.callee(used.node), Some((w::NOTHING, w::pairs | w::next))),
+            _ => false,
+        };
+        if uses.iter().any(by_key) {
+            return;
         }
         let owner = group[0].owner;
         let empty = &empty[empty.partition_point(|&(table, _)| table < owner)..];
