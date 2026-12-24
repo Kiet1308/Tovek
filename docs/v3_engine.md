@@ -159,8 +159,9 @@ Rules that cost the reader something are kept on purpose:
   call: read late, the copy would see what the call stored;
 * `local tag` and `tag = 7`, where `tag = 7` alone would make one function object of
   many;
-* `({})`, `{ nil, nil, nil }` and one key in brackets, where Luau would otherwise make
-  the table with another size, and so another order of `pairs` or another `#`.
+* `({})`, `{ nil, nil, nil }`, `{ nil, nil, x = nil }` and one key in brackets, where
+  Luau would otherwise make the table with another size, and so another order of `pairs`
+  or another `#`.
 
 ## Tests
 

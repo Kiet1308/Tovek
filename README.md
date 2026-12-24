@@ -347,25 +347,30 @@ Available in single-file and folder modes.
 Constants the compiler folded out of `math` read
 as `math.pi`, `2 * math.pi`, `math.rad(30)` and `math.huge` instead of
 `3.141592653589793`, `6.283185307179586`, `0.5235987755982988` and `1e999`, and
-vector constants as `Vector3.new(x, y, z)` in bytecode from Roblox (`-e`),
+vector constants as `Vector3.new(x, y, z)` in bytecode from Roblox (`-e`), or
+`Vector3.zero`, `Vector3.one` and `Vector3.yAxis` where they are that, and as
 `vector.create(x, y, z)` elsewhere. This applies only when the script
 never writes the library and never names getfenv/setfenv, so the spelling
 compiles back to the same constant, bit for bit. It assumes no other script
 replaces `math` in its environment; `--preserve-builtin-arity` does not assume
 that and keeps the number.
 
-A number constant that is exactly `p / q` with `q <= 1000` prints as that
-fraction when it reads shorter than its decimal: `task.wait(7 / 60)` instead of
-`task.wait(0.11666666666666667)`, `x * (8 / 11)`. Division is correctly
+A number constant that is exactly `p / q` with `q <= 1000`, or one part of up to a
+million, prints as that fraction when it reads shorter than its decimal:
+`task.wait(7 / 60)` instead of `task.wait(0.11666666666666667)`, `x * (8 / 11)`,
+`Chance = 1 / 4500`. Division is correctly
 rounded, so the fraction compiles back to the identical constant at every
 optimization level, with no library involved; this is the default. A fraction
 prints over the denominator its source most likely divided by when its lowest
 one is no denominator anyone writes, or the script keeps using a larger one:
 `Color3.new(190 / 255, ...)` rather than `38 / 51`, `UDim2.fromScale(1492 / 1920,
 814 / 1080)` in a 1920x1080 layout, `28 / 60` beside other sixtieths; unit
-fractions (`1 / 30`) stay as they are. Short decimals, integers, vector
-components and literal table keys stay as they are, and such numbers are no
-longer hoisted into named constants (`WAIT_INTERVAL`).
+fractions (`1 / 30`) stay as they are. Short decimals, fractions in a vector and literal table keys stay
+as they are, and such numbers are no longer hoisted into named constants
+(`WAIT_INTERVAL`).
+
+Whole thousands from 100,000 on are grouped, `Price = 2_500_000`. Keys, what is stored
+as an `Id`, numbers with other digits at the end and times in seconds are not.
 
 Many scripts are, in part or as a whole, a library everybody has: Promise, React,
 Fusion, Trove. Tovek knows about 6,000 functions of such libraries by a hash of what
