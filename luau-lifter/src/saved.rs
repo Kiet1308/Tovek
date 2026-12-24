@@ -67,7 +67,7 @@ pub fn bytecode<'a>(file: &[u8], payload: &'a [u8]) -> Result<Cow<'a, [u8]>, Str
         Ok(bytes) if bytes.is_empty() || is_bytecode(&bytes) => Ok(bytes.into()),
         _ if is_source(file, payload) => Err(SOURCE.into()),
         // A source that was saved as if it were bytecode.
-        Ok(bytes) if !bytes.iter().any(is_control) => Err(SOURCE.into()),
+        Ok(bytes) if !bytes.iter().any(is_control) && std::str::from_utf8(&bytes).is_ok() => Err(SOURCE.into()),
         // Whoever reads it says that it is of no version.
         Ok(bytes) => Ok(bytes.into()),
         Err(error) => Err(format!("base64: {error}")),
@@ -136,6 +136,8 @@ mod tests {
                 assert!(read(damaged.as_bytes()).unwrap_err().starts_with("base64: "), "{damaged:?}");
             }
         }
+        // No version that is known, and no text either.
+        assert_eq!(read(BASE64_STANDARD.encode(b"\xffinvalid").as_bytes()), Ok(b"\xffinvalid".into()));
         for nothing in ["", "\r\n", "-- Failed to get bytecode\n"] {
             assert_eq!(read(nothing.as_bytes()), Ok(Vec::new()));
         }
