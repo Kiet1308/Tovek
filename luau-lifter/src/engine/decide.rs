@@ -165,6 +165,9 @@ pub(in crate::engine) enum Home {
     At(OpId),
     /// `local x` alone, above the statement that stands there.
     Before(OpId),
+    /// `local x` alone, above the statement that stands there and outside any
+    /// `do` block that begins at it.
+    Above(OpId),
     /// By the header of a `for`.
     Loop(OpId),
 }
@@ -281,6 +284,9 @@ pub(in crate::engine) enum Style {
     /// A register that is used again is one variable for all it holds: for a
     /// function that has more names than Luau has room for.
     Tight,
+    /// Like `Readable`, but hoists escaping long-lived declarations above
+    /// `do ... end` blocks when `Tight` alone still exceeds Luau's local limit.
+    Hoisted,
     /// One variable per register between the closes of its cells, and nothing
     /// written past an operation with an effect.
     Plain,

@@ -477,7 +477,7 @@ impl Builder<'_, '_> {
         });
         let home = match self.plan.vars[var.index()].home {
             Home::Parameter => return false,
-            Home::At(op) | Home::Before(op) | Home::Loop(op) => op,
+            Home::At(op) | Home::Before(op) | Home::Above(op) | Home::Loop(op) => op,
         };
         start.is_some_and(|start| home >= start)
     }

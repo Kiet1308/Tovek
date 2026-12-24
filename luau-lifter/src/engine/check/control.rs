@@ -414,6 +414,7 @@ impl Checker<'_, '_> {
         {
             self.close_scope();
         }
+        self.declare_above(op)?;
         while let Some(&Scope { first, last }) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op)
         {
             self.next_scope += 1;
@@ -425,11 +426,24 @@ impl Checker<'_, '_> {
             self.work.frames.push(Frame { kind: Kind::Scope(last), scope, ..top });
         }
         self.declare_before(op)?;
-        self.next_begin = match self.work.before.get(self.next_before) {
-            _ if !self.plan.scopes.is_empty() => op,
-            Some(&(next, _)) => next,
-            None => OpId::NONE,
+        self.next_begin = if !self.plan.scopes.is_empty() {
+            op
+        } else {
+            let before = self.work.before.get(self.next_before).map_or(OpId::NONE, |&(next, _)| next);
+            let above = self.work.above.get(self.next_above).map_or(OpId::NONE, |&(next, _)| next);
+            if above < before { above } else { before }
         };
+        Ok(())
+    }
+
+    /// `local x` declared above the statement at `op` and outside any `do` starting there.
+    fn declare_above(&mut self, op: OpId) -> Proof {
+        while let Some(&(at, var)) = self.work.above.get(self.next_above).filter(|above| above.0 <= op) {
+            self.next_above += 1;
+            if !self.work.vars[var.index()].declared {
+                self.declare(var, at)?;
+            }
+        }
         Ok(())
     }
 

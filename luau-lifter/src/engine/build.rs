@@ -93,6 +93,7 @@ pub(in crate::engine) struct Workspace {
     /// `local x` alone, by the operation of the statement below; above a loop
     /// without a header by its step.
     before: Vec<(OpId, VarId)>,
+    above: Vec<(OpId, VarId)>,
     before_loops: Vec<(OpId, VarId)>,
     /// The trees of the choices whose value is tested as well, and the values.
     kept: Vec<(NodeId, ValueId)>,
@@ -244,6 +245,7 @@ pub(super) struct Builder<'x, 'a> {
     op: OpId,
     here: Lines,
     next_before: usize,
+    next_above: usize,
     next_scope: usize,
     /// The next operation that one of these two or the end of the innermost
     /// scope waits for.
@@ -284,6 +286,7 @@ pub(in crate::engine) fn function<'a>(
         op: OpId(0),
         here: Lines::default(),
         next_before: 0,
+        next_above: 0,
         next_scope: 0,
         next_start: 0,
         next_close: u32::MAX,
@@ -339,6 +342,7 @@ impl Builder<'_, '_> {
         }
         work.folded.start(program, ir, self.tree, self.function);
         work.before.clear();
+        work.above.clear();
         work.before_loops.clear();
         let parameters = self.tree.bindings.len() as u32;
         self.first = Local(self.tree.locals.len() as u32);
@@ -351,9 +355,13 @@ impl Builder<'_, '_> {
                 register: if var.invented { u8::MAX } else { var.reg.0 },
                 ..Variable::default()
             });
-            if let Home::Before(op) = var.home {
-                let steps = ir.op(op).form == Form::Step;
-                if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
+            match var.home {
+                Home::Before(op) => {
+                    let steps = ir.op(op).form == Form::Step;
+                    if steps { &mut work.before_loops } else { &mut work.before }.push((op, VarId(at as u32)));
+                }
+                Home::Above(op) => work.above.push((op, VarId(at as u32))),
+                _ => {}
             }
         }
         if program.chunk.first_classes && program.proto(ir.proto()).ops.has(LOP_NEWCLASS) {
@@ -384,6 +392,7 @@ impl Builder<'_, '_> {
         work.kept.sort_unstable();
         work.kept_heads.sort_unstable();
         work.before.sort_unstable();
+        work.above.sort_unstable();
         work.before_loops.sort_unstable();
         // Every parameter has a place in the list, read or not.
         for reg in 0..ir.parameters {
@@ -470,6 +479,10 @@ impl Builder<'_, '_> {
 
     /// The scopes and lone declarations that stand above the statement at `op`.
     fn begin_statement(&mut self, op: OpId) {
+        while let Some(&(_, var)) = self.work.above.get(self.next_above).filter(|above| above.0 <= op) {
+            self.next_above += 1;
+            self.declare_alone(self.local_of(var));
+        }
         while let Some(scope) = self.plan.scopes.get(self.next_scope).filter(|scope| scope.first <= op) {
             self.work.open.push(Open::Scope { last: scope.last, start: self.work.drafts.len() });
             self.next_scope += 1;
@@ -480,7 +493,9 @@ impl Builder<'_, '_> {
             self.declare_alone(self.local_of(var));
         }
         let scope = self.plan.scopes.get(self.next_scope).map_or(u32::MAX, |scope| scope.first.0);
-        self.next_start = self.work.before.get(self.next_before).map_or(scope, |before| scope.min(before.0.0));
+        let before = self.work.before.get(self.next_before).map_or(u32::MAX, |before| before.0.0);
+        let above = self.work.above.get(self.next_above).map_or(u32::MAX, |above| above.0.0);
+        self.next_start = scope.min(before).min(above);
     }
 
     /// A new statement begins at a word.

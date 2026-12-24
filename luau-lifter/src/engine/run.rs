@@ -100,7 +100,9 @@ impl Planner {
         ir.held = calls.held_by(ir.proto());
         let readable = self.checked(program, &ir, decide::Style::Readable);
         let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
-        let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
+        let plan = readable
+            .or_else(|fault| other(fault, decide::Style::Tight, self))
+            .or_else(|fault| other(fault, decide::Style::Hoisted, self));
         match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
             Ok(plan) => Ok((ir, plan)),
             Err(fault) => {

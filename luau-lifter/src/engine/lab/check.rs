@@ -135,6 +135,7 @@ fn said(ir: &Ir, plan: &Plan) -> String {
             Home::Parameter => "parameter".into(),
             Home::At(op) => format!("at {}", pc(op)),
             Home::Before(op) => format!("before {}", pc(op)),
+            Home::Above(op) => format!("above {}", pc(op)),
             Home::Loop(op) => format!("loop {}", pc(op)),
         };
         out += &format!(

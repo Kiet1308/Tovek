@@ -78,6 +78,7 @@ pub(in crate::engine) struct Workspace {
     vars: Vec<Known>,
     /// Those declared alone, by the operation below.
     before: Vec<(OpId, VarId)>,
+    above: Vec<(OpId, VarId)>,
     // ---- by operation
     seen: Vec<bool>,
     // ---- by block
@@ -147,6 +148,7 @@ struct Checker<'x, 'a> {
     /// The choice that is being stored in a variable.
     choosing: ChoiceId,
     next_before: usize,
+    next_above: usize,
     /// The first operation above which something may begin or end.
     next_begin: OpId,
     next_scope: usize,
@@ -205,6 +207,7 @@ pub(in crate::engine) fn check(
         own: VarId::NONE,
         choosing: ChoiceId::NONE,
         next_before: 0,
+        next_above: 0,
         next_begin: OpId(0),
         next_scope: 0,
         next_loop: 0,
@@ -286,8 +289,8 @@ impl Checker<'_, '_> {
             ($($name:ident),+) => {$( work.$name.clear(); )+};
         }
         emptied!(
-            copies, before, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now, cells,
-            tokens, carried, steps, labels, exits, through
+            copies, before, above, choices, place, ways, states, kept, kept_cells, frames, rounds, guards, scope, now,
+            cells, tokens, carried, steps, labels, exits, through
         );
         if ir.joins as usize != ir.values.len() {
             refill(&mut work.place, ir.edges.len(), 0);
@@ -350,11 +353,14 @@ impl Checker<'_, '_> {
                     (Home::Loop(header), Definition::Result(op)) => header == op,
                     _ => false,
                 };
-            if let Home::Before(op) = var.home {
-                work.before.push((op, VarId(at as u32)));
+            match var.home {
+                Home::Before(op) => work.before.push((op, VarId(at as u32))),
+                Home::Above(op) => work.above.push((op, VarId(at as u32))),
+                _ => {}
             }
         }
         work.before.sort_unstable();
+        work.above.sort_unstable();
         for tail in &plan.tails {
             // Nothing jumps out of a stretch behind its end.
             if let (How::Flag(flag) | How::Further(flag), Some(end)) = (tail.how, ir.blocks.get(tail.tail.index()))

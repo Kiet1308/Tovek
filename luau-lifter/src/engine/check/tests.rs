@@ -363,3 +363,67 @@ fn a_function_has_two_hundred_names() {
         }
     });
 }
+
+#[test]
+fn an_above_declaration_stays_in_scope_past_its_do_block() {
+    assert_eq!(
+        said(PLANS, "scope", |ir, plan| {
+            let first = nth(ir, LOP_CALL, 0);
+            let var = plan.variable[made(ir, first).index()];
+            plan.scopes.push(Scope { first, last: first });
+            plan.vars[var.index()].home = Home::Above(first);
+        }),
+        Ok(())
+    );
+}
+
+#[test]
+fn a_moved_table_filled_by_setlist_is_only_allowed_without_escape() {
+    let run = |escape_into_call: bool| -> Result<(), &'static str> {
+        let Ok(Input::Program(input)) = Input::read(PLANS, 1, Default::default()) else { panic!("a chunk") };
+        let mut chunk = input.chunk;
+        let id = named(&chunk, "listed");
+        let func = &mut chunk.functions[id];
+        // r0 = f (param), r1 = {}, r2 = MOVE r1 (alias below call base r3),
+        // r3 = f(1) or f(r2), SETLIST r2, r3, 1, RETURN r2.
+        let arg = if escape_into_call {
+            Word::bc(LOP_MOVE, 4, 2, 0)
+        } else {
+            Word::ad(LOP_LOADN, 4, 1)
+        };
+        func.max_stack_size = 5;
+        func.num_parameters = 1;
+        func.instructions = vec![
+            Word::bc(LOP_NEWTABLE, 1, 0, 0).with_aux(0),
+            Word::NOP,
+            Word::bc(LOP_MOVE, 2, 1, 0),
+            Word::bc(LOP_MOVE, 3, 0, 0),
+            arg,
+            Word::bc(LOP_CALL, 3, 2, 2),
+            Word::bc(LOP_SETLIST, 2, 3, 2).with_aux(1),
+            Word::NOP,
+            Word::bc(LOP_RETURN, 2, 2, 0),
+        ];
+        func.lines = None;
+        func.type_info = None;
+        func.debug_locals.clear();
+
+        let program = Program::new(&chunk, 1, false);
+        let ir = crate::engine::ssa::build(&program, ProtoId(id as u32), &[], &mut Default::default()).expect("values");
+        let mut plan = decide(&program, &ir, Style::Readable, &mut Default::default()).expect("a plan");
+        let setlist = nth(&ir, LOP_SETLIST, 0);
+        plan.acts[setlist.index()] = Act::Statement;
+        if let Some(lit) = plan.literals.first_mut() {
+            let nt = nth(&ir, LOP_NEWTABLE, 0);
+            lit.entries.end = lit.entries.start;
+            lit.last = nt;
+            let var = plan.variable[made(&ir, nt).index()];
+            if var.known() {
+                plan.vars[var.index()].home = Home::At(nt);
+            }
+        }
+        check(&program, &ir, &plan, &mut Workspace::default()).map_err(|fault| fault.reason)
+    };
+    assert_eq!(run(false), Ok(()));
+    assert_eq!(run(true), Err("an operation that is no statement"));
+}

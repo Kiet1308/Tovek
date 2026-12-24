@@ -339,14 +339,57 @@ impl Checker<'_, '_> {
     /// since but stores into it, also of itself.
     fn only_filled(&self, id: OpId) -> bool {
         let ir = self.ir;
-        let table = ir.operands(id)[0];
-        let Some(maker) = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE) else { return false };
-        let mut between = (maker.0 + 1..id.0).map(OpId);
-        let fills = |op: OpId| {
-            matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST) && ir.operands(op)[0] == table
+        let mut table = self.plan.operands(ir.op(id))[0];
+        let mut seen = Vec::new();
+        let maker = loop {
+            seen.push(table);
+            let Some(m) = ir.maker(table) else { return false };
+            let op = ir.op(m);
+            if op.code == LOP_NEWTABLE {
+                break m;
+            }
+            if op.code == LOP_MOVE && !op.reads.is_empty() {
+                let next = self.plan.operands(op)[0];
+                if seen.contains(&next) {
+                    return false;
+                }
+                table = next;
+                continue;
+            }
+            return false;
         };
-        let takes = |op: OpId| ir.operands(op).iter().skip(usize::from(fills(op))).any(|&read| read == table);
-        between.clone().all(|op| !takes(op)) || between.all(|op| fills(op) || !ir.op(op).effect.acts())
+        let mut aliases = vec![ValueId(ir.op(maker).writes.start)];
+        let mut escaped = false;
+        let mut only_fills_or_pure = true;
+        for raw in maker.0 + 1..id.0 {
+            let op_id = OpId(raw);
+            let op = ir.op(op_id);
+            let reads = self.plan.operands(op);
+            let raw_reads = ir.operands(op_id);
+            if op.code == LOP_MOVE
+                && !reads.is_empty()
+                && !op.writes.is_empty()
+                && (aliases.contains(&reads[0]) || raw_reads.first().is_some_and(|r| aliases.contains(r)))
+            {
+                let dst = ValueId(op.writes.start);
+                if !aliases.contains(&dst) {
+                    aliases.push(dst);
+                }
+                continue;
+            }
+            let is_fill = matches!(op.code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST)
+                && !reads.is_empty()
+                && (aliases.contains(&reads[0]) || raw_reads.first().is_some_and(|r| aliases.contains(r)));
+            if reads.iter().skip(usize::from(is_fill)).any(|r| aliases.contains(r))
+                || raw_reads.iter().skip(usize::from(is_fill)).any(|r| aliases.contains(r))
+            {
+                escaped = true;
+            }
+            if !is_fill && op.effect.acts() {
+                only_fills_or_pure = false;
+            }
+        }
+        !escaped || only_fills_or_pure
     }
 
     /// `local` in front of a statement for the variables that begin with it.
