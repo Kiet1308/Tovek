@@ -94,23 +94,17 @@ impl Last {
     /// `events` with 1 or 0.
     fn any(ir: &Ir<'_>, events: Vec<(u32, u32)>) -> Self {
         let mut this = Self { events, entered: vec![0; ir.blocks.len()] };
-        loop {
-            let mut changed = false;
-            for at in (0..ir.blocks.len()).filter(|&at| ir.blocks[at].live) {
-                if this.entered[at] != 0 {
-                    continue;
+        let block = |op: u32| ir.op(OpId(op)).block;
+        let ends = this.events.iter().zip(this.events.iter().skip(1).map(|next| block(next.0)).chain([BlockId::NONE]));
+        let mut todo: Vec<BlockId> = ends.filter(|&(&(op, tells), next)| tells != 0 && block(op) != next).map(|(&(op, _), _)| block(op)).collect();
+        while let Some(from) = todo.pop() {
+            for to in ir.successors(from).iter().map(|edge| edge.target).filter(|&to| ir.block(to).live) {
+                if std::mem::replace(&mut this.entered[to.index()], 1) == 0 && this.at(ir, At { block: to, upto: ir.block(to).ops.end }) != 0 {
+                    todo.push(to);
                 }
-                let some = ir.entries(BlockId(at as u32)).iter().any(|&edge| {
-                    let source = ir.edges[edge.index()].source;
-                    this.at(ir, At { block: source, upto: ir.block(source).ops.end }) != 0
-                });
-                this.entered[at] = u32::from(some);
-                changed |= some;
-            }
-            if !changed {
-                return this;
             }
         }
+        this
     }
 
     fn count(&self, upto: u32) -> usize {
@@ -126,12 +120,16 @@ impl Last {
     }
 }
 
-/// A register that closures share while it holds one of its variables.
+/// A register that closures share while it holds one of its variables. Each of
+/// these looks at all blocks, and most are never asked for.
 struct Cell {
+    reg: Reg,
+    /// Whether a closure stores in it: no call changes the others.
+    stored: bool,
     /// Whether some closure has the variable in it.
-    captured: Last,
-    closed: Last,
-    written: Last,
+    captured: OnceCell<Last>,
+    closed: OnceCell<Last>,
+    written: OnceCell<Last>,
 }
 
 /// What happens to the registers closures share, in order.
@@ -153,9 +151,8 @@ pub(super) enum Taken {
 pub(super) struct Side<'a> {
     pub ir: Ir<'a>,
     program: &'a Program<'a>,
-    /// The registers closures share, and whether one of them stores in it: no
-    /// call changes the others.
-    cells: Vec<(Reg, bool, OnceCell<Cell>)>,
+    /// The registers closures share.
+    cells: Vec<Cell>,
     told: OnceCell<Shares>,
     noise: OnceCell<Last>,
     /// By block: the start of the loop around it, or of the next one out if it
@@ -178,15 +175,15 @@ pub(super) struct Side<'a> {
 
 impl<'a> Side<'a> {
     pub fn new(program: &'a Program<'a>, ir: Ir<'a>) -> Self {
-        let mut cells: Vec<(Reg, bool, OnceCell<Cell>)> = Vec::new();
+        let mut cells: Vec<Cell> = Vec::new();
         for site in &ir.closures {
             let slots = program.slots(site.child);
             for (capture, slot) in ir.captures[site.captures.range()].iter().zip(slots) {
                 if let Capture::Shared(value) = *capture {
                     let reg = ir.value(value).reg;
-                    match cells.iter_mut().find(|cell| cell.0 == reg) {
-                        Some(cell) => cell.1 |= slot.written,
-                        None => cells.push((reg, slot.written, OnceCell::new())),
+                    match cells.iter_mut().find(|cell| cell.reg == reg) {
+                        Some(cell) => cell.stored |= slot.written,
+                        None => cells.push(Cell { reg, stored: slot.written, captured: OnceCell::new(), closed: OnceCell::new(), written: OnceCell::new() }),
                     }
                 }
             }
@@ -208,29 +205,46 @@ impl<'a> Side<'a> {
     }
 
     fn cell(&self, reg: Reg) -> Option<&Cell> {
-        let (.., cell) = self.cells.iter().find(|cell| cell.0 == reg)?;
-        Some(cell.get_or_init(|| {
-            let ir = &self.ir;
-            let Shares { closes, stores } = self.told.get_or_init(|| self.look_at_shared());
-            let closes = || closes.iter().filter(|close| close.1 <= reg).map(|close| close.0);
-            let shared = |capture: &Capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == reg);
+        self.cells.iter().find(|cell| cell.reg == reg)
+    }
+
+    /// The operations that end the variables of a register.
+    fn closes(&self, reg: Reg) -> impl Iterator<Item = u32> {
+        let closes = &self.told.get_or_init(|| self.look_at_shared()).closes;
+        closes.iter().filter(move |close| close.1 <= reg).map(|close| close.0)
+    }
+
+    fn capture(&self, cell: &Cell, at: At) -> bool {
+        let ir = &self.ir;
+        let captured = cell.captured.get_or_init(|| {
+            let shared = |capture: &Capture| matches!(*capture, Capture::Shared(value) if ir.value(value).reg == cell.reg);
             let captures = ir.closures.iter().filter(|site| ir.captures[site.captures.range()].iter().any(shared));
-            let mut captured: Vec<(u32, u32)> = captures.map(|site| (site.op.0, 1)).chain(closes().map(|op| (op, 0))).collect();
+            let mut captured: Vec<(u32, u32)> =
+                captures.map(|site| (site.op.0, 1)).chain(self.closes(cell.reg).map(|op| (op, 0))).collect();
             captured.sort_unstable();
-            let first = stores.partition_point(|store| store.0 < reg);
-            let written = stores[first..].iter().take_while(|store| store.0 == reg).map(|store| store.1);
-            Cell {
-                captured: Last::any(ir, captured),
-                closed: Last::of(ir, self.around(), closes()),
-                written: Last::of(ir, self.around(), written),
-            }
-        }))
+            Last::any(ir, captured)
+        });
+        captured.at(ir, at) != 0
+    }
+
+    fn closed(&self, cell: &Cell, at: At) -> u32 {
+        cell.closed.get_or_init(|| Last::of(&self.ir, self.around(), self.closes(cell.reg))).at(&self.ir, at)
+    }
+
+    fn written(&self, cell: &Cell, at: At) -> u32 {
+        let written = cell.written.get_or_init(|| {
+            let stores = &self.told.get_or_init(|| self.look_at_shared()).stores;
+            let first = stores.partition_point(|store| store.0 < cell.reg);
+            let own = stores[first..].iter().take_while(|store| store.0 == cell.reg);
+            Last::of(&self.ir, self.around(), own.map(|store| store.1))
+        });
+        written.at(&self.ir, at)
     }
 
     fn look_at_shared(&self) -> Shares {
         let ir = &self.ir;
         let mut shared = [false; 256];
-        self.cells.iter().for_each(|cell| shared[usize::from(cell.0.0)] = true);
+        self.cells.iter().for_each(|cell| shared[usize::from(cell.reg.0)] = true);
         let close = |(op, at): (&Op, u32)| if let Effect::Close(from) = op.effect { Some((at, from)) } else { None };
         let store = |value: &Value| match value.definition {
             Definition::Result(op) if shared[usize::from(value.reg.0)] => Some((value.reg, op.0)),
@@ -279,13 +293,13 @@ impl<'a> Side<'a> {
 
     /// Whether closures share what a register holds at some point.
     pub fn shared(&self, reg: Reg, at: At) -> bool {
-        self.cell(reg).is_some_and(|cell| cell.captured.at(&self.ir, at) != 0)
+        self.cell(reg).is_some_and(|cell| self.capture(cell, at))
     }
 
     /// Which of the variables that share a register it holds: the last scope
     /// that ended in it.
     pub fn opening(&self, reg: Reg, at: At) -> u32 {
-        self.cell(reg).map_or(0, |cell| cell.closed.at(&self.ir, at))
+        self.cell(reg).map_or(0, |cell| self.closed(cell, at))
     }
 
     /// The last operation that ran other code of the script.
@@ -388,21 +402,20 @@ impl<'a> Side<'a> {
     /// variable got this value.
     fn changed(&self, value: ValueId, at: At) -> Option<u32> {
         let &Value { reg, definition, .. } = self.ir.value(value);
-        let (.., cell) = self.cells.iter().find(|&&(of, stored, _)| of == reg && stored)?;
+        let cell = self.cell(reg).filter(|cell| cell.stored)?;
         let made = match definition {
             Definition::Parameter => At { block: BlockId(0), upto: 0 },
             Definition::Result(op) => At { block: self.ir.op(op).block, upto: op.0 + 1 },
             Definition::Join { block, .. } => At { block, upto: self.ir.block(block).ops.start },
         };
-        let now = if self.shared(reg, at) {
+        let now = if self.capture(cell, at) {
             self.noise(at)
         } else {
             // It keeps what it held when the closures lost it.
-            let closed = &cell.get()?.closed;
-            match closed.at(&self.ir, at) {
-                last if last == closed.at(&self.ir, made) => return None,
+            match self.closed(cell, at) {
+                last if last == self.closed(cell, made) => return None,
                 last if last >= JOIN => self.noise(at),
-                last if self.shared(reg, self.before(OpId(last - 1))) => self.noise(self.before(OpId(last - 1))),
+                last if self.capture(cell, self.before(OpId(last - 1))) => self.noise(self.before(OpId(last - 1))),
                 _ => return None,
             }
         };
@@ -442,7 +455,7 @@ impl<'a> Side<'a> {
     /// What a register that closures share holds at some point: a value, or
     /// [`unread`] where some meet that nothing reads.
     pub fn content(&self, reg: Reg, at: At) -> Option<ValueId> {
-        let last = self.cell(reg)?.written.at(&self.ir, at);
+        let last = self.written(self.cell(reg)?, at);
         if last == 0 {
             return (reg.0 < self.ir.parameters).then_some(ValueId(u32::from(reg.0)));
         }
@@ -457,7 +470,7 @@ impl<'a> Side<'a> {
     /// Whether the register is written in the block before some point.
     pub fn stored_in_block(&self, reg: Reg, at: At) -> bool {
         self.cell(reg).is_some_and(|cell| {
-            let last = cell.written.at(&self.ir, at);
+            let last = self.written(cell, at);
             last != 0 && last < JOIN && last > self.ir.block(at.block).ops.start
         })
     }
