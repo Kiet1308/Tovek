@@ -380,6 +380,7 @@ fn spelled_numbers_give_the_same_bits() {
     numbers.extend(
         bits(600).map(|bits| (bits % 5000) as f64 / (bits >> 40 & 1023) as f64).filter(|number| number.is_finite()),
     );
+    numbers.extend(bits(2000).map(|bits| 1.0 / (bits >> 40 & 0xFFFFF) as f64).filter(|number| number.is_finite()));
     for math in [true, false] {
         let spelling = Spelling::new(math, Constructor::Create, false, &numbers);
         let alone = texts(|b| numbers.iter().map(|&number| b.number(number)).collect(), &spelling);
@@ -431,6 +432,19 @@ fn fractions_take_the_denominator_the_source_had() {
     assert_eq!(alone(0.35), "0.35");
     assert_eq!(alone(1000.0 / 1001.0), "0.999000999000999");
     assert_eq!(alone(f64::from(0.1f32)), "0.10000000149011612");
+    // One part of many, but not two, and not where the decimal is short.
+    assert_eq!(alone(1.0 / 1300.0), "1 / 1300");
+    assert_eq!(alone(-1.0 / 4500.0), "-1 / 4500");
+    assert_eq!(alone(1.0 / 347500.0), "1 / 347500");
+    assert_eq!(alone(1.0 / 375000.0), "1 / 375_000");
+    assert_eq!(alone(1.0 / 999999.0), "1 / 999999");
+    assert_eq!(alone(1.0 / 1000001.0), "9.99999000001e-7");
+    assert_eq!(alone(2.0 / 4501.0), "0.00044434570095534326");
+    assert_eq!(alone(f64::from_bits((1.0f64 / 4500.0).to_bits() + 1)), "0.00022222222222222226");
+    assert_eq!(alone(1.0 / 4096.0), "0.000244140625");
+    assert_eq!(alone(1e-6), "1e-6");
+    // Other fractions of the program keep theirs.
+    assert_eq!(over(&[1.0 / 4500.0, 1.0 / 9000.0, 8.0 / 11.0], 8.0 / 11.0), "8 / 11");
 }
 
 /// A spelling is an expression: it groups, and a line may go on behind it.
