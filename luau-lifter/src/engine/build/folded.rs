@@ -85,7 +85,7 @@ impl Folded {
 
     /// The one variable a literal can have been.
     pub fn name(&self, value: Expr) -> Option<Local> {
-        let mut same = self.unread.iter().filter(|unread| unread.0 == value);
+        let mut same = self.unread.iter().filter(|unread| is_same(unread.0, value));
         same.next().filter(|_| same.next().is_none()).map(|unread| unread.1)
     }
 }
@@ -105,6 +105,14 @@ pub(super) fn loops(program: &Program) -> Vec<(usize, usize)> {
         loops.push((head, pc));
     }
     loops
+}
+
+/// `0` and `-0` are equal and not the same.
+fn is_same(a: Expr, b: Expr) -> bool {
+    match (a, b) {
+        (Expr::Number(a), Expr::Number(b)) => a.to_bits() == b.to_bits(),
+        _ => a == b,
+    }
 }
 
 /// Whether a constant is one of its own, unlike a small number.
@@ -136,7 +144,7 @@ impl Builder<'_, '_> {
             return value;
         }
         let folded = &mut self.work.folded;
-        let any = || folded.unread.iter().find(|unread| anew && unread.0 == value).map(|unread| unread.1);
+        let any = || folded.unread.iter().find(|unread| anew && is_same(unread.0, value)).map(|unread| unread.1);
         match folded.name(value).filter(|_| tells(value) && !short).or_else(any) {
             Some(local) => {
                 folded.anew = false;

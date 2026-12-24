@@ -85,3 +85,11 @@ fn a_captured_target_waits_for_no_call() {
     assert!(source.contains("\t\t\tlocal difference = i - fn(v)\n\t\t\tp, v = v, difference\n"), "{source}");
     assert!(source.contains("\tp, p2, p3 = p2, p3, p\n\tfn()\n\tp2, p = p, p2\n"), "{source}");
 }
+
+/// `zero_beside_a_minus_zero`: which literal was the variable a function takes.
+#[test]
+fn zero_is_not_the_minus_zero_a_closure_takes() {
+    let bytecode = include_bytes!("fixtures/zero_beside_a_minus_zero.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tprint(n, 0, b)\n\t\treturn v\n"), "{source}");
+}
