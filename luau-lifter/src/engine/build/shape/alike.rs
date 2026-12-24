@@ -86,6 +86,12 @@ impl<'t> Alike<'t> {
                 self.locals.extend(pairs);
                 names.len == others.len && self.lists(values, from)
             }
+            // A pass of a loop declares what the next one, in the same register,
+            // only stores: it has a value of its own, too.
+            (Stmt::Declare { names, values }, Stmt::Assign { targets, values: from }) if self.numbers.is_some() => {
+                let same = self.tree.bindings[names.range()].iter().zip(self.tree.list(targets));
+                names.len == targets.len && same.into_iter().all(|(&name, &to)| self.tree.expr(to) == Expr::Local(name)) && self.lists(values, from)
+            }
             (Stmt::Assign { targets, values }, Stmt::Assign { targets: others, values: from }) => {
                 self.lists(values, from) && self.lists(targets, others)
             }
@@ -178,7 +184,7 @@ const PASSES: usize = 32;
 /// Where no line tells: as many statements in a row that count on are a loop,
 /// up to as many passes as Luau writes out.
 pub(super) const LONE: usize = 4;
-const WRITTEN_OUT: usize = 25;
+pub(super) const WRITTEN_OUT: usize = 25;
 
 /// `f(1) f(2) f(3)` from one line, as Luau writes out a short loop: a block
 /// with `for i = 1, 3 do f(i) end` in its place. `above` is the line above it,
@@ -189,7 +195,7 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
     let looks: Vec<u64> = if alone { block.range().map(|at| look(tree, at)).collect() } else { Vec::new() };
     let start = block.range().start;
     let passes = |tree: &Tree, closed: &[Closed], at: usize| match alone {
-        true => passes_alone(tree, &looks[at - start..], start, until, at),
+        true => passes_alone(tree, &closed[at..], &looks[at - start..], start, until, at),
         false => passes(tree, closed, block, above, until, at),
     };
     let (mut at, first) = block.range().find_map(|at| Some((at, passes(tree, closed, at)?)))?;
@@ -215,6 +221,11 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
             at += 1;
         }
     }
+    Some(replace(tree, closed, made, calls))
+}
+
+/// A block of other statements, without some calls that were put back.
+pub(super) fn replace(tree: &mut Tree, closed: &mut Vec<Closed>, made: Vec<(Stmt, Lines, Closed)>, mut calls: Vec<Id>) -> List {
     if !calls.is_empty() {
         calls.sort_unstable();
         tree.restored.retain(|call| calls.binary_search(&call.0).is_err());
@@ -224,7 +235,7 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
         tree.say(stmt, lines);
         closed.push(known);
     }
-    Some(list)
+    list
 }
 
 /// The passes of a loop: how many statements one has, how many there are, and
@@ -237,7 +248,7 @@ struct Passes {
 }
 
 /// What a loop counts, and the numbers of the first pass that are made of it.
-struct Counter {
+pub(super) struct Counter {
     places: Vec<(Id, Made)>,
     from: f64,
     step: f64,
@@ -379,6 +390,9 @@ fn look(tree: &Tree, at: usize) -> u64 {
     let list = |kind: u64, list: List| tree.list(list).iter().fold(kind, |all, &id| mixed(all, value(tree, id)));
     match tree.stmts[at] {
         Stmt::Declare { names, values } => list(mixed(11, names.len.into()), values),
+        Stmt::Assign { targets, values } if tree.list(targets).iter().all(|&to| matches!(tree.expr(to), Expr::Local(_))) => {
+            list(mixed(11, targets.len.into()), values)
+        }
         Stmt::Assign { targets, values } => list(list(12, targets), values),
         Stmt::Compound { op, target, value: by } => {
             mixed(mixed(mixed(13, op as u64), value(tree, target)), value(tree, by))
@@ -392,7 +406,7 @@ fn look(tree: &Tree, at: usize) -> u64 {
 }
 
 /// The same without lines. `looks`: of this statement and of those behind it.
-fn passes_alone(tree: &Tree, looks: &[u64], start: usize, until: Id, at: usize) -> Option<Passes> {
+fn passes_alone(tree: &Tree, closed: &[Closed], looks: &[u64], start: usize, until: Id, at: usize) -> Option<Passes> {
     let end = at + looks.len();
     for length in 1..=PASS.min((end - at) / 3) {
         if looks[0] != looks[length] || looks[..2 * length] != looks[length..3 * length] {
@@ -403,10 +417,11 @@ fn passes_alone(tree: &Tree, looks: &[u64], start: usize, until: Id, at: usize) 
             (0..length).all(|part| alike.statements(at + part, at + pass * length + part))
         };
         let count = 1 + (1..(end - at) / length).take(WRITTEN_OUT + 1).take_while(|&pass| same(pass)).count();
+        let size = closed.iter().take(count * length).map(|closed| closed.size).sum::<u32>() as usize;
         if count > WRITTEN_OUT {
             return None;
         }
-        if count * length < LONE || count < 3 {
+        if size < LONE || count < 3 {
             continue;
         }
         if let Some((counter, calls)) = counts(tree, at, length, count) {
@@ -434,12 +449,21 @@ fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<(Optio
     if only_declares {
         return None;
     }
+    counted(tree, passes, |alike, pass| (0..length).all(|part| alike.statements(at + part, at + pass * length + part)))
+}
+
+/// The same for pieces of any kind: `like` compares the first with another one.
+pub(super) fn counted(
+    tree: &Tree,
+    passes: usize,
+    like: impl Fn(&mut Alike<'_>, usize) -> bool,
+) -> Option<(Option<Counter>, Vec<Id>)> {
     // By place: the number of the first pass, and what the second adds to it.
     let mut places: Vec<(Id, f64, f64)> = Vec::new();
     let mut calls = Vec::new();
     for pass in 1..passes {
         let mut alike = Alike { numbers: Some(Vec::new()), ..Alike::new(tree) };
-        if !(0..length).all(|part| alike.statements(at + part, at + pass * length + part)) {
+        if !like(&mut alike, pass) {
             return None;
         }
         calls.append(&mut alike.calls);
@@ -498,7 +522,7 @@ fn escapes(tree: &Tree, passes: std::ops::Range<usize>, behind: std::ops::Range<
 }
 
 /// Whether statements, or the condition below them, have one of the variables.
-fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> bool {
+pub(super) fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> bool {
     let mut blocks = vec![list];
     let mut values: Vec<Id> = Vec::new();
     values.extend((until != NONE).then_some(until));
@@ -551,7 +575,7 @@ fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> bool {
     false
 }
 
-fn write_loop(tree: &mut Tree, body: List, passes: usize, counter: Option<Counter>) -> Stmt {
+pub(super) fn write_loop(tree: &mut Tree, body: List, passes: usize, counter: Option<Counter>) -> Stmt {
     let local = Local(tree.locals.len() as u32);
     tree.locals.push(Variable { loops: true, invented: true, register: u8::MAX, ..Variable::default() });
     let (from, step) = match &counter {

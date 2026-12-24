@@ -327,8 +327,8 @@ impl Finder<'_, '_> {
     /// then goes down to a variable: all the stores up to there are one.
     fn exchange(&mut self, last: OpId) -> Option<OpId> {
         let ir = self.ir;
-        let end = self.kept(last)?;
-        let first = end;
+        let first = self.kept(last)?;
+        let top = ir.values[ir.op(first).writes.start as usize].reg;
         // The stores between belong to it, and so do more values kept.
         let mut stores: Vec<(OpId, OpId)> = vec![(first, last)];
         let mut at = first.0 + 1;
@@ -341,13 +341,13 @@ impl Finder<'_, '_> {
                 continue;
             }
             match self.plan.acts[id.index()] {
-                Act::Nothing | Act::Forward => continue,
-                _ if self.stores(id) => {
+                Act::Nothing => continue,
+                _ if self.stores(id) || self.replaces(id, top) => {
                     if stores.iter().all(|&(_, store)| store != id) {
                         stores.push((id, id));
                     }
                 }
-                Act::Place if op.writes.len() == 1 => {
+                Act::Place | Act::Forward if op.writes.len() == 1 => {
                     // An operand of one of them; one read behind is kept too.
                     let reader = self.operands.of[op.writes.start as usize].reader;
                     if reader > end && self.kept(reader) == Some(id) && reader.0 == end.0 + 1 {
@@ -375,9 +375,15 @@ impl Finder<'_, '_> {
         if !(2..=TARGETS).contains(&stores.len()) || reads.into_iter().any(|&read| stored(read)) {
             return None;
         }
+        // A copy that one reader alone needs is no statement by itself, unless it
+        // goes to a parameter. One statement is not worth another one.
+        let to = |store: OpId| ir.values[ir.op(store).writes.start as usize].reg;
+        if stores.iter().filter(|&&(_, store)| self.stores(store) || to(store).0 < ir.parameters).count() < 2 {
+            return None;
+        }
         stores.sort_unstable();
         // Which of two values one variable gets nobody can tell.
-        let reg = |&(_, store): &(OpId, OpId)| ir.values[ir.op(store).writes.start as usize].reg;
+        let reg = |&(_, store): &(OpId, OpId)| to(store);
         if (1..stores.len()).any(|at| stores[..at].iter().any(|other| reg(other) == reg(&stores[at]))) {
             return None;
         }
@@ -417,11 +423,21 @@ impl Finder<'_, '_> {
             && ir.values[ir.op(copy).writes.start as usize].reg < ir.value(ir.operands(copy)[0]).reg
     }
 
+    /// Whether a copy goes to a variable below the values that are kept, though
+    /// one reader alone would do without it.
+    fn replaces(&self, id: OpId, top: Reg) -> bool {
+        let op = self.ir.op(id);
+        self.plan.acts[id.index()] == Act::Forward
+            && op.code == LOP_MOVE
+            && op.form == Form::Plain
+            && self.ir.values[op.writes.start as usize].reg < top
+    }
+
     /// The operation that makes the value a MOVE takes down to its variable, if
     /// a variable that value was read from is stored in between.
     fn kept(&self, copy: OpId) -> Option<OpId> {
         let ir = self.ir;
-        if !self.stores(copy) || !self.goes_down(copy) {
+        if !self.goes_down(copy) || !self.stores(copy) && self.plan.acts[copy.index()] != Act::Forward {
             return None;
         }
         let maker = self.placed(ir.operands(copy)[0])?;
@@ -430,8 +446,9 @@ impl Finder<'_, '_> {
         }
         let reads =
             |reg: Reg| ir.operands(maker).iter().any(|&read| ir.value(read).reg == reg && !framed(ir, maker, read));
+        let top = ir.value(ir.operands(copy)[0]).reg;
         let between = (maker.0 + 1..copy.0).map(OpId);
-        let mut stores = between.filter(|&id| self.stores(id));
+        let mut stores = between.filter(|&id| self.stores(id) || self.replaces(id, top));
         stores.any(|id| reads(ir.values[ir.op(id).writes.start as usize].reg)).then_some(maker)
     }
 

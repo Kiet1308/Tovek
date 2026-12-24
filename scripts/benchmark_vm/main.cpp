@@ -80,8 +80,12 @@ int main(int argc, char** argv)
     luaL_sandboxthread(state);
     lua_callbacks(state)->userdata = &budget;
     lua_callbacks(state)->interrupt = [](lua_State* thread, int gc) {
-        if (!gc && std::chrono::steady_clock::now() > static_cast<Budget*>(lua_callbacks(thread)->userdata)->deadline)
-            luaL_error(thread, "benchmark runtime timeout");
+        if (gc || std::chrono::steady_clock::now() <= static_cast<Budget*>(lua_callbacks(thread)->userdata)->deadline)
+            return;
+        // As an error the program could catch it and say something else.
+        fflush(stdout);
+        fprintf(stderr, "benchmark runtime timeout\n");
+        _Exit(1);
     };
     int status = 0;
     try

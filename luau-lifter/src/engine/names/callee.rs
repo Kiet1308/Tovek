@@ -35,7 +35,7 @@ impl Pool {
     }
 
     /// The word of the vocabulary a verb is, whatever its first letter.
-    fn verb(&self, verb: &str) -> Word {
+    pub fn verb(&self, verb: &str) -> Word {
         let mut small = [0; 24];
         let Some(small) = small.get_mut(..verb.len()) else { return w::NOTHING };
         small.copy_from_slice(verb.as_bytes());
@@ -251,6 +251,20 @@ impl Pool {
             Some(last) if way && last != w::lerp && last != w::bezier && self.eases(function) => &BACK[..4],
             _ => &[],
         }
+    }
+
+    /// Whether a function answers with yes or no.
+    pub fn asks(&self, function: Word) -> bool {
+        let mut all = words(self.str(function)).map(str::to_ascii_lowercase);
+        all.next().is_some_and(|verb| matches!(&*verb, "is" | "are" | "has")) && all.next().is_some()
+    }
+
+    /// Whether a function calls another one with every new value of what it is
+    /// told by name.
+    pub fn watches(&self, function: Word) -> bool {
+        let text = self.str(function);
+        matches!(text, "OnChange" | "OnChanged" | "OnSet" | "onChange" | "onChanged" | "onSet")
+            || matches!(words(text).next(), Some("observe" | "Observe")) && !["Tag", "Child", "Descendant", "Key"].iter().any(|other| text.contains(other))
     }
 
     /// A field that adds up time.

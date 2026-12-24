@@ -4,6 +4,7 @@
 //! seldom, and the few are looked at here. `input` settles them then.
 
 use super::{operands::clobbered, values::*, *};
+use rustc_hash::{FxHashMap, FxHashSet};
 use std::cell::Cell;
 
 /// A test and the one before it of the same value, if there is one.
@@ -33,9 +34,7 @@ pub(in crate::engine) enum Asks {
 /// So many words in front of a closure are searched for what it takes.
 const NEAR: usize = 1 << 12;
 /// So many joins are followed to see what a value can be.
-const SOME: usize = 64;
-/// So many copies of a value are followed.
-const COPIES: usize = 4;
+const SOME: usize = 1 << 10;
 
 #[derive(Clone, Copy, PartialEq)]
 enum Known {
@@ -43,6 +42,23 @@ enum Known {
     Boolean(bool),
     Number(f64),
     String(usize),
+}
+
+/// What the search has found out for the tests before.
+struct Search {
+    /// See [`Builder::find_above`].
+    above: Vec<u32>,
+    /// See [`Builder::is_state`].
+    states: FxHashMap<ValueId, bool>,
+    /// So many more values are looked at in this function.
+    left: usize,
+}
+
+/// Where a value comes from.
+struct Sources {
+    constants: Vec<Known>,
+    /// It may come from the turn of a loop before.
+    round: bool,
 }
 
 impl Builder<'_, '_> {
@@ -90,16 +106,16 @@ impl Builder<'_, '_> {
     #[cold]
     pub(super) fn answers(&mut self) -> Asks {
         let suspects = std::mem::take(&mut self.work.suspects);
-        let mut above = Vec::new();
-        let answer = suspects.iter().map(|suspect| self.answer(suspect, &mut above)).find(|&asks| asks != Asks::Nothing);
+        let mut search = Search { above: Vec::new(), states: FxHashMap::default(), left: SOME + 16 * self.ir.ops.len() };
+        let answer = suspects.iter().map(|suspect| self.answer(suspect, &mut search)).find(|&asks| asks != Asks::Nothing);
         self.work.suspects = suspects;
         answer.unwrap_or_default()
     }
 
-    fn answer(&self, &Suspect { test, before }: &Suspect, above: &mut Vec<u32>) -> Asks {
+    fn answer(&self, &Suspect { test, before }: &Suspect, search: &mut Search) -> Asks {
         let Some(op) = self.ir.ops.get(test.index()) else { return Asks::Nothing };
         let given = &Cell::new(false);
-        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, 0, given));
+        let constants = self.ir.operands(test).iter().map(|&value| self.constant(value, given, search));
         let constants: Vec<Option<Known>> = constants.collect();
         // A call may have been put back in its place.
         let first = match self.ir.operands(test).first() {
@@ -113,13 +129,16 @@ impl Builder<'_, '_> {
             (LOP_FORNPREP, _) => false,
             (code, &[one, other]) if TWO.has(code) => match (one, other) {
                 (Some(_), Some(_)) => true,
-                (Some(Known::Number(_)), None) => self.is_state(self.ir.operands(test)[1]),
-                (None, Some(Known::Number(_))) => self.is_state(first),
+                (Some(Known::Number(_)), None) => self.is_state(self.ir.operands(test)[1], search),
+                (None, Some(Known::Number(_))) => self.is_state(first, search),
                 _ => false,
             },
             (_, [Some(_)]) => true,
             (LOP_JUMPIF | LOP_JUMPIFNOT, _) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, true),
-            (code, [None]) => before.known() && self.is_told(test, before, above) || code == LOP_JUMPXEQKN && self.is_state(first),
+            (_, [None]) if matches!(self.ir.value(first).kind, Kind::Table | Kind::Function) => self.silences(test, false),
+            (code, [None]) => {
+                before.known() && self.is_told(test, before, &mut search.above) || code == LOP_JUMPXEQKN && self.is_state(first, search)
+            }
             _ => false,
         };
         match asks {
@@ -136,22 +155,72 @@ impl Builder<'_, '_> {
 
     /// The constant a value is, wherever it comes from. `given`: it may be one
     /// that the function was given.
-    fn constant(&self, value: ValueId, depth: usize, given: &Cell<bool>) -> Option<Known> {
-        if depth == COPIES || self.is_exposed(value) {
-            return None;
-        }
-        let op = match self.ir.value(value).definition {
-            Definition::Result(op) => op,
-            Definition::Join { .. } => {
-                let mut inputs = self.ir.inputs(value).iter().filter(|&&input| input != value);
-                let first = self.constant(*inputs.next()?, depth + 1, given)?;
-                return inputs.all(|&input| self.constant(input, depth + 1, given) == Some(first)).then_some(first);
+    fn constant(&self, value: ValueId, given: &Cell<bool>, search: &mut Search) -> Option<Known> {
+        let sources = self.sources(value, false, given, &mut search.left)?;
+        if let [constant] = sources.constants[..] { Some(constant) } else { None }
+    }
+
+    /// Whether a value is a number that only constants and itself make, and
+    /// that goes round a loop.
+    fn is_state(&self, value: ValueId, search: &mut Search) -> bool {
+        // Most tests of a machine ask the same one.
+        *search.states.entry(value).or_insert_with(|| {
+            self.sources(value, true, &Cell::new(false), &mut search.left).is_some_and(|sources| {
+                let mut numbers = sources.constants.iter().filter(|known| matches!(known, Known::Number(_)));
+                let first = numbers.next();
+                sources.round && numbers.any(|other| Some(other) != first)
+            })
+        })
+    }
+
+    /// All constants a value can come from; none if it can be something else.
+    /// `steps`: what is worked out from a value counts as the value. Without, one
+    /// constant is enough.
+    fn sources(&self, value: ValueId, steps: bool, given: &Cell<bool>, left: &mut usize) -> Option<Sources> {
+        let mut seen = FxHashSet::from_iter([value]);
+        let mut open = vec![value];
+        let mut sources = Sources { constants: Vec::new(), round: false };
+        while let Some(value) = open.pop() {
+            if self.is_exposed(value) || seen.len() > SOME {
+                return None;
             }
-            Definition::Parameter => return None,
-        };
+            let mut follow = |value: ValueId| {
+                if seen.insert(value) {
+                    open.push(value);
+                }
+            };
+            match self.ir.value(value).definition {
+                Definition::Parameter => return None,
+                Definition::Join { block, .. } => {
+                    let back = |edge: &EdgeId| self.ir.edges[edge.index()].source >= block;
+                    sources.round |= self.ir.entries(block).iter().any(back);
+                    let inputs = self.ir.inputs(value);
+                    *left = left.checked_sub(inputs.len())?;
+                    inputs.iter().for_each(|&input| follow(input));
+                }
+                Definition::Result(op) => {
+                    let code = self.ir.op(op).code;
+                    if code == LOP_MOVE || steps && STEPS.has(code) {
+                        follow(self.ir.operands(op)[0]);
+                        continue;
+                    }
+                    let known = self.loaded(op, given)?;
+                    if !sources.constants.contains(&known) {
+                        sources.constants.push(known);
+                    }
+                    if !steps && sources.constants.len() > 1 {
+                        return None;
+                    }
+                }
+            }
+        }
+        Some(sources)
+    }
+
+    /// The constant an operation loads.
+    fn loaded(&self, op: OpId, given: &Cell<bool>) -> Option<Known> {
         let word = self.ir.word(op);
         match self.ir.op(op).code {
-            LOP_MOVE => self.constant(self.ir.operands(op)[0], depth + 1, given),
             LOP_GETUPVAL => {
                 let slot = self.slots[usize::from(word.b)];
                 let root = slot.root.filter(|root| slot.readonly && !root.shared)?;
@@ -183,46 +252,6 @@ impl Builder<'_, '_> {
             }
             _ => loaded(word, self.ir.constants),
         }
-    }
-
-    /// Whether a value is a number that only constants and itself make, and
-    /// that goes round a loop.
-    fn is_state(&self, value: ValueId) -> bool {
-        if self.is_exposed(value) {
-            return false;
-        }
-        let mut seen = vec![value];
-        let mut constants: Vec<f64> = Vec::new();
-        let (mut next, mut round) = (0, false);
-        while let Some(&value) = seen.get(next) {
-            next += 1;
-            let mut follow = |value: ValueId| {
-                if !seen.contains(&value) {
-                    seen.push(value);
-                } else {
-                    round = true;
-                }
-            };
-            match self.ir.value(value).definition {
-                Definition::Parameter => return false,
-                Definition::Join { .. } => self.ir.inputs(value).iter().for_each(|&input| follow(input)),
-                Definition::Result(op) => match loaded(self.ir.word(op), self.ir.constants) {
-                    Some(Known::Number(number)) => {
-                        if !constants.contains(&number) {
-                            constants.push(number);
-                        }
-                    }
-                    // `while state do`: the last one is none.
-                    Some(_) => {}
-                    None if STEPS.has(self.ir.op(op).code) => follow(self.ir.operands(op)[0]),
-                    _ => return false,
-                },
-            }
-            if seen.len() > SOME {
-                return false;
-            }
-        }
-        round && constants.len() > 1
     }
 
     /// Whether every way to a test goes through one side of an earlier one that
@@ -284,9 +313,9 @@ impl Builder<'_, '_> {
     }
 }
 
-const TWO: Ops = Ops::of(&[LOP_JUMPIFEQ, LOP_JUMPIFNOTEQ, LOP_JUMPIFLT, LOP_JUMPIFNOTLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLE]);
+pub(super) const TWO: Ops = Ops::of(&[LOP_JUMPIFEQ, LOP_JUMPIFNOTEQ, LOP_JUMPIFLT, LOP_JUMPIFNOTLT, LOP_JUMPIFLE, LOP_JUMPIFNOTLE]);
 const JUMPS: Ops = Ops::of(&[LOP_JUMP, LOP_JUMPIF, LOP_JUMPIFNOT, LOP_JUMPXEQKNIL, LOP_JUMPXEQKB, LOP_JUMPXEQKN, LOP_JUMPXEQKS]).with(TWO);
-const STEPS: Ops = Ops::of(&[LOP_MOVE, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_IDIVK, LOP_ADD, LOP_SUB, LOP_MUL]);
+const STEPS: Ops = Ops::of(&[LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_MODK, LOP_IDIVK, LOP_ADD, LOP_SUB, LOP_MUL]);
 
 fn loaded(word: Word, constants: &[Constant]) -> Option<Known> {
     let constant = |at: usize| match *constants.get(at)? {

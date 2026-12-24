@@ -22,6 +22,16 @@ fn all(bits: u32) -> Vec<(std::path::PathBuf, Result<String, String>)> {
     paths.into_iter().map(run).collect()
 }
 
+/// A thread keeps its storage from script to script.
+#[test]
+fn a_script_comes_out_the_same_whatever_came_before_it() {
+    for (path, done) in all(0) {
+        let bytes = std::fs::read(&path).unwrap();
+        let alone = std::thread::spawn(move || try_decompile_bytecode_with_settings(&bytes, 1, None, EngineOptions::default()));
+        assert_eq!(alone.join().unwrap(), done, "{}", path.display());
+    }
+}
+
 #[test]
 fn every_option_bit_does_what_it_says_or_nothing() {
     let plain = all(0);

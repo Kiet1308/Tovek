@@ -8,7 +8,7 @@ use super::{
     methods::Receiver,
     own::{self, Is, TYPE, Values},
     pool::{Own, Pool, Word},
-    uses::{CALLED, FUNCTION, Home, Kind, THROUGH, any, bare},
+    uses::{CALLED, FUNCTION, Home, Kind, Place, THROUGH, any, bare},
     vocabulary as w, words,
 };
 use crate::engine::tree::{Binary, Expr, FnId, Id, List, Local, NONE};
@@ -364,7 +364,7 @@ impl Namer<'_> {
             };
             // Two vectors a function takes are not `vector3` and `b`.
             let rank = if matches!(named.name, w::vector3 | w::vector2 | w::vector) { TYPE } else { named.rank };
-            return Some(Named { name: name.unwrap_or(named.name), rank, ..named });
+            return Some(Named { name: self.pool.uncloned(name.unwrap_or(named.name)), rank, ..named });
         }
         // A function that is passed `print` is no `Print`.
         if self.global(value).is_some_and(words::builtin) {
@@ -373,7 +373,7 @@ impl Namer<'_> {
         let own = own::name(self, value).filter(|own| own.noun && !says_nothing(own.name))?;
         let rank = if own::only_a_type(self, value) { TYPE } else { own.rank };
         let name = if self.pool.constant(own.name) { self.no_constant(own.name) } else { None };
-        Some(Named { name: name.unwrap_or(own.name), rank, noun: own.noun, why: Reason::Call })
+        Some(Named { name: self.pool.uncloned(name.unwrap_or(own.name)), rank, noun: own.noun, why: Reason::Call })
     }
 
     /// `MAX_SPEED` as the name of something that is not always the same.
@@ -394,8 +394,12 @@ impl Namer<'_> {
                 .iter()
                 .find(|used| used.kind == Kind::Returned && used.other == Id(1))
             && self.always_returned(FnId(used.function), local)
-            && let Some(name) = self.function_name(FnId(used.function))
-            && let Some(name) = self.pool.of_maker(name)
+            && let Some(function) = self.function_name(FnId(used.function))
+            && let Some(name) = self.pool.of_maker(function).or_else(|| {
+                // `function Module.IsReady() return isReady end`
+                let member = matches!(self.census.functions[used.function as usize].place, Place::Field(..) | Place::Entry(..));
+                if member && self.pool.asks(function) { self.pool.camel(function) } else { None }
+            })
         {
             let own = binding.function == used.function && !used.has(THROUGH);
             return Some(Own::new(name, if own { 40 } else { SETTLED }));

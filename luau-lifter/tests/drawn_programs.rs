@@ -73,19 +73,19 @@ fn a_list_nothing_gets_to_is_no_place_for_a_call() {
 fn a_function_a_closure_replaces_can_give_more() {
     let bytecode = include_bytes!("fixtures/function_stored_by_a_closure.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
-    assert!(source.contains("print((fn()))") && source.contains("return { (fn()) }"), "{source}");
+    assert!(source.contains("print((get()))") && source.contains("return { (get()) }"), "{source}");
 }
 
 /// Copied into place, a table is in a variable that a closure has before its
-/// entries are looked up, and the code of a function whose variable is another
-/// one by then is no call of it.
+/// entries are looked up, as it is when `state = make()` is compiled again. The
+/// code of a function whose variable is another one by then is no call of it.
 #[test]
 fn copied_functions_and_the_variables_closures_have() {
     let bytecode = include_bytes!("fixtures/drawn_at_o2.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
-    assert!(source.contains("\tstate = {}\n\tstate[1] = Beta.Item\n"), "{source}");
+    assert!(source.contains("\tstate = make() -- inferred equivalent call\n"), "{source}");
     assert!(source.contains("\t\tc = game:Get(Beta.find(\"1\"))\n"), "{source}");
-    assert_eq!(source.matches("inferred").count(), 2, "{source}");
+    assert_eq!(source.matches("inferred").count(), 4, "{source}");
 }
 
 /// Luau lets a function that was copied into place take `value` itself, though
@@ -150,4 +150,13 @@ fn a_loop_written_out_counts_down_from_zero_without_a_sign() {
     assert!(source.contains("for i = 1, 3 do\n\tEmit(4 - i * 4, i)\nend"), "{source}");
     // Nor is `0` the same as `-0`.
     assert!(source.contains("Emit(0)\nEmit(-0)\nEmit(-0)"), "{source}");
+}
+
+/// `log(key) and nil and { 1, 2 } or { 3 }`: Luau keeps the code of the first
+/// table, which nothing reaches. Compiled at `-O2 -g1`.
+#[test]
+fn a_table_nothing_reaches_fills_no_other() {
+    let bytecode = include_bytes!("fixtures/table_never_made.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).expect("decompiles");
+    assert!(source.contains("\tlog(key)\n\tlocal list2 = { { 3 }, nil }\n\tlist[1] = list2\n"), "{source}");
 }

@@ -182,6 +182,8 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
         Is::Vector => own(w::vector3, 60),
         Is::Binary(op, left, right) => binary(of, op, left, right, depth),
         Is::And(last) => guarded_child(of, last).or_else(|| at(of, last, depth + 1)),
+        // `x and 1 or -1`
+        Is::Or(first, second) if let Is::And(last) = of.is(first) && signs(of, last, second) => own(w::sign, 40),
         // `attributes[name] or attributes.Icon`: an entry looked up by a
         // computed key says nothing, what stands in for it does.
         Is::Or(first, second) => match of.is(first) {
@@ -197,13 +199,19 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
                 let second = at(of, second, depth + 1).filter(|own| own.rank >= MEANINGFUL);
                 second.or_else(|| at(of, first, depth + 1))
             }
-            // `options or {}`
-            Is::Variable if of.is(second) == Is::Table => {
-                chosen(of, first, depth).map(|own| Own { rank: own.rank.min(MEANINGFUL - 1), ..own })
+            // `options or {}`, `speed or 16`
+            Is::Variable if of.is(second) == Is::Table || constant(of, second) => {
+                let own = chosen(of, first, depth).filter(|own| of.is(second) == Is::Table || !super::state::vague(of.pool(), own.name))?;
+                Some(Own { rank: own.rank.min(MEANINGFUL - 1), ..own })
             }
             // Any other default may be no child at all.
             _ => at(of, first, depth + 1).filter(|own| own.name != w::child || of.is_nil(second)),
         },
+        Is::Select if let (Some(first), Some(second), None) = (of.choice(value, 0), of.choice(value, 1), of.choice(value, 2))
+            && signs(of, first, second) =>
+        {
+            own(w::sign, 40)
+        }
         Is::Select => {
             let mut said = None;
             let mut index = 0;
@@ -227,6 +235,11 @@ fn at<S: Values>(of: &mut S, value: S::Value, depth: usize) -> Option<Own> {
     }
 }
 
+/// Whether two values are 1 and -1.
+fn signs<S: Values>(of: &mut S, one: S::Value, other: S::Value) -> bool {
+    matches!((of.number(one), of.number(other)), (Some(1.0), Some(-1.0)) | (Some(-1.0), Some(1.0)))
+}
+
 /// `self[InternalData]`: a key everybody knows by its name.
 fn under<S: Values>(of: &mut S, key: S::Value) -> Option<Own> {
     let (name, _) = of.called(key).filter(|&(_, rank)| rank >= 40)?;
@@ -241,6 +254,7 @@ fn field<S: Values>(of: &mut S, base: S::Value, key: Word) -> Option<Own> {
                 return own(if matches!(key, w::Unit | w::unit) { w::direction } else { w::distance }, 60);
             }
         }
+        w::p if is_cframe(of, base) => return own(w::position, 60),
         // `local createVector = vector.create`: the verb alone says nothing.
         w::create | w::new => {
             if let Is::Global(library) = of.is(base) {
@@ -437,6 +451,13 @@ fn asked_for<S: Values>(of: &mut S, call: S::Value, count: usize) -> Option<Word
         1 => string(of, of.last_item(of.argument(call, 0)?)),
         _ => None,
     })
+}
+
+/// What a text or the end of a path calls the thing it leads to.
+pub(super) fn told_by_path<S: Values>(of: &mut S, path: S::Value) -> Option<Word> {
+    let key = string(of, Some(path)).or_else(|| string(of, of.last_item(path)))?;
+    let pool = of.pool();
+    words::of_lookup(pool.str(key)).map(|name| pool.word(&name))
 }
 
 /// The same as a name.
@@ -841,7 +862,7 @@ fn method<S: Values>(
     match method {
         w::Connect | w::Once | w::ConnectParallel | w::connect => return own(connection(of, object), 60),
         w::LoadAnimation => return own(w::track, 60),
-        w::Clone => return own(w::clone, 60),
+        w::Clone => return own(cloned(of, value).unwrap_or(w::clone), 60),
         w::Raycast => return own(w::raycastResult, 60),
         // `Create` is a common constructor: only that of TweenService makes one.
         w::Create if tweens(of, value, object) => return own(w::tween, 60),
@@ -913,6 +934,18 @@ fn method<S: Values>(
     of.pool().gives(By::Method, method)
 }
 
+/// `spinTrailClone` of `effects.SpinTrail:Clone()`; of a `part` or a `template`
+/// it is just the `clone`.
+fn cloned<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
+    let name = source(of, value)?;
+    let pool = of.pool();
+    let vague = matches!(
+        words::uncounted(pool.str(name)).trim_end_matches('_'),
+        "child" | "part" | "model" | "template" | "item" | "clone" | "frame" | "folder" | "descendant" | "effect" | "obj"
+    );
+    if vague { None } else { qualified(pool, name, w::clone) }
+}
+
 /// `touchedConnection` of `part.Touched:Connect(...)`.
 fn connection<S: Values>(of: &mut S, signal: S::Value) -> Word {
     let event = match of.is(signal) {
@@ -977,6 +1010,8 @@ fn is_one_place<S: Values>(of: &mut S, call: S::Value, at: usize) -> bool {
 
 fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, depth: usize) -> Option<Own> {
     match op {
+        // `1 - progress`
+        Binary::Sub if of.number(left) == Some(1.0) => computed(w::remaining),
         Binary::Sub => difference(of, left, right, depth),
         // `now + 3`.
         Binary::Add if is_now(of, left) => own(w::endTime, 44),
@@ -1007,6 +1042,20 @@ fn binary<S: Values>(of: &mut S, op: Binary, left: S::Value, right: S::Value, de
         Binary::Div if is_elapsed(of, left) => own(w::progress, 42),
         Binary::Mul | Binary::Div if of.number(right).is_some() => scaled(of, left),
         Binary::Mul if of.number(left).is_some() => scaled(of, right),
+        // `360 / #list`, `1 / updateRate`
+        Binary::Div if of.number(left).is_some() => {
+            let counted = matches!(of.is(right), Is::Length(_));
+            let name = at(of, right, depth + 1).map(|own| own.name).or_else(|| of.called(right).map(|(name, _)| name));
+            let name = name.map_or(String::new(), |name| of.pool().str(name).to_ascii_lowercase());
+            let says = |words: &[&str]| words.iter().any(|word| words::uncounted(&name).ends_with(word));
+            if says(&["rate", "fps", "frequency", "hz"]) {
+                own(w::interval, 36)
+            } else if counted || says(&["count", "len", "limit", "steps", "segments", "amount"]) {
+                own(w::step, 36)
+            } else {
+                None
+            }
+        }
         // `health / maxHealth`.
         Binary::Div => {
             let (part, whole) = (at(of, left, depth + 1)?.name, at(of, right, depth + 1)?.name);
@@ -1279,6 +1328,9 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
         Is::Or(first, _) if !matches!(of.is(first), Is::Or(..)) => return source(of, first),
         Is::Field { base, .. } => base,
         Is::Method { name: w::Create, object, .. } if tweens(of, value, object) => of.argument(value, 0)?,
+        // `trove:Clone(script.Beam)`
+        Is::Method { name: w::Clone, count: 1, .. } => of.argument(value, 0)?,
+        Is::Method { name: w::Add | w::add | w::Give | w::give, .. } => return source(of, of.argument(value, 0)?),
         Is::Method { object, .. } => object,
         // `DirectoryEggs` and `TypesEggs`, two modules called `Eggs`.
         Is::Call { .. } if loads(of, value) => match of.is(of.argument(value, 0)?) {
@@ -1291,6 +1343,7 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
     let (name, rank) = match of.is(from) {
         Is::Variable => of.called(from)?,
         Is::Field { key, .. } => (key, 60),
+        Is::Method { name, .. } if finds(of.pool(), name) => (string(of, of.argument(from, 0))?, 60),
         _ => return None,
     };
     let pool = of.pool();
@@ -1299,6 +1352,7 @@ pub(super) fn source<S: Values>(of: &mut S, value: S::Value) -> Option<Word> {
     } else {
         pool.camel(name)
     }?;
+    let name = pool.uncloned(name);
     (rank >= 40
         && !super::weak(name)
         && !pool.is(name, GENERATED)

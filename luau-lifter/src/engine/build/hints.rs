@@ -13,6 +13,7 @@
 
 use super::*;
 use crate::builtins;
+use rustc_hash::FxHashMap;
 
 /// What is stored into tables written as `{}`, by the variable.
 #[derive(Default)]
@@ -23,8 +24,38 @@ pub(super) struct Hints {
     /// Those made with room for a list, and how much.
     sized: Vec<(Local, Id, u32)>,
     fields: Vec<(Local, Text)>,
-    /// Numbers something is stored at, from one to another.
-    listed: Vec<(Local, u32, u32)>,
+    listed: Vec<Listed>,
+    /// Variables that hold one of `sized` as well: Luau does not see what is
+    /// stored through them.
+    copies: FxHashMap<Local, Local>,
+}
+
+/// No store comes next at this number.
+const UNSEEN: u32 = u32::MAX;
+
+/// Numbers something is stored at, from one to another, and where.
+struct Listed {
+    local: Local,
+    from: u32,
+    to: u32,
+    function: FnId,
+    pc: u32,
+}
+
+impl Listed {
+    /// The words that make the functions around it, and its own: what is less
+    /// stands further up in the text.
+    fn place(&self, tree: &Tree) -> Vec<u32> {
+        let mut place = vec![self.pc];
+        let mut function = self.function;
+        while function != FnId(0) {
+            let around = &tree.functions[function.index()];
+            place.push(around.pc);
+            function = around.parent;
+        }
+        place.reverse();
+        place
+    }
 }
 
 /// In [`Workspace::holds`]: a table written as `{}`.
@@ -41,6 +72,12 @@ impl Hints {
         self.sized.clear();
         self.fields.clear();
         self.listed.clear();
+        self.copies.clear();
+    }
+
+    /// Whether no table has a size to keep.
+    pub fn is_empty(&self) -> bool {
+        self.sized.is_empty()
     }
 
     /// Forgets what is said of the variables from `local` on.
@@ -48,7 +85,8 @@ impl Hints {
         self.empty.retain(|&(other, _)| other < local);
         self.sized.retain(|&(other, ..)| other < local);
         self.fields.retain(|&(other, _)| other < local);
-        self.listed.retain(|&(other, ..)| other < local);
+        self.listed.retain(|store| store.local < local);
+        self.copies.retain(|_, of| *of < local);
     }
 
     /// Hides the tables whose size would be guessed: `local t = ({})`; and
@@ -56,14 +94,20 @@ impl Hints {
     pub fn finish(&mut self, tree: &mut Tree) {
         self.fields.sort_unstable();
         self.fields.dedup();
-        self.listed.sort_unstable();
+        // What one function stores stays in the order of the text.
+        self.listed.sort_by_key(|store| store.local);
         for &(local, expr, room) in &self.sized {
-            let stores = &self.listed[self.listed.partition_point(|store| store.0 < local)..];
-            // Luau counts in the order of the text, which may be another one.
+            let first = self.listed.partition_point(|store| store.local < local);
+            let count = self.listed[first..].partition_point(|store| store.local == local);
+            let stores = &mut self.listed[first..first + count];
+            if stores.iter().any(|store| store.function != stores[0].function) {
+                stores.sort_by_cached_key(|store| store.place(tree));
+            }
+            // Luau goes through the text and only counts what comes next.
             let (mut guessed, mut holes) = (0, false);
-            for &(_, from, to) in stores.iter().take_while(|store| store.0 == local) {
+            for &Listed { from, to, .. } in &*stores {
                 holes |= from > guessed + 1;
-                guessed = if holes { guessed } else { guessed.max(to) };
+                guessed = if from == guessed + 1 { to } else { guessed };
             }
             if holes && guessed < room && room <= PLACES {
                 let start = tree.items.len() as u32;
@@ -75,7 +119,7 @@ impl Hints {
         for &(local, at) in &self.empty {
             let first = self.fields.partition_point(|field| field.0 < local);
             let several = self.fields.get(first + 1).is_some_and(|field| field.0 == local);
-            if several || self.listed.binary_search_by_key(&(local, 1), |store| (store.0, store.1)).is_ok() {
+            if several || self.listed[self.listed.partition_point(|store| store.local < local)..].iter().take_while(|store| store.local == local).any(|store| store.from == 1) {
                 let mut value = tree.args[at as usize];
                 // A call is one value for the declaration as it is.
                 for _ in 0..if let Expr::Table { .. } = tree.expr(value) { 1 } else { 2 } {
@@ -118,11 +162,26 @@ impl Builder<'_, '_> {
             && matches!(self.tree.expr(callee), Expr::Global(name) if self.bytes(name) == b"setmetatable")
     }
 
+    /// Notes `local copy = t`.
+    pub(super) fn note_copy(&mut self, copy: Local, value: Id) {
+        if let Expr::Local(of) = self.tree.expr(value)
+            && self.held(of) == EMPTY_TABLE
+        {
+            self.work.hints.copies.insert(copy, of);
+        }
+    }
+
     /// Notes a store into a variable's table.
     pub(super) fn note_store(&mut self, target: Expr) {
         let (Expr::Field { base, .. } | Expr::Index { base, .. }) = target else { return };
         let Expr::Local(local) = self.tree.expr(base) else { return };
+        let (function, pc) = (self.function, self.ir.op(self.op).pc.0);
         if self.held(local) != EMPTY_TABLE {
+            if let Some(&local) = self.work.hints.copies.get(&local)
+                && matches!(target, Expr::Index { .. })
+            {
+                self.work.hints.listed.push(Listed { local, from: UNSEEN, to: UNSEEN, function, pc });
+            }
             return;
         }
         match target {
@@ -133,7 +192,7 @@ impl Builder<'_, '_> {
                     Expr::Local(counter) => self.counts_up(counter).map(|turns| (1, turns)),
                     _ => None,
                 };
-                self.work.hints.listed.extend(stored.map(|(from, to)| (local, from, to)));
+                self.work.hints.listed.extend(stored.map(|(from, to)| Listed { local, from, to, function, pc }));
             }
             _ => {}
         }
