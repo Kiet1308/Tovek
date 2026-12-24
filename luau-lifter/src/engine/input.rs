@@ -27,7 +27,7 @@ use crate::{
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
 pub(super) use layout::{Behind, mend};
-pub(super) use settle::{Kept, settle, settles};
+pub(super) use settle::{Kept, Settled, children, settle, settles};
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
@@ -35,7 +35,7 @@ const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATE
 /// What a function was before.
 #[derive(Default)]
 pub(in crate::engine) struct Before<'a> {
-    id: usize,
+    pub id: usize,
     instructions: Vec<Word>,
     lines: Option<Lines<'a>>,
     debug_locals: Vec<DebugLocal>,

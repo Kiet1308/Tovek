@@ -47,6 +47,13 @@ pub(in crate::engine) struct Recovered {
     pub built: Vec<Option<Built>>,
 }
 
+/// No calls.
+impl From<Vec<Option<Built>>> for Recovered {
+    fn from(built: Vec<Option<Built>>) -> Self {
+        Self { built, ..Self::default() }
+    }
+}
+
 impl Recovered {
     /// The calls of a function in the order of its code.
     pub fn calls(&self, id: ProtoId) -> &[Restored] {
@@ -63,10 +70,16 @@ const SOME: usize = 8;
 /// How deep calls in calls are put back.
 const DEPTH: usize = 6;
 
-pub(in crate::engine) fn recover<'a>(
+pub(in crate::engine) fn recover<'a>(program: &'a Program<'a>, frames: CallFrames, work: &mut Workspace) -> Recovered {
+    again(program, frames, work, Vec::new())
+}
+
+/// `built`: functions that are there already, without any calls back; or nothing.
+pub(in crate::engine) fn again<'a>(
     program: &'a Program<'a>,
     frames: CallFrames,
     work: &mut Workspace,
+    mut built: Vec<Option<Built>>,
 ) -> Recovered {
     let lines = program.lines_tell();
     if program.texts.environment
@@ -79,10 +92,15 @@ pub(in crate::engine) fn recover<'a>(
             !program.optimized
         }
     {
-        return Recovered::default();
+        return Recovered::from(built);
     }
     let count = program.protos.len();
-    let raw: Vec<Slow<Side<'a>>> = (0..count).map(|_| OnceCell::new()).collect();
+    built.resize_with(count, || None);
+    let side = |(built, id): (Option<Built>, u32)| {
+        let side = |built: Built| Some(Box::new(Side::new(program, *built.with(program, ProtoId(id), &[]))));
+        built.map_or_else(OnceCell::new, |built| OnceCell::from(side(built)))
+    };
+    let raw: Vec<Slow<Side<'a>>> = built.into_iter().zip(0..).map(side).collect();
     let mut found = find(program, (frames, lines), work, &raw, &[]);
     if found.calls.iter().all(Vec::is_empty) {
         found.calls = Vec::new();

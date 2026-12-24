@@ -67,7 +67,7 @@ pub(super) fn source<'a>(request: Request<'a>, limits: Limits, prepared: Prepare
         Begun::Program(VerifiedChunk { chunk, facts }, settings) => (chunk, facts, settings),
     };
     run::with_storage(facts.expansion.words, |work| {
-        run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, work))
+        run::in_order(&mut chunk, facts, |chunk, facts, left| run::source(chunk, facts, left, &settings, work))
     }).map_err(refusal)
 }
 
@@ -90,7 +90,7 @@ pub(super) fn run<'a>(
     }
     let brief = options.compact_annotations;
     let done = run::with_storage(facts.expansion.words, |work| {
-        run::in_order(&mut chunk, facts, |chunk, facts| run::seen(chunk, facts, &settings, brief, work))
+        run::in_order(&mut chunk, facts, |chunk, facts, left| run::seen(chunk, facts, left, &settings, brief, work))
     });
     let seen = done.map_err(|stop| {
         if let (Some(report), &Stop::Refused(proto, fault)) = (report.as_deref_mut(), &stop) {
