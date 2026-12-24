@@ -656,6 +656,7 @@ class Maker:
             (0.6, "class", self.class_), (0.4, "recursion", self.recursive),
                 (0.6, None, lambda: s("do\n", self.block(rng.choice([1, 2, 3])), "end\n")),
             (0.6, "buffer", self.store_buffer), (0.6, "library", self.library), (0.12, "locals", self.many_locals),
+            (0.08, "locals", self.crowd),
                 (0.6, "capture", self.capture),
             (0.5, "order", self.order), (0.3, "dead", self.dead), (1.5, None, self.watch),
         )()
@@ -1039,6 +1040,40 @@ class Maker:
         body = [keep, *inner] if rng.random() < 0.6 or self.leaves(inner) else [*inner, keep]
         return s(f"local {kept} = {{}}\n", head, body, f"end\nfor _, f in {kept} do\nlog(f(", rng.choice("123"),
             f"))\nend\nfor _, f in {kept} do\nlog(pcall(f, 1))\nend\n")
+
+    def crowd(self):
+        """Blocks with more variables than one function can have at once: which stood in one no bytecode tells."""
+        rng, out = self.rng, []
+        for _ in range(rng.choice([2, 3, 4])):
+            self.fresh += 1
+            base, size = f"r{self.fresh}_", rng.randint(30, rng.choice([60, 100, 160]))
+            names, body, before = [], [], self.function.locals
+            self.function.locals += size
+            self.scopes.append({})
+
+            def old():
+                return rng.choice(names[-rng.choice([5, 40, 400]):]) if names and rng.random() < 0.7 else rng.choice(["1", "Cnt()"])
+
+            def value():
+                return rng.choice([old(), old(), f"T({old()})", f"({old()} == {old()} and {old()} or {old()})",
+                    f"(if {old()} == {old()} then {old()} else {old()})", f"(function() return {old()} end)()"])
+
+            while len(names) < size:
+                own = [f"{base}{len(names) + i}" for i in range(rng.choice([1, 2, 5, 10]))]
+                body.append(s("local ", ", ".join(own), " = ", ", ".join(value() for _ in own), "\n"))
+                names += own
+                self.declare(own[0], "num")
+                self.function.locals -= 1
+                if rng.random() < 0.3:
+                    made = self.statement()
+                    if made is not None and not self.leaves([made]):
+                        body.append(s("do\n", [made], "end\n"))
+            for _ in range(rng.choice([1, 2, 3])):
+                body.append(s("log(", ", ".join(rng.choice(names) for _ in range(rng.randint(5, 60))), ")\n"))
+            self.scopes.pop()
+            self.function.locals = before
+            out.append(s("do\n", body, "end\n"))
+        return s(*([made] for made in out))
 
     def many_locals(self):
         """More variables than fit into registers with ease."""
