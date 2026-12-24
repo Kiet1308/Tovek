@@ -26,6 +26,9 @@ enum Command {
     /// Decompile a folder, then have Luau's own `luau-analyze` read every
     /// output.
     ValidateFolder(ValidateArgs),
+    /// Make the table of public libraries (see `scripts/library_table.py`).
+    #[command(hide = true)]
+    LibraryTable(LibraryArgs),
 }
 
 /// The same source contract for folder generation and validation.
@@ -72,6 +75,10 @@ struct FolderSettings {
     /// (`relaxed`). `preserve` puts no call back.
     #[arg(long, default_value = "conservative", value_parser = ["conservative", "preserve", "relaxed"])]
     call_frames: String,
+    /// Take no names from public libraries where a function is one of theirs,
+    /// and do not say so at the top.
+    #[arg(long)]
+    no_library_names: bool,
 }
 
 impl FolderSettings {
@@ -92,6 +99,7 @@ impl FolderSettings {
             ),
         });
         settings.frames = parse_call_frames(&self.call_frames);
+        settings.no_library_names = self.no_library_names;
         if self.preserve_builtin_arity {
             settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
         }
@@ -184,6 +192,34 @@ struct ValidateArgs {
     solver: String,
 }
 
+#[derive(clap::Args, Debug)]
+struct LibraryArgs {
+    /// A line for each source: the library it is from, a tab, its bytecode.
+    list: PathBuf,
+    /// Where the table goes. Without it that of this program has to have them all.
+    out: Option<PathBuf>,
+}
+
+fn library_table(args: &LibraryArgs) -> Result<(), String> {
+    use luau_lifter::engine::library::table::{Source, make, missing};
+    let read = |path: &std::path::Path| std::fs::read(path).map_err(|error| format!("{}: {error}", path.display()));
+    let list = String::from_utf8(read(&args.list)?).map_err(|error| error.to_string())?;
+    let source = |line: &str| {
+        let (library, path) = line.split_once('\t').ok_or("a line without a tab")?;
+        Ok::<_, String>(Source { library: library.into(), bytecode: read(path.as_ref())? })
+    };
+    let sources = list.lines().map(source).collect::<Result<Vec<_>, _>>()?;
+    if let Some(out) = &args.out {
+        return std::fs::write(out, make(&sources)?).map_err(|error| format!("{}: {error}", out.display()));
+    }
+    let (missing, all) = missing(&sources)?;
+    if missing.is_empty() {
+        println!("{all} functions of {} sources, all in the table", sources.len());
+        return Ok(());
+    }
+    Err(format!("{}\n{} of {all} functions are not in the table", missing.join("\n"), missing.len()))
+}
+
 fn main() {
     luau_lifter::install_quiet_panic_hook();
 
@@ -239,6 +275,15 @@ fn main() {
             }
             _ => unreachable!("argv[1] dispatch guarantees the ValidateFolder variant"),
         },
+        Some("library-table") => match Cli::parse().command {
+            Command::LibraryTable(args) => {
+                if let Err(error) = library_table(&args) {
+                    eprintln!("{error}");
+                    finish(1);
+                }
+            }
+            _ => unreachable!("argv[1] dispatch guarantees the LibraryTable variant"),
+        },
         // Route help/version through clap (prints and exits).
         Some("--help") | Some("-h") | Some("--version") | Some("-V") => {
             Cli::parse();
@@ -275,13 +320,15 @@ mod policy_tests {
     fn both_folder_routes_use_identical_engine_settings() {
         for command in ["decompile-folder","validate-folder"] {
             let args = ["luau-lifter", command, "src", "out", "--preserve-builtin-arity",
-                "--engine", "general", "--call-frames", "preserve", "--style", "compact", "--no-deinline"];
+                "--engine", "general", "--call-frames", "preserve", "--style", "compact", "--no-deinline",
+                "--no-library-names"];
             let parsed = Cli::try_parse_from(args).unwrap();
             let settings = match parsed.command {
                 Command::DecompileFolder(args) => args.settings,
                 Command::ValidateFolder(args) => args.settings,
+                Command::LibraryTable(_) => unreachable!(),
             };
-            let flags = "FORCE_GENERAL_CFG|PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES|COMPACT_STYLE|NO_DEINLINE|STRICT_NO_SYNTHETIC_CONTROL";
+            let flags = "FORCE_GENERAL_CFG|PRESERVE_BUILTIN_ARITY|PRESERVE_CALL_FRAMES|COMPACT_STYLE|NO_DEINLINE|NO_LIBRARY_NAMES|STRICT_NO_SYNTHETIC_CONTROL";
             assert_eq!(settings.build(false, false), flags.parse().unwrap());
             assert!(Cli::try_parse_from(args.into_iter().chain(["--assume-standard-libraries"])).is_err());
         }
@@ -299,6 +346,7 @@ mod policy_tests {
                 let actual = match parsed.command {
                     Command::DecompileFolder(args) => args.settings.synthesize_arithmetic_loops,
                     Command::ValidateFolder(args) => args.settings.synthesize_arithmetic_loops,
+                    Command::LibraryTable(_) => unreachable!(),
                 };
                 assert_eq!(actual, enabled);
             }
@@ -358,7 +406,7 @@ mod policy_tests {
 /// How to decompile one file. What is taken without effect is not told.
 const SINGLE_FILE_USAGE: &str = "usage: luau-lifter <bytecode file> [-e] [-o PATH] [--threads N] [--script-name NAME] \
 [--stats-json PATH] [--style default|compact] [--dont-reuse-var] [--no-deinline] [--assume-no-nan] \
-[--preserve-builtin-arity] [--call-frames conservative|preserve|relaxed]\n       luau-lifter --help";
+[--preserve-builtin-arity] [--call-frames conservative|preserve|relaxed] [--no-library-names]\n       luau-lifter --help";
 
 /// The script's name where the file is named as one (`PlayerData.luac`,
 /// `Inventory/init.luac`), as executors dump scripts: the module then reads
@@ -403,6 +451,7 @@ fn run_single_file() {
     let mut preserve_builtin_arity = false;
     let mut engine = luau_lifter::engine::Engine::default();
     let mut frames = luau_lifter::engine::CallFrames::default();
+    let mut no_library_names = false;
 
     while let Some(arg) = args.next() {
         match arg.as_str() {
@@ -427,6 +476,7 @@ fn run_single_file() {
                 engine = parse_engine(&args.next().unwrap_or_default());
             }
             "--call-frames" => frames = parse_call_frames(&args.next().unwrap_or_default()),
+            "--no-library-names" => no_library_names = true,
             "--synthesize-arithmetic-loops" => options.synthesize_arithmetic_loops = true,
             "--allow-certified-dispatcher" => {
                 options.control_flow_policy =
@@ -460,6 +510,7 @@ fn run_single_file() {
     let mut settings = luau_lifter::EngineOptions::from(options);
     settings.engine = engine;
     settings.frames = frames;
+    settings.no_library_names = no_library_names;
     if preserve_builtin_arity {
         if options.assume_standard_libraries {
             usage_error("--preserve-builtin-arity conflicts with --assume-standard-libraries");

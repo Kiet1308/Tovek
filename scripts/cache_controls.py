@@ -73,6 +73,7 @@ def main():
         ('replaceable', ['--preserve-builtin-arity']),
         ('preserve_frames', ['--call-frames', 'preserve']),
         ('relax_frames', ['--call-frames', 'relaxed']),
+        ('own_names', ['--no-library-names']),
     ]:
         first = run(label, flags=flags)
         again = run(label + '_warm', flags=flags)

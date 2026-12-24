@@ -367,6 +367,22 @@ fractions (`1 / 30`) stay as they are. Short decimals, integers, vector
 components and literal table keys stay as they are, and such numbers are no
 longer hoisted into named constants (`WAIT_INTERVAL`).
 
+Many scripts are, in part or as a whole, a library everybody has: Promise, React,
+Fusion, Trove. Tovek knows about 6,000 functions of such libraries by a hash of what
+they do. Where enough functions of a script are the same as in one source file of a
+library, their variables get the names the author gave them, and a line at the top
+says so and names the functions that are not the same:
+
+```lua
+-- 41 of 44 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemove
+```
+
+Nothing but names and that line depends on it, and nothing is loaded: the table is in
+the program. `--no-library-names` turns it off, for a tool that compares names with a
+source, say. The Worker and the browser build do without the table for now.
+[docs/library/NOTICES.md](docs/library/NOTICES.md) lists the libraries, their
+authors and licences.
+
 `--stats-json stats.json` (single-file and folder modes) writes per script the
 calls that were put back where the compiler had copied a function, as printed: how
 many, by the function they call with its prototype and name, and by the function
@@ -448,6 +464,7 @@ header when using MDB1.
 | `FORCE_GENERAL_CFG` | 2048 |
 | `PRESERVE_CALL_FRAMES` | 4096 |
 | `RELAX_CALL_FRAMES` | 8192 |
+| `NO_LIBRARY_NAMES` | 16384 |
 
 Load `decompile-batch.client.luau` to pre-walk every script, decompile them all in one batch
 (raw by default — flip `USE_RAW` if your executor mangles binary bodies), and drive

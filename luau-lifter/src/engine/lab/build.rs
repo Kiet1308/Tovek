@@ -1,5 +1,6 @@
 //! `new`: the whole of the core, from bytecode to source. `new+unnamed`:
-//! nobody says what the script is called; `new+unique`: no name twice.
+//! nobody says what the script is called; `new+unique`: no name twice; `new+own`:
+//! without the names of public libraries.
 
 use super::Job;
 use crate::engine::{
@@ -17,16 +18,28 @@ thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
 
 static TIME: AtomicU64 = AtomicU64::new(0);
 
-/// What `NAME`, `NAME+unnamed`, `NAME+unique`, `NAME+raw` (no call put back) and
-/// `NAME+replaceable` ask for.
+/// What `NAME` and any of `+unnamed`, `+unique`, `+raw` (no call put back),
+/// `+replaceable` and `+own` (no names of public libraries) ask for.
 pub(super) fn settings<'a>(mode: &str, name: &str, job: &Job<'a>) -> Option<Settings<'a>> {
-    let with = mode.strip_prefix(name)?;
-    if !matches!(with, "" | "+unnamed" | "+unique" | "+raw" | "+replaceable") {
+    let mut with = mode.strip_prefix(name)?.split('+');
+    let mut settings = Settings {
+        key: job.key, script: job.name, calls: true, frames: Default::default(), replaceable: false, no_nan: false,
+        unique: false, compact: false, longest: usize::MAX, library: super::library::table(),
+    };
+    if with.next() != Some("") {
         return None;
     }
-    let (script, unique) = (job.name.filter(|_| with != "+unnamed"), with == "+unique");
-    let (calls, replaceable) = (with != "+raw", with == "+replaceable");
-    Some(Settings { key: job.key, script, calls, frames: Default::default(), replaceable, no_nan: false, unique, compact: false, longest: usize::MAX })
+    for with in with {
+        match with {
+            "unnamed" => settings.script = None,
+            "unique" => settings.unique = true,
+            "raw" => settings.calls = false,
+            "replaceable" => settings.replaceable = true,
+            "own" => settings.library = None,
+            _ => return None,
+        }
+    }
+    Some(settings)
 }
 
 pub(super) fn refusal(stop: Stop) -> String {

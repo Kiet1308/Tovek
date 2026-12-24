@@ -490,6 +490,11 @@ pub(in crate::engine) struct Tree {
     pub lost: std::ops::Range<usize>,
     /// What `export` declares, in order. Variables among them are globals here.
     pub exported: Vec<Text>,
+    /// The comment above the program: which library its functions are from.
+    pub heading: String,
+    /// Names of variables from this text on are those of a library, one above
+    /// its index; zero without any.
+    pub borrowed: u32,
 }
 
 impl Tree {

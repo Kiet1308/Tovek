@@ -5,7 +5,7 @@
 //! ever taken back.
 
 use super::{
-    CallFrames, build, calls, check, decide, input::{self, Guarded}, names, print,
+    CallFrames, build, calls, check, decide, input::{self, Guarded}, library, names, print,
     program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
@@ -31,6 +31,9 @@ pub(in crate::engine) struct Settings<'a> {
     pub compact: bool,
     /// How many bytes the text may have.
     pub longest: usize,
+    /// The functions of public libraries, if those of the script that are one of
+    /// them take their names from there.
+    pub library: Option<library::Table<'a>>,
 }
 
 /// So many blocks one in the other are the most Luau's parser takes.
@@ -50,8 +53,12 @@ pub(in crate::engine) enum Stop {
 pub(in crate::engine) struct Workspace {
     planner: Planner,
     build: build::Workspace,
+    library: library::Workspace,
     names: names::Workspace,
     tree: Tree,
+    /// Beside [`Tree::functions`]: the first variable of each and the one behind
+    /// its last. What is in none of them belongs to the script.
+    owned: Vec<(Local, Local)>,
     print: print::Workspace,
 }
 
@@ -362,6 +369,11 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
+    if let Some(table) = settings.library {
+        timed(Stage::Library, || {
+            library::recognize(&mut tree, &program.chunk.string_table, &work.owned, table, &mut work.library);
+        });
+    }
     let vector3 = !tree.vectors.is_empty() && program.is_game() && program.is_library(b"Vector3");
     let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, game: program.is_game(), reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
@@ -375,7 +387,7 @@ pub(in crate::engine) fn named(
 }
 
 fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origins: Option<&mut Origins>) -> Result<Tree, Stop> {
-    let Workspace { planner, build, tree, .. } = work;
+    let Workspace { planner, build, tree, owned, .. } = work;
     let mut recovered = if settings.calls {
         timed(Stage::Calls, || calls::recover(program, settings.frames, &mut planner.values))
     } else {
@@ -402,6 +414,7 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
         });
     }
     build.begin(program, settings.no_nan, &mut tree);
+    owned.clear();
     let mut at = 0;
     while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
@@ -422,14 +435,17 @@ fn tree(program: &Program, settings: &Settings, work: &mut Workspace, mut origin
             planned = planner.plain(program, proto, &calls).map_err(refused)?;
             write(&planned, &mut tree).map_err(refused)?;
         }
+        owned.push((first, Local(tree.locals.len() as u32)));
         if let Some(origins) = origins.as_deref_mut() {
-            origins.functions.push((first, Local(tree.locals.len() as u32)));
             trace(&planned.0, &planned.1, first, origins);
         }
         planner.recycle(planned);
         at += 1;
     }
     build.finish(program, &mut tree);
+    if let Some(origins) = origins {
+        origins.functions.clone_from(owned);
+    }
     // Names and text are found by recursion.
     if tree.stmts.len() > DEEPEST as usize && tree.depth() > DEEPEST {
         return Err(Stop::Refused(program.main(), Pc(0).fault("statements nested deeper than Luau reads")));

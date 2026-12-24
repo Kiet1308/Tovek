@@ -835,6 +835,8 @@ def collect(args):
                     given.write_bytes(chunk.read_bytes())
                     status, seconds = decompile(command, given, made, args.timeout, alone)
                     if made.exists():
+                        if b" names from there" in made.read_bytes()[:2000]:
+                            raise SystemExit(f"{label} looks names up in a table of public libraries: run it with --no-library-names")
                         put(output, made.read_bytes())
                 row = dict(status=status, seconds=seconds)
             if receipt.exists() and row["status"] != "timeout":

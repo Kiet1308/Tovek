@@ -91,7 +91,9 @@ and the time.
   each gets its input alone, in an empty folder under a neutral name. Drawn modules, programs and
   questions leave little to know by heart, except for the benchmark programs: a tool that knew all of
   them would have gained 5 to 12 points in the trial round, if it had failures there. All outputs of a
-  round are published, so everybody can look.
+  round are published, so everybody can look. Tovek has a table of public libraries, from which it
+  takes the names their authors gave: it runs with `--no-library-names`, and `collect` stops if an
+  output says that it was used.
 - **Inputs are judged before tools.** An input stays only when its own source agrees with itself at all
   nine `-O`/`-g` levels and once more with its lines moved. What does not is listed with the reason. A
   program that stops at an error of its own is left out. No output of a decompiler is looked at for this.

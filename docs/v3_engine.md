@@ -30,6 +30,7 @@ not the one closest to what the author may have written.
 | `decide` | `Ir` | `Plan` | What is a variable and what stands where it is read, what the jumps were, what belongs to a table literal, and that everything happens in order. |
 | `check` | `Ir` and `Plan` | nothing, or a `Fault` | Runs the program the plan describes and holds it against the `Ir`. It does not look at how the plan was made. |
 | `build` | a checked plan | `Tree` | How statements and expressions are written: guards, `elseif`, `and`/`or`, constructors, `t.x += 1`. |
+| `library` | `Tree` | names of some variables | Which functions are the same as in a public library, and what its author called their variables. |
 | `names` | `Tree` | names, methods, types | What everything is called. It changes no meaning; `names/check.rs` tests that by itself. |
 | `print` | `Tree` and names | text | Line breaks, parentheses, numbers, blank lines, comments beside calls that were put back. |
 
@@ -83,6 +84,30 @@ In `build`, on the finished statements:
   value does not tell it, `local size: vector = p.size`; the second is wrong for some
   fields and is left out.
 
+## Public libraries
+
+`library.rs` gives every function a key: a hash of what the finished tree says, without
+names, types and lines. `library/public.table` has the keys of the functions of public
+libraries and what their variables are called there. The names go in as if the bytecode
+had recorded them, so nothing behind it knows of the table but the reports and the line
+at the top.
+
+The keys depend on how `decide` and `build` shape a program. After a change there the
+table is stale: scripts lose names, and no name becomes wrong. `tests/library.rs` or the
+CI step `library_table.py --check` notices. Then make it again and build once more:
+
+```sh
+python3 scripts/library_table.py --vendor DIR --compiler LUAU_COMPILE --lifter target/release/luau-lifter
+```
+
+`LUAU_COMPILE` is the one of `NEWEST_LUAU_COMMIT` in `ci.yaml`; the sources come from the
+manifests (`docs/source_corpus_v2.json`, `docs/engine-v3/source-holdout.json`,
+`docs/library/studio.json`) and are loaded into `DIR` once. A library more is an entry in
+a manifest: name, version, home, licence, and a Git commit or a folder in a pinned archive.
+Its licence has to be known, and only names go into the table, never text or comments.
+`docs/library/roblox.json`, the scripts Roblox itself puts into every game, is not in it.
+Every score that compares names with a public source runs with `--no-library-names`.
+
 ## The data
 
 * `Ir`, `Plan` and `Tree` are flat arrays. A node is a small value that names
@@ -116,6 +141,7 @@ Ask what the rule needs to know, and put it into the first stage that knows it.
 * *These jumps are that statement.* `decide/flow/`.
 * *This reads better as ...*, with the same meaning: `build/shape.rs` for statements,
   `build/select.rs` for conditions and values.
+* *This is what its author called ...* a manifest of `scripts/library_table.py`.
 * *This is usually called ...* `names/own.rs` if the value says so itself,
   `names/roles.rs` or `names/state.rs` if its use does; `names/api.rs` if only one
   class of Roblox has the member. `names/kinds.rs` says what a word cannot be.
@@ -159,6 +185,7 @@ What finds mistakes nobody thought of, in the order of what they cost:
 | `scripts/mock_sources.py`, `scripts/mock_world` | Runs a script and its output in a made-up Roblox and compares every call, store and error in order. Works for any script, also for one that prints nothing. |
 | `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
 | `scripts/public_source_roundtrip.py` | 1,383 pinned builds of open source modules: all of them decompile, parse and compile, and what was once proven equal stays so ([source-validation.md](engine-v3/source-validation.md)). |
+| `scripts/library_table.py --check` | Compiles the pinned sources and finds each of their functions in the table of public libraries. |
 | `scripts/check_inline_corpus.py`, `scripts/check_engine_calls.py` | Holds the calls that were put back against what a labeled compiler says it copied. |
 
 `.github/workflows/ci.yaml` runs all of them; `fuzz.yaml` runs new seeds every night.

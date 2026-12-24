@@ -1,0 +1,133 @@
+#!/usr/bin/env python3
+"""Make the table of public libraries (luau-lifter/src/engine/library), or hold
+the one inside a lifter against the sources with --check.
+
+A manifest has the form of docs/source_corpus_v2.json. A repository is a Git
+commit, or a folder in the archive of the manifest; if `sources` lists none of
+its files, all below `production_root` are taken but tests and stories. The keys
+of the functions depend on how the engine shapes a program: after a change of
+that, or of the compiler, make the table again. Only names of variables go into
+it, never source text or comments.
+"""
+import argparse
+import concurrent.futures
+import json
+import pathlib
+import re
+import subprocess
+import tempfile
+import urllib.request
+import zipfile
+
+from public_source_roundtrip import checkout
+from roadmap_v2 import ROOT, checked, fixture_path, sha256
+
+MANIFESTS = [ROOT / "docs" / name for name in
+             ("source_corpus_v2.json", "engine-v3/source-holdout.json", "library/studio.json")]
+TABLE = ROOT / "luau-lifter/src/engine/library/public.table"
+NOTICES = ROOT / "docs/library/NOTICES.md"
+# Roblox compiles constant vectors into the bytecode. The rest is the default of
+# the newest compiler: one build of a source finds those of all others.
+FLAGS = ["--binary", "-O2", "-g2", "--vector-lib=Vector3", "--vector-ctor=new", "--vector-type=Vector3"]
+TEST = re.compile(r"(\.(spec|test|story|stories)\.|/(__tests__|__mocks__|tests?|jest\.config)[./])")
+
+
+def unpack(archive, vendor):
+    """The folder of an archive, which is loaded once."""
+    folder = vendor / archive["sha256"][:16]
+    packed = folder.with_suffix(".zip")
+    if not packed.exists():
+        urllib.request.urlretrieve(archive["url"], packed)
+    if sha256(packed) != archive["sha256"]:
+        raise ValueError(f"not the pinned archive: {archive['url']}")
+    if not folder.exists():
+        with zipfile.ZipFile(packed) as files:
+            files.extractall(folder)
+    return folder
+
+
+def version(root, file):
+    """Name and version by the package manifest next to a file or above it."""
+    for folder in file.parents:
+        if (folder / "wally.toml").is_file():
+            text = (folder / "wally.toml").read_text(encoding="utf-8")
+            name, number = (re.search(rf'(?m)^{key}\s*=\s*"([^"]+)"', text)[1] for key in ("name", "version"))
+            return f"{name.split('/')[-1]} {number}"
+        if folder == root:
+            return None
+
+
+def sources(manifest, vendor):
+    """The library and the path of every source."""
+    if any("commit" in repository for repository in manifest["repositories"]):
+        checkout(manifest, vendor, fetch=True)
+    for repository in manifest["repositories"]:
+        pinned = "commit" in repository
+        root = vendor / repository["name"] if pinned else unpack(manifest["archive"], vendor)
+        files = [entry["file"] for entry in manifest["sources"] if entry["repo"] == repository["name"]]
+        if not files:
+            below = fixture_path(root, repository["production_root"]).rglob("*.lua*")
+            files = sorted(path.relative_to(root).as_posix() for path in below if path.suffix in (".lua", ".luau"))
+            files = [file for file in files if not TEST.search("/" + file)]
+        if not files:
+            raise ValueError(f"no sources: {repository['name']}")
+        for file in files:
+            path = fixture_path(root, file)
+            named = version(root, path) if pinned else " ".join(filter(None, map(repository.get, ("name", "version"))))
+            home = ", ".join(filter(None, (repository["lineage"], repository["license"]["spdx"])))
+            yield f"{named or repository['name']} ({home})", path
+
+
+def notices(manifests, vendor):
+    text = ("# Public libraries\n\nTovek recognises functions of these libraries by a hash of what they do and takes the names\n"
+            "of their variables from there. None of their text is in Tovek. Made by `scripts/library_table.py`.\n\n"
+            "| Library | Copyright | Licence |\n| --- | --- | --- |\n")
+    for repository in (entry for manifest in manifests for entry in manifest["repositories"]):
+        licence = repository["license"]
+        owners = licence.get("copyright")
+        if not owners:
+            lines = fixture_path(vendor / repository["name"], licence["path"]).read_text(encoding="utf-8").splitlines()
+            owners = [line.strip() for line in lines if re.match(r"\s*Copyright (?!.*\[)\S*\s*\d", line)]
+        owners = owners or [f"Copyright (c) the authors of {repository['lineage']}"]
+        name = " ".join(filter(None, map(repository.get, ("name", "version"))))
+        name = f"[{name}]({repository['url'].removesuffix('.git')})" if "url" in repository else name
+        spdx = f"[{licence['spdx']}]({licence['url']})" if "url" in licence else licence["spdx"] or "none stated"
+        text += f"| {name} | {'; '.join(owners)} | {spdx} |\n"
+    return text
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--manifest", type=pathlib.Path, action="append",
+                        help="instead of the ones that are shipped; may be repeated")
+    parser.add_argument("--vendor", type=pathlib.Path, required=True, help="where the sources are kept, or loaded to")
+    parser.add_argument("--compiler", type=pathlib.Path, required=True, help="luau-compile at NEWEST_LUAU_COMMIT")
+    parser.add_argument("--lifter", type=pathlib.Path, required=True)
+    parser.add_argument("--out", type=pathlib.Path, default=TABLE)
+    parser.add_argument("--check", action="store_true", help="write nothing: the lifter has to know every function")
+    parser.add_argument("--workers", type=int, default=3)
+    args = parser.parse_args()
+    args.vendor.mkdir(parents=True, exist_ok=True)
+    manifests = [json.loads(path.read_text(encoding="utf-8")) for path in args.manifest or MANIFESTS]
+    found = list(dict.fromkeys(row for manifest in manifests for row in sources(manifest, args.vendor)))
+    with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
+        def compiled(at):
+            code, _ = checked([args.compiler.resolve(), *FLAGS, found[at][1]], timeout=60)
+            path = pathlib.Path(work, f"{at}.luaubc")
+            path.write_bytes(code)
+            return f"{found[at][0]}\t{path}\n"
+
+        rows = pathlib.Path(work, "list.tsv")
+        rows.write_text("".join(pool.map(compiled, range(len(found)))), encoding="utf-8")
+        command = [args.lifter.resolve(), "library-table", rows, *([] if args.check else [args.out.resolve()])]
+        done = subprocess.run(command, capture_output=True, text=True, encoding="utf-8")
+    print(done.stdout + done.stderr, end="")
+    if done.returncode == 0 and not args.check:
+        print(f"{len(found)} sources, {args.out.stat().st_size} bytes: build the lifter again")
+        if args.out == TABLE:
+            NOTICES.write_text(notices(manifests, args.vendor), encoding="utf-8", newline="\n")
+    return done.returncode
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

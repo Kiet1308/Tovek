@@ -61,6 +61,7 @@ Thumbs.db
 # Internal plans, reviews and generated acceptance evidence stay local.
 *.md
 !/README.md
+!/docs/library/NOTICES.md
 /docs/roadmap_v2_acceptance/
 /docs/roadmap_v2_research/
 /docs/bytecode_roundtrip/baseline_corpus*.json
@@ -81,3 +82,4 @@ Thumbs.db
 !/docs/engine-v3/*.json
 # Crash reports of the compiler
 rustc-ice-*.txt
+!/docs/library/*.json

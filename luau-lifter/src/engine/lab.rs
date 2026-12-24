@@ -9,6 +9,7 @@ mod build;
 mod calls;
 mod check;
 mod flow;
+mod library;
 mod names;
 mod ssa;
 mod values;
@@ -41,6 +42,6 @@ pub fn report() -> Option<String> {
 /// One file through one part: its text, or why there is none.
 pub fn run(mode: &str, bytecode: &[u8], key: u8, name: Option<&str>) -> Result<String, String> {
     let job = Job { bytecode, key, name };
-    let parts = [names::run, ssa::run, flow::run, values::run, check::run, build::run, calls::run, broken::run];
+    let parts = [names::run, ssa::run, flow::run, values::run, check::run, build::run, calls::run, broken::run, library::run];
     parts.iter().find_map(|run| run(mode, &job)).unwrap_or_else(|| Err(format!("no mode {mode}")))
 }

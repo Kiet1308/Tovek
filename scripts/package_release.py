@@ -105,8 +105,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='tovek-release-') as temp:
         package = pathlib.Path(temp) / name
         package.mkdir()
-        # The binaries alone, plus the MIT licence they must carry.
-        for file in (cli, server, ROOT / 'LICENSE.txt'):
+        # The binaries alone, plus the MIT licence they must carry and the notices of
+        # the libraries whose names are in them.
+        for file in (cli, server, ROOT / 'LICENSE.txt', ROOT / 'docs/library/NOTICES.md'):
             shutil.copy2(file, package / file.name)
         if suffix:
             archive = args.out / (name + '.zip')

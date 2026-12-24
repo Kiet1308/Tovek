@@ -45,6 +45,13 @@ def checked(command, **kwargs):
     return result.stdout, elapsed
 
 
+def own_names(lifter):
+    """What keeps a lifter from taking names out of its table of public libraries:
+    measured on these very libraries, they would say nothing. Older builds have no table."""
+    told = subprocess.run([str(lifter), "decompile-folder", "--help"], capture_output=True, timeout=30).stdout
+    return ["--no-library-names"] if b"--no-library-names" in told else []
+
+
 def observation(command, **kwargs):
     proc, elapsed = run(command, **kwargs)
     return {"exit": proc.returncode,
