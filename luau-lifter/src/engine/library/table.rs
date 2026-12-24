@@ -183,8 +183,10 @@ fn names(tree: &Tree, chunk: &Chunk, recorded: &[Vec<DebugLocal>], origins: &Ori
                 names.insert(local, name.to_owned());
             }
         };
+        // With `...` they are there from the second instruction on: the first puts them in place.
+        let start = usize::from(function.vararg);
         for (register, &local) in tree.bindings[function.parameters.range()].iter().enumerate() {
-            if let Some(own) = recorded.iter().find(|own| usize::from(own.register) == register && own.start_pc == 0) {
+            if let Some(own) = recorded.iter().find(|own| usize::from(own.register) == register && own.start_pc == start) {
                 name(local, own.name_index);
             }
         }

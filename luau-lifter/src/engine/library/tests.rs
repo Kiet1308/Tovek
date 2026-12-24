@@ -69,7 +69,7 @@ fn a_script_that_is_one_whole_file_is_told() {
     let table = made(&[("shelf", MINE), ("crates 1.0 (me/crates, MIT)", SMALL)]);
     let text = source(SMALL_USED, &table);
     let heading = "-- 1 of 2 functions is the same as in crates 1.0 (me/crates, MIT) and takes its names from there; others: the main chunk\n";
-    assert!(text.starts_with(heading) && text.contains("function spread(crates, gap)\n\tlocal places = {}\n"), "{text}");
+    assert!(text.starts_with(heading) && text.contains("function spread(crates, gap, ...)\n\tlocal places = { ... }\n"), "{text}");
     let text = source(beside, &table);
     assert!(!text.contains("same as") && !text.contains("places"), "{text}");
 }
@@ -91,6 +91,15 @@ fn a_chunk_alone_says_nothing() {
     assert_eq!(rows(folder)[0].key, rows(used)[0].key);
     let text = source(used, &made(&[("themes", folder)]));
     assert!(!text.contains("same as") && !text.contains("theme"), "{text}");
+}
+
+/// `-O2` compiles `2 * at` as `at * 2`, `-O1` does not.
+#[test]
+fn a_number_may_stand_on_either_side() {
+    let two_first = |bytecode| source(bytecode, &made(&[])).contains(" + 2 * ");
+    assert!(two_first(SMALL_USED) && !two_first(SMALL));
+    let keys = |bytecode| rows(bytecode).into_iter().map(|row| row.key).collect::<Vec<_>>();
+    assert!(keys(SMALL).iter().any(|key| keys(SMALL_USED).contains(key)));
 }
 
 /// The names of a variable that two sources call different things.

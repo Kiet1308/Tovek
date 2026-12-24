@@ -22,7 +22,7 @@ mod tests;
 
 use super::{
     program::is_name,
-    tree::{Arm, Expr, Function, Id, Item, Key, List, Local, NONE, Stmt, Text, Tree},
+    tree::{Arm, Binary, Expr, Function, Id, Item, Key, List, Local, NONE, Stmt, Text, Tree},
 };
 use std::{fmt::Write, ops::Range};
 
@@ -388,6 +388,12 @@ impl Walk<'_> {
             }
             Expr::Table { items } => self.say(of(46, items.len), [Items(items)]),
             Expr::Unary { op, value } => self.say(47 | (op as u64) << 8, [One(value)]),
+            // The compiler writes `x * 2` for `2 * x` where it knows that `x` is a number.
+            Expr::Binary { op: op @ (Binary::Add | Binary::Mul), left, right }
+                if matches!(self.tree.expr(left), Expr::Number(_)) =>
+            {
+                self.say(48 | (op as u64) << 8, [One(right), One(left)]);
+            }
             Expr::Binary { op, left, right } => self.say(48 | (op as u64) << 8, [One(left), One(right)]),
             Expr::And(values) => self.say(of(49, values.len), [All(values)]),
             Expr::Or(values) => self.say(of(50, values.len), [All(values)]),

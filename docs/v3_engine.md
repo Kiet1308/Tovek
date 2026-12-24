@@ -122,6 +122,12 @@ Its licence has to be known, and only names go into the table, never text or com
 `docs/library/roblox.json`, the scripts Roblox itself puts into every game, is not in it.
 Every score that compares names with a public source runs with `--no-library-names`.
 
+A source is compiled once, as Roblox does it: by the newest compiler at `-O2`, with
+`Vector3.zero` and its like as constants. Built another way most functions have the same key.
+What a key cannot see through: a constant that only one of the two builds folded (`math.pi` is
+a member at `-O1`), a call that was copied and not put back, and bytecode without the names of
+functions (`-g0`).
+
 ## The scripts of a game
 
 A script on its own is all that any stage sees, with one exception. `names/game.rs` holds

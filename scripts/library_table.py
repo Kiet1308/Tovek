@@ -29,6 +29,9 @@ NOTICES = ROOT / "docs/library/NOTICES.md"
 # Roblox compiles constant vectors into the bytecode. The rest is the default of
 # the newest compiler: one build of a source finds those of all others.
 FLAGS = ["--binary", "-O2", "-g2", "--vector-lib=Vector3", "--vector-ctor=new", "--vector-type=Vector3"]
+# Roblox compiles these members into the bytecode as well. The public compiler cannot be told so.
+MEMBERS = {b"zero": b"0, 0, 0", b"one": b"1, 1, 1", b"xAxis": b"1, 0, 0", b"yAxis": b"0, 1, 0", b"zAxis": b"0, 0, 1"}
+MEMBER = re.compile(rb"\bVector3\.(" + b"|".join(MEMBERS) + rb")\b")
 TEST = re.compile(r"(\.(spec|test|story|stories)\.|/(__tests__|__mocks__|tests?|jest\.config)[./])")
 
 
@@ -55,6 +58,10 @@ def version(root, file):
             return f"{name.split('/')[-1]} {number}"
         if folder == root:
             return None
+
+
+def as_roblox(source):
+    return MEMBER.sub(lambda member: b"Vector3.new(" + MEMBERS[member[1]] + b")", source)
 
 
 def sources(manifest, vendor):
@@ -112,8 +119,9 @@ def main():
     found = list(dict.fromkeys(row for manifest in manifests for row in sources(manifest, args.vendor)))
     with tempfile.TemporaryDirectory() as work, concurrent.futures.ThreadPoolExecutor(args.workers) as pool:
         def compiled(at):
-            code, _ = checked([args.compiler.resolve(), *FLAGS, found[at][1]], timeout=60)
-            path = pathlib.Path(work, f"{at}.luaubc")
+            path = pathlib.Path(work, f"{at}-{found[at][1].name}")
+            path.write_bytes(as_roblox(found[at][1].read_bytes()))
+            code, _ = checked([args.compiler.resolve(), *FLAGS, path], timeout=60)
             path.write_bytes(code)
             return f"{found[at][0]}\t{path}\n"
 
