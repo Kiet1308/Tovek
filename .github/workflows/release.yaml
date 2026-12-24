@@ -42,6 +42,7 @@ jobs:
         with:
           toolchain: nightly-2026-06-15
           targets: ${{ matrix.target }}
+          components: llvm-tools
       - uses: Swatinem/rust-cache@v2
         with:
           key: release-${{ matrix.target }}
@@ -50,7 +51,7 @@ jobs:
         shell: pwsh
         run: '"RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV'
       - name: Build CLI and local server
-        run: cargo +nightly-2026-06-15 build --locked --release --target ${{ matrix.target }} -p luau-lifter -p web-server
+        run: python scripts/pgo_build.py --locked --release --target ${{ matrix.target }} -p luau-lifter -p web-server
       - name: Smoke test and package
         run: python scripts/package_release.py --tag "${{ inputs.tag || github.ref_name }}" --platform ${{ matrix.platform }} --bin-dir target/${{ matrix.target }}/release --out dist
       - uses: actions/upload-artifact@v6
