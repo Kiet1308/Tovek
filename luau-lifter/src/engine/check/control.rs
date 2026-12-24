@@ -878,7 +878,7 @@ impl Checker<'_, '_> {
             let written = self.plan.reads[index];
             let var = self.plan.variable[written.index()];
             if !var.known() {
-                if self.constant(written).is_none() || !self.alike(written, wanted) {
+                if !self.is_fixed(written) || !self.alike(written, wanted) {
                     return self.fault(source, "a `return` of another value");
                 }
                 continue;
@@ -910,7 +910,7 @@ impl Checker<'_, '_> {
                         let written = self.plan.reads[index];
                         let var = self.plan.variable[written.index()];
                         if !var.known() {
-                            if self.constant(written).is_none() {
+                            if !self.is_fixed(written) {
                                 return self.fault(source, "a `return` of another value");
                             }
                             continue;

@@ -108,6 +108,16 @@ impl Checker<'_, '_> {
         }
     }
 
+    /// Whether a value says the same wherever it is written: a constant, or an
+    /// upvalue or function nobody changes.
+    pub(super) fn is_fixed(&self, value: ValueId) -> bool {
+        self.ir.maker(value).is_some_and(|maker| {
+            let op = self.ir.op(maker);
+            self.constant(value).is_some()
+                || op.effect == Effect::Pure && matches!(op.code, LOP_GETUPVAL | LOP_GETIMPORT | LOP_GETGLOBAL)
+        })
+    }
+
     /// Whether two values are the same whenever both are there: copies of one
     /// that no closure changes, or the same constant.
     pub(super) fn alike(&self, a: ValueId, b: ValueId) -> bool {

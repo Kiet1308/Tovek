@@ -430,7 +430,8 @@ impl Builder<'_, '_> {
             self.fail(from, "a `return` the jump does not lead to");
             return List::EMPTY;
         }
-        // The constant a value without a variable is, by its words.
+        // The constant a value without a variable is, by its words, or what
+        // nobody changes.
         let constant = |value: ValueId| {
             let maker = ir.maker(value).filter(|_| !self.plan.variable[value.index()].known())?;
             let word = ir.word(maker);
@@ -438,6 +439,9 @@ impl Builder<'_, '_> {
                 LOP_LOADNIL => Some((maker, (word.code, 0, 0, 0))),
                 LOP_LOADB => Some((maker, (word.code, word.b, 0, 0))),
                 LOP_LOADN | LOP_LOADK => Some((maker, (word.code, word.b, word.c, word.aux))),
+                LOP_GETUPVAL | LOP_GETIMPORT | LOP_GETGLOBAL if ir.op(maker).effect == Effect::Pure => {
+                    Some((maker, (word.code, word.b, word.c, word.aux)))
+                }
                 _ => None,
             }
         };

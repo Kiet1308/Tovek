@@ -221,3 +221,12 @@ fn a_value_carried_to_the_return_is_returned_where_it_is_made() {
         assert!(!source.contains("local v\n"), "{source}");
     });
 }
+
+/// `upvalue_beside_a_chosen_value`: `kept` says the same wherever it is written,
+/// so a jump to the shared `return` may write it.
+#[test]
+fn a_return_that_is_jumped_to_may_have_an_upvalue() {
+    let bytecode = include_bytes!("fixtures/upvalue_beside_a_chosen_value.luaubc");
+    let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
+    assert!(source.contains("\t\tif v then\n\t\t\treturn result, v\n\t\tend\n"), "{source}");
+}
