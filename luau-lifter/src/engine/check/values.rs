@@ -343,7 +343,7 @@ impl Checker<'_, '_> {
         let Some(maker) = ir.maker(table).filter(|&maker| ir.op(maker).code == LOP_NEWTABLE) else { return false };
         let mut between = (maker.0 + 1..id.0).map(OpId);
         let fills = |op: OpId| {
-            matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST) && ir.operands(op)[0] == table
+            matches!(ir.op(op).code, LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETLIST) && ir.operands(op).first() == Some(&table)
         };
         let takes = |op: OpId| ir.operands(op).iter().skip(usize::from(fills(op))).any(|&read| read == table);
         between.clone().all(|op| !takes(op)) || between.all(|op| fills(op) || !ir.op(op).effect.acts())

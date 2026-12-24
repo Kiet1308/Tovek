@@ -35,7 +35,7 @@ mod words;
 
 pub(in crate::engine) use check::misread;
 pub(in crate::engine) use registers::has_name;
-pub(in crate::engine) use types::type_hint;
+pub(in crate::engine) use types::{recorded, type_hint};
 pub use words::script_module_hint;
 
 use self::{
@@ -92,6 +92,8 @@ pub(in crate::engine) struct Input<'a> {
     pub unique: bool,
     /// Constant vectors are written `Vector3.new(...)`, not `vector.create(...)`.
     pub vector3: bool,
+    /// The bytecode is one of the game's: there a vector is a `Vector3`.
+    pub game: bool,
     /// [`Names::reason`] will be asked for.
     pub reasons: bool,
 }
@@ -170,6 +172,7 @@ fn guessed<'w>(
     notes.begin(source, census);
     let mut namer = Namer {
         chunk: input.chunk,
+        game: input.game,
         tree,
         source,
         census,
@@ -341,6 +344,8 @@ impl Once {
 
 struct Namer<'w> {
     chunk: &'w Chunk<'w>,
+    /// [`Input::game`].
+    game: bool,
     tree: &'w Tree,
     source: Source<'w>,
     census: &'w Census,

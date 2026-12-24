@@ -1,7 +1,7 @@
 use super::{oracle::regions, *};
 use crate::{
     deserializer::chunk::Chunk,
-    engine::input::{Input, mend},
+    engine::input::{Behind, Input, mend},
 };
 
 /// `tests/fixtures/ssa_shapes.luau` at -O1 -g1.
@@ -89,7 +89,7 @@ fn all_fixtures_agree_with_the_oracle() {
             let mut chunk = program.chunk;
             // The driver puts moved code back once a script was refused.
             if ["moved_blocks_", "moved_loops_"].iter().any(|moved| path.to_string_lossy().contains(moved)) {
-                assert!(mend(&mut chunk, &mut Vec::new()), "{path:?}");
+                assert!(!mend(&mut chunk, &mut Vec::new(), Behind::Most).is_empty(), "{path:?}");
             }
             let program = Program::new(&chunk, key, false);
             for id in (0..chunk.functions.len() as u32).map(ProtoId) {

@@ -232,13 +232,12 @@ fn operands_reach_the_last_register() {
 /// Two ways into a loop that has no head: no statement of Luau does that.
 #[test]
 fn control_flow_that_luau_has_no_words_for_is_refused() {
-    let words = vec![
-        ad(LOP_JUMPIF, 0, 1),    // 0: into the middle, 2
-        abc(LOP_NOT, 1, 1, 0),   // 1
-        abc(LOP_NOT, 2, 2, 0),   // 2
-        ad(LOP_JUMPIF, 1, -3),   // 3: to 1
-        abc(LOP_RETURN, 0, 1, 0), // 4
-    ];
+    // A loop that is entered in the middle too, with more on both sides of that
+    // place than anybody would read twice.
+    let part = |register| std::iter::repeat_n(abc(LOP_NOT, register, register, 0), 200);
+    let mut words = vec![ad(LOP_JUMPIF, 0, 200)];
+    words.extend(part(1).chain(part(2)));
+    words.extend([ad(LOP_JUMPIF, 1, -401), abc(LOP_RETURN, 0, 1, 0)]);
     let chunk = build_chunk(6, 1, &[], &[Proto { max_stack: 3, num_params: 3, words, ..Default::default() }], 0);
     for bits in [0, STRICT_NO_SYNTHETIC_CONTROL] {
         let options = DecompileOptions::from_flag_bits(bits).unwrap();

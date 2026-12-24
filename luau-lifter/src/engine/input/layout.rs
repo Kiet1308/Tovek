@@ -3,11 +3,13 @@
 //! would have them: an arm behind its test, a loop in one piece with the jump
 //! back at its end, and what follows behind that. No operation changes, only
 //! where it lies, and blocks nothing leads to are gone. A loop with two
-//! entries has no such order and stays as it is.
+//! entries has no such order; a few words of it stand there twice.
 //!
 //! Asked for only once a chunk was refused.
 
-use super::Guarded;
+mod entries;
+
+use super::{Before, Guarded, exchange};
 use crate::{
     deserializer::chunk::Chunk,
     instruction::Word,
@@ -18,35 +20,36 @@ use std::{cmp::Reverse, collections::BinaryHeap};
 
 pub(super) const NONE: u32 = u32::MAX;
 
+/// What tells where a program goes on behind a loop: of what leaves it the most
+/// lead there, or some of it right from the loop and not from one inside. The
+/// blocks do not say which it was, but only one may leave every variable where it
+/// is read.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::engine) enum Behind {
+    Most,
+    Own,
+}
+
 /// Put the blocks of a chunk in order, with the calls in them that were
-/// `guarded`. False if they are.
-pub(in crate::engine) fn mend(chunk: &mut Chunk<'_>, guarded: &mut Vec<Guarded>) -> bool {
-    let mut some = false;
-    for (id, function) in chunk.functions.iter_mut().enumerate() {
-        let Some((code, from)) = Blocks::split(&function.instructions).and_then(Blocks::laid) else { continue };
-        if code == function.instructions {
-            continue;
-        }
-        some = true;
+/// `guarded`. The functions that changed, as they were.
+pub(in crate::engine) fn mend<'a>(chunk: &mut Chunk<'a>, guarded: &mut Vec<Guarded>, behind: Behind) -> Vec<Before<'a>> {
+    let mut before = Vec::new();
+    for (id, function) in chunk.functions.iter().enumerate() {
+        let laid = Blocks::split(&function.instructions).and_then(|blocks| blocks.laid(behind));
+        let Some((instructions, from)) = laid.filter(|(code, _)| *code != function.instructions) else { continue };
         if guarded.iter().any(|call| call.caller == id) {
-            // A jump written anew counts as the word before it, which comes first.
-            let place: FxHashMap<u32, usize> = from.iter().enumerate().rev().map(|(to, &from)| (from, to)).collect();
-            guarded.retain_mut(|call| {
-                let to = if call.caller == id { place.get(&(call.pc as u32)) } else { return true };
-                to.map(|&to| call.pc = to).is_some()
-            });
+            let calls: FxHashMap<u32, Guarded> = guarded.extract_if(.., |call| call.caller == id).map(|call| (call.pc as u32, call)).collect();
+            // A jump written anew counts as the word before it, and one may stand
+            // there twice.
+            let places = from.iter().enumerate().filter(|&(to, _)| matches!(instructions[to].code, LOP_CALL | LOP_NAMECALL));
+            guarded.extend(places.filter_map(|(pc, from)| Some(Guarded { pc, ..*calls.get(from)? })));
         }
-        function.instructions = code;
-        // They are by word.
-        function.lines = None;
-        function.debug_locals.clear();
-        function.moved = true;
-        if let Some(types) = &mut function.type_info {
-            types.local_types.clear();
-        }
+        // What is known by word is gone.
+        before.push(Before { id, instructions, moved: true, left_out: function.left_out.clone(), ..Before::default() });
     }
     guarded.sort_unstable_by_key(|call| (call.caller, call.pc));
-    some
+    exchange(chunk, &mut before);
+    before
 }
 
 /// Where control goes behind an operation.
@@ -287,12 +290,18 @@ impl<'c> Blocks<'c> {
 
     /// The words in the order of the compiler, and of each the one of the code
     /// it was, or ended the block of.
-    pub fn laid(mut self) -> Option<(Vec<Word>, Vec<u32>)> {
+    pub fn laid(mut self, behind: Behind) -> Option<(Vec<Word>, Vec<u32>)> {
         self.thread();
         self.pair()?;
-        let flow = Flow::of(&self)?;
+        let flow = match Flow::of(&self) {
+            Some(flow) => flow,
+            None => {
+                self.untangle()?;
+                Flow::of(&self)?
+            }
+        };
         self.join_ends(&flow);
-        let order = Flow::of(&self)?.lay(&self)?;
+        let order = Flow::of(&self)?.lay(&self, behind)?;
         self.write(&order)
     }
 
@@ -589,11 +598,11 @@ impl Flow {
         exits
     }
 
-    /// Where the program goes on behind a loop: at the block that most of the
-    /// ways out of it lead to. Of those rather in the loop around this one, right
-    /// from this one and not from one inside, at something else than a `return`,
-    /// and from the condition of the loop; and the first.
-    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32]) -> u32 {
+    /// Where the program goes on behind a loop: in the loop around it, if any way
+    /// out leads there, and at the block that most of them lead to. Of those
+    /// rather right from this loop and not from one inside, at something else than
+    /// a `return`, and from the condition of the loop; and the first.
+    fn follow(&self, blocks: &Blocks<'_>, head: u32, exits: &[u32], lone: &[u32], behind: Behind) -> u32 {
         let end = self.back[head as usize];
         if let Exit::Step { out, .. } = blocks.all[end as usize].exit {
             return out;
@@ -605,17 +614,19 @@ impl Flow {
         let is_test = |from: u32| from == head || self.is_in(head, from) && blocks.ways(from).contains(&end);
         let within = |from: u32| self.once.iter().any(|&(body, _)| self.is_above(body, from));
         let around = self.inside[head as usize];
-        let mut best = ((0, false, false, false, false), Reverse(NONE));
+        let mut best = ((false, 0, 0, false, false), Reverse(NONE));
         let mut look = |at: u32, ways: u64| {
             if lone[at as usize] != NONE {
                 return;
             }
             let from = &self.into[at as usize];
             let returns = matches!(blocks.all[at as usize], Block { exit: Exit::Leave, start, end } if end - start <= 1);
+            let own = u32::from(from.iter().any(|&from| self.loop_of(from) == head && !within(from)));
+            let (first, second) = if behind == Behind::Most { (ways.count_ones(), own) } else { (own, ways.count_ones()) };
             let this = (
-                ways.count_ones(),
                 around == NONE || self.is_in(around, at),
-                from.iter().any(|&from| self.loop_of(from) == head && !within(from)),
+                first,
+                second,
                 !returns,
                 from.iter().any(|&from| is_test(from)),
             );
@@ -654,7 +665,7 @@ impl Flow {
     /// The blocks as Luau has them: each behind all that lead to it, and of
     /// those that may come next the one that is nearest to the last. What
     /// follows a loop waits for its end.
-    fn lay(&self, blocks: &Blocks<'_>) -> Option<Vec<u32>> {
+    fn lay(&self, blocks: &Blocks<'_>, behind: Behind) -> Option<Vec<u32>> {
         let count = blocks.all.len();
         let expected = self.order.len() + self.once.len();
         let mut waits = vec![0_u32; count];
@@ -676,11 +687,22 @@ impl Flow {
             }
         }
         for (head, exits) in self.exits(blocks) {
-            let next = self.follow(blocks, head, &exits, &lone);
+            let next = self.follow(blocks, head, &exits, &lone, behind);
             follow[head as usize] = next;
-            let beyond = exits.into_iter().filter(|&exit| exit != next && !self.is_above(head, exit));
-            for behind in beyond.chain((next != NONE).then_some(next)) {
-                wait(behind, self.back[head as usize]);
+            // An arm that leaves it stands in the loop as far as nothing else
+            // leads there.
+            let mut seen = FxHashSet::default();
+            let mut open = exits;
+            open.extend((next != NONE).then_some(next));
+            while let Some(at) = open.pop() {
+                if !seen.insert(at) {
+                    continue;
+                }
+                if at == next || !self.is_above(head, at) {
+                    wait(at, self.back[head as usize]);
+                } else {
+                    open.extend(blocks.ways(at).into_iter().filter(|&to| to != NONE && !self.is_back(at, to)));
+                }
             }
         }
         let mut order = Vec::with_capacity(expected);
@@ -717,7 +739,7 @@ mod tests {
     use crate::deserializer::{self, bytecode::Bytecode};
 
     fn lay(code: &[Word]) -> Option<Vec<Word>> {
-        Blocks::split(code).and_then(Blocks::laid).map(|(code, _)| code)
+        Blocks::split(code).and_then(|blocks| blocks.laid(Behind::Most)).map(|(code, _)| code)
     }
 
     /// `while` with its test behind the body, as no version of Luau has it.
@@ -730,12 +752,23 @@ mod tests {
         assert_eq!(lay(&moved), Some(vec![test(2), body, Word::ad(LOP_JUMPBACK, 0, -3), done]));
     }
 
-    /// Control enters it at the test and in the middle of the body.
+    /// Control enters it at the first word of the body and behind it: that word
+    /// stands in front of the loop too, unless it is a lot of code either way.
     #[test]
-    fn a_loop_with_two_entries_has_no_order() {
+    fn a_loop_with_two_entries_gets_one() {
         let set = |to| Word::ad(LOP_LOADN, 1, to);
-        let test = |d| Word::ad(LOP_JUMPIF, 0, d);
-        assert_eq!(lay(&[test(1), set(1), set(2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]), None);
+        let test = |code, d| Word::ad(code, 0, d);
+        let done = Word::bc(LOP_RETURN, 0, 1, 0);
+        let entered = |first: usize, second: usize| {
+            let body = [vec![set(1); first], vec![set(2); second]].concat();
+            let back = -(body.len() as i32) - 1;
+            [vec![test(LOP_JUMPIF, first as i32)], body, vec![test(LOP_JUMPIF, back), done]].concat()
+        };
+        let once = vec![test(LOP_JUMPIF, 1), set(1), set(2), test(LOP_JUMPIFNOT, 2), set(1), Word::ad(LOP_JUMPBACK, 0, -4), done];
+        assert_eq!(lay(&entered(1, 1)), Some(once));
+        assert!(lay(&entered(1, 1000)).is_some());
+        assert!(lay(&entered(1000, 1)).is_some());
+        assert_eq!(lay(&entered(1000, 1000)), None);
     }
 
     /// What is known of a word goes along with it.
@@ -750,7 +783,7 @@ mod tests {
         };
         let before = calls(&chunk);
         let mut known = before.clone();
-        assert!(mend(&mut chunk, &mut known));
+        assert!(!mend(&mut chunk, &mut known, Behind::Most).is_empty());
         assert_ne!(known, before);
         assert_eq!(known, calls(&chunk));
     }
@@ -772,5 +805,19 @@ mod tests {
         let start = std::time::Instant::now();
         assert!(lay(&code).is_some());
         assert!(start.elapsed().as_secs() < 10, "{:?}", start.elapsed());
+    }
+
+    /// The loops around a loop with two entries are looked at one by one.
+    #[test]
+    fn loops_nested_too_deep_keep_their_entries() {
+        let nested = |depth: usize| {
+            let test = |d| Word::ad(LOP_JUMPIF, 0, d);
+            let mut code = vec![Word::ad(LOP_LOADN, 1, 1); depth];
+            code.extend((1..=depth as i32).map(|at| test(-2 * at)));
+            code.extend([test(1), Word::ad(LOP_LOADN, 1, 1), Word::ad(LOP_LOADN, 1, 2), test(-3), Word::bc(LOP_RETURN, 0, 1, 0)]);
+            lay(&code).is_some()
+        };
+        assert!(nested(200));
+        assert!(!nested(8000));
     }
 }

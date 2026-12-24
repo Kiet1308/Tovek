@@ -58,8 +58,9 @@ In `input`, before the first stage:
   `names/private.rs` calls them something, `print/class.rs` writes the class.
 * **Moved blocks** (`layout.rs`). Only once a script was refused: blocks that somebody
   put in another order go back to where the compiler has them, and the script is read
-  again. A loop with two entries has no such order and stays refused.
-
+  again. A loop that control enters at two places has no such order: the code between
+  the other entry and its first block (`layout/entries.rs`) stands in front of it once
+  more, if that is little. Otherwise the script stays refused.
 * **Tests the code answers itself** (`settle.rs`). A test of a constant, or of what an
   earlier test has told, goes with the code that can never run; a comment says what that
   code did, if it did anything. A flattened function, a loop that only asks a number which
@@ -75,7 +76,12 @@ In `build`, on the finished statements:
   unless the script does anything else with that table.
 * **Loops written out** (`shape/alike.rs`). `-O2` writes a short loop as its passes, one
   behind the other. Passes that are the same but for numbers a counter can make, bit for
-  bit, are a loop again.
+  bit, are a loop again. So is a value that each pass goes on with (`shape/steps.rs`):
+  `0 + a[1] + a[2] + a[3]`.
+* **Recorded types** (`types.rs`). Native code records the types of its variables: what the
+  source said, and what the compiler works out by itself. The first is written where the
+  value does not tell it, `local size: vector = p.size`; the second is wrong for some
+  fields and is left out.
 
 ## The data
 
@@ -88,7 +94,9 @@ In `build`, on the finished statements:
   `ends`, `choices` and `loops` are the control flow.
 * The order of statements is the order of their operations. That is why the order
   of evaluation can be proven with one walk (`decide/order.rs`).
-* Storage goes from function to function in a `Workspace` and is cleared, not freed.
+* Storage goes from function to function in a `Workspace` and is cleared, not freed. A
+  field that is not makes the text depend on the scripts before it: `tests/options.rs`
+  holds every fixture against what a thread of its own gives.
 * Input is not trusted. Nothing recurses as deep as the input likes, and nothing is
   quadratic in the number of blocks, variables, calls or entries.
 

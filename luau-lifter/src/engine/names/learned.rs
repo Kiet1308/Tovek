@@ -390,7 +390,12 @@ pub(super) fn fill(namer: &mut Namer<'_>) {
         namer.poll(local, &mut poll);
         if let Some((_, name)) = poll.best {
             let name = namer.pool.word(name);
-            if name != named.name {
+            // `step(target, dt)`: there is one time between two frames.
+            let taken = name == w::dt && binding.home.is_parameter() && {
+                let parameters = namer.tree.functions[binding.function as usize].parameters;
+                namer.tree.bindings[parameters.range()].iter().any(|other| namer.on.named[other.index()].name == w::dt)
+            };
+            if name != named.name && !taken {
                 namer.rename(local, Named { name, rank: super::SETTLED, noun: true, why: Reason::Habit });
             }
         }
@@ -459,6 +464,17 @@ impl Namer<'_> {
             Is::Call { .. } => match self.callee(binding.only) {
                 Some((w::bit32, _)) => w::bits,
                 Some((w::NOTHING, w::tonumber)) => w::number,
+                Some((w::math, w::floor | w::ceil | w::round)) => w::rounded,
+                Some((w::math, bound @ (w::max | w::min))) => {
+                    let limited = self.arguments(binding.only).iter().any(|&value| self.number(value).is_some());
+                    if limited { w::clamped } else { bound }
+                }
+                Some((w::math, w::abs))
+                    if let &[of] = self.arguments(binding.only)
+                        && matches!(self.bare(of), Expr::Binary { op: Binary::Sub, .. }) =>
+                {
+                    w::difference
+                }
                 Some((w::math | w::buffer | w::table, _)) => return None,
                 // Of a class nobody knows the name of.
                 Some((_, w::new)) => w::object,

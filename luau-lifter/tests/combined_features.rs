@@ -132,7 +132,7 @@ fn a_chosen_operand_goes_to_the_end_of_the_function() {
 #[test]
 fn an_assignment_may_be_the_first_thing_taken_back() {
     let source = output(include_bytes!("fixtures/combined_targets_of_an_assignment.luaubc"));
-    assert!(source.contains("\tprint(v4, v2, v3)\n\tlocal _ = v4 - 0\n"), "{source}");
+    assert!(source.contains("\tprint(v4, v, v4)\n\tlocal _ = v + v4 * v4\n\treturn v\n"), "{source}");
 }
 
 /// -O2 -g1. A copy of a copy reads the shared variable where the first one does,

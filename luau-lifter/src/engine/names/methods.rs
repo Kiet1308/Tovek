@@ -329,7 +329,12 @@ impl Script {
         self.called.resize(namer.source.strings.len() + namer.tree.texts.len(), 0);
         for &(call, _) in &census.calls {
             match namer.tree.expr(call) {
-                Expr::Method { name, .. } => self.called[name.index()] |= COLON,
+                // `StarterGui:SetCore(...)` says nothing of a `SetCore` of the script.
+                Expr::Method { object, name, .. } => {
+                    if self.called[name.index()] & COLON == 0 && !(namer.on.fields.any(name) && namer.is_service(object)) {
+                        self.called[name.index()] |= COLON;
+                    }
+                }
                 Expr::Call { callee, .. } => {
                     let Expr::Field { base, name } = namer.tree.expr(callee) else { continue };
                     self.called[name.index()] |= DOT;
@@ -565,6 +570,15 @@ impl Script {
 }
 
 impl Namer<'_> {
+    /// Whether a value is a service: nothing the script defines.
+    fn is_service(&mut self, value: Id) -> bool {
+        match self.is(self.behind(value).unwrap_or(value)) {
+            Is::Method { name: w::GetService, .. } => true,
+            Is::Field { base, .. } => self.global(base) == Some(w::game),
+            _ => false,
+        }
+    }
+
     pub(super) fn receiver(&self, function: FnId) -> Option<Local> {
         let parameters = self.tree.functions[function.index()].parameters;
         self.tree.bindings[parameters.range()].first().copied()

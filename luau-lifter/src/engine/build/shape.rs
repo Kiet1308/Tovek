@@ -12,11 +12,13 @@
 #[cfg(test)]
 mod again;
 mod alike;
+mod steps;
 #[cfg(test)]
 pub(super) mod tests;
 
 use super::{select::*, *};
 use alike::{Alike, LONE, find_repeats};
+use steps::{find_steps, is_chain};
 
 #[derive(Default)]
 pub(in crate::engine) struct Scratch {
@@ -598,18 +600,24 @@ impl Shaper<'_> {
         let mut body = Body { list: List { start: self.tree.stmts.len() as u32, len: range.len() as u32 }, ..Body::default() };
         // Without lines only a look at them tells.
         let mut again = self.tree.expr_lines.is_empty() && range.len() >= LONE && !self.full;
+        let mut chains = false;
         for &Draft { stmt, row, span, size, leaves } in &if done { &*self.done } else { &*self.drafts }[range] {
             // A line that comes back is one of a loop Luau wrote out.
             again |= span.known() && span.first <= body.span.last && !self.full;
             body.span.include(span);
             body.size += size;
             body.leaves = leaves;
+            chains |= is_chain(self.tree, stmt);
             self.tree.say_with(stmt, row);
             self.closed.push(Closed { span, size, leaves });
         }
         let above = std::mem::replace(&mut self.above, UNKNOWN);
         let until = std::mem::replace(&mut self.until, NONE);
         if again && let Some(list) = find_repeats(self.tree, self.closed, body.list, above, until) {
+            body.list = list;
+            body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
+        }
+        if chains && !self.full && let Some(list) = find_steps(self.tree, self.closed, body.list, until) {
             body.list = list;
             body.size = self.closed[list.range()].iter().map(|closed| closed.size).sum();
         }
@@ -976,7 +984,9 @@ impl Shaper<'_> {
         true
     }
 
-    /// `if not x then x = e end` on one line is `x = x or e`.
+    /// `if not x then x = e end` on one line is `x = x or e`. But the code of a call
+    /// that was put back runs in `x` itself, and beside it for `x or e`: a closure
+    /// that looks meanwhile sees another value.
     fn is_default(&mut self, draft: Draft, arms: List) -> bool {
         let Arm { test, body, line } = self.arms[arms.start as usize];
         let tree = &*self.tree;
@@ -984,7 +994,9 @@ impl Shaper<'_> {
         let &[Stmt::Assign { targets, values }] = tree.block(body) else { return false };
         let (&[target], &[value]) = (tree.list(targets), tree.list(values)) else { return false };
         let store = self.closed[body.start as usize].span;
-        if !matches!(tree.expr(tested), Expr::Local(_))
+        let Expr::Local(local) = tree.expr(tested) else { return false };
+        let copied = matches!(tree.expr(value), Expr::Call { marks, .. } if marks.restored);
+        if copied && tree.locals[local.index()].captured
             || tree.expr(target) != tree.expr(tested)
             || store.known() && store.first != line
         {

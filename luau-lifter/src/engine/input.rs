@@ -19,16 +19,45 @@ use crate::{
         self,
         bytecode::{Bytecode, CLASSES},
         chunk::Chunk,
+        function::{DebugLocal, Lines, TypedLocal},
     },
+    instruction::Word,
     op_code::OpCode::{LOP_GETPRIVATEFIELD, LOP_NEWCLASS, LOP_SETPRIVATEFIELD},
 };
 pub(crate) use graph::validate_graph;
 pub(super) use guards::Guarded;
-pub(super) use layout::mend;
-pub(super) use settle::{Kept, exchange, settle, settles};
+pub(super) use layout::{Behind, mend};
+pub(super) use settle::{Kept, settle, settles};
 
 /// What [`classes::lower`] has to look at.
 const LOWERED: Ops = Ops::of(&[LOP_NEWCLASS, LOP_GETPRIVATEFIELD, LOP_SETPRIVATEFIELD]);
+
+/// What a function was before.
+#[derive(Default)]
+pub(in crate::engine) struct Before<'a> {
+    id: usize,
+    instructions: Vec<Word>,
+    lines: Option<Lines<'a>>,
+    debug_locals: Vec<DebugLocal>,
+    local_types: Vec<TypedLocal>,
+    moved: bool,
+    left_out: String,
+}
+
+/// Change places: what the functions were with what they are.
+pub(in crate::engine) fn exchange<'a>(chunk: &mut Chunk<'a>, before: &mut [Before<'a>]) {
+    for before in before {
+        let function = &mut chunk.functions[before.id];
+        std::mem::swap(&mut before.instructions, &mut function.instructions);
+        std::mem::swap(&mut before.lines, &mut function.lines);
+        std::mem::swap(&mut before.debug_locals, &mut function.debug_locals);
+        std::mem::swap(&mut before.moved, &mut function.moved);
+        std::mem::swap(&mut before.left_out, &mut function.left_out);
+        if let Some(types) = &mut function.type_info {
+            std::mem::swap(&mut before.local_types, &mut types.local_types);
+        }
+    }
+}
 
 /// A chunk Luau could have written, and what the check of it saw.
 pub(super) struct VerifiedChunk<'a> {
@@ -78,7 +107,7 @@ impl<'a> Input<'a> {
                 let folded = guards::fold(&mut chunk).map_err(|message| Box::new(Refused { code: "instruction", message }))?;
                 guarded.extend(folded);
                 if refused.code == MISPLACED {
-                    if !mend(&mut chunk, &mut guarded) {
+                    if mend(&mut chunk, &mut guarded, Behind::Most).is_empty() {
                         return Err(refused);
                     }
                     misplaced = Some(refused);

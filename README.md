@@ -33,7 +33,7 @@ every script compiled with full debug info, to the engine of V2; that one is gon
 is the lifter for Lua 5.1.
 
 - None of 46,491 real scripts is refused, as with the Beta. In 9,000
-  of them 12,719 calls are back where the compiler had copied a function, from 12,525.
+  of them 12,723 calls are back where the compiler had copied a function, from 12,525.
 - Calls come back in stripped scripts too: a small function that nothing uses any more is one
   that Luau copied.
 - A short loop that `-O2` wrote out is a loop again: `for i = 0, 3 do buffer.writef32(buf, i * 4, list[i + 1]) end`.
@@ -46,13 +46,15 @@ is the lifter for Lua 5.1.
   printed too.
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
   sums, last values and lists have names of their own.
+- A variable whose type the bytecode recorded for native code says it where nothing else does:
+  `local size: vector = p.size`.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
   `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one
   object where the bytecode does, and tables of the same size, so `==` and `pairs` agree.
-- The decompiler on the website is 1.8 MB, from 6.6 MB.
+- The decompiler on the website is 2.2 MB, from 6.6 MB.
 - `--engine`, `--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and do
   nothing. `--emit-binding-provenance` writes schema 2.
 
@@ -133,7 +135,7 @@ for scope, methodology and remaining regressions.
 ### What it does
 
 - **Names.** A variable is called after what the bytecode recorded, what its value
-  calls itself (`game:GetService("Players")` is `Players`, `:Clone()` a `clone`), what is
+  calls itself (`game:GetService("Players")` is `Players`, `script.Door:Clone()` a `doorClone`), what is
   done with it (a counter is `count`, a sum `sum`, a table of texts `texts`), or what calls
   say of each other. Where nothing tells, it stays `v` or `p` with a number.
 - **Calls come back.** Luau `-O2` copies small functions into the code that calls them,

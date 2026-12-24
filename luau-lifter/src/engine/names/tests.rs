@@ -36,10 +36,11 @@ fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[
         main: 0,
         userdata_type_names: Vec::new(),
         classes: Vec::new(),
-        first_classes: false, settled: false,
+        first_classes: false,
+        settled: false,
     };
     let start = Instant::now();
-    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, reasons: false }, &mut Workspace::default())
+    let names = assign(&mut program.tree, &Input { chunk: &chunk, script, unique, vector3: false, game: true, reasons: false }, &mut Workspace::default())
         .expect("names that are right");
     let took = start.elapsed();
     assert_eq!(misread(&program.tree, &names, &program.strings), Vec::<String>::new(), "{source}");
@@ -171,6 +172,8 @@ fn a_value_is_called_what_it_is_read_from() {
     check_all(&[
         ("local a = x.Humanoid print(a)", "humanoid"),
         ("local a = x._light print(a)", "light"),
+        ("local a = x.SpinTrail:Clone() print(a) local b = x.Part:Clone() print(b)", "spinTrailClone clone"),
+        ("local a = trove:Clone(x.SpinTrail) print(a) local function f(b) print(b) end f(a)", "spinTrailClone f spinTrail"),
         ("local a = x:FindFirstChild(\"UIListLayout\") print(a)", "uiListLayout"),
         ("local a = x:GetAttribute(\"OwnerId\") print(a)", "ownerId"),
         ("local a = x:GetChildren() print(a)", "children"),
@@ -190,7 +193,7 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = math.clamp(f(), 0, 1) print(a)", "clamped"),
         ("local a = math.max(x.Count, 1) print(a)", "count"),
         ("local a = math.max(x.LeftWidth, y.Width) print(a)", "maxWidth"),
-        ("local a = math.max(x.Left, y.Right) print(a)", "v"),
+        ("local a = math.max(x.Left, y.Right) print(a)", "max"),
         ("local a = x.Character or x.CharacterAdded:Wait() print(a)", "character"),
         ("local a = t[k] or t.Icon print(a)", "icon"),
         ("local a = os.clock() print(a)", "now"),
@@ -244,7 +247,7 @@ fn a_value_is_called_what_it_is_read_from() {
         ("local a = f().Value x.Closed = a print(a)", "closed"),
         ("local a = f() local b = math.floor(a / 60) local c = a % 60 print(b, c)", "result minutes seconds"),
         ("local a = f() local b = a // 3600 local c = a // 60 % 60 print(b, c)", "seconds hours minutes"),
-        ("local a = f() local b = math.floor(a / 60) print(b)", "result v"),
+        ("local a = f() local b = math.floor(a / 60) print(b)", "result rounded"),
         ("local a = x.Speed local b = math.round(a) print(b)", "speed roundedSpeed"),
         ("local a = Config.get() print(a)", "config"),
         ("local a = x.Level local b = a:get() print(b)", "level levelValue"),
@@ -378,10 +381,11 @@ fn all_stores_have_to_agree() {
         ("local a = p.Node while a do a = a.next end", "node"),
         ("local a = Instance.new(\"Part\") if x then a = Instance.new(\"Model\") end print(a)", "v"),
         ("local a = class.zero a = f(x) print(a)", "v"),
-        ("local a = CFrame.identity a = f(x) print(a)", "v"),
+        ("local a = CFrame.identity a = f(x) print(a)", "cframe"),
         ("local a = CFrame.identity a = a * f(x) print(a)", "cframe"),
         ("local a = f() local b = a.Left if x then b = a.Left local c = a.Left b = c end print(b)", "result left left2"),
-        ("local a = p.Left a, b = f() print(a)", "v"),
+        ("local a = p.Left a, b = f() print(a)", "left"),
+        ("local a = p.Left if x then a = p.Right end print(a)", "v"),
     ]);
 }
 
@@ -397,6 +401,15 @@ fn variables_that_change_have_a_role() {
         ("local a = 0 for _, b in x do a += 1 end print(a)", "count _ _"),
         ("local a = 1 for _, b in x do a = a + b * 2 + 1 end print(a)", "sum _ v"),
         ("local a = x.CFrame if y then a = z * CFrame.new(0, 1, 0) end print(a)", "cframe"),
+        // What another one held at one time, and what goes on from there.
+        ("local a = 0 function f() a += 1 local b = a task.wait(1) if b ~= a then return end g() end", "count previousCount"),
+        ("local a = x.Part local b = a while b do b = b.Parent end print(a, b)", "part currentPart"),
+        ("local a = math.huge local b = a while b do b = f(b) end print(a, b)", "huge v"),
+        ("local a = x.Color if y then a = z end print(a)", "color"),
+        ("local a = Vector3.zero if y then a = z() end print(a)", "vector3"),
+        ("local a = Vector3.new(0, 0, 0) if y then a = z.Position end print(a)", "position"),
+        ("local a = Enum.NormalId.Front if y then a = z() end print(a)", "normalId"),
+        ("local a = Lanes.NoLanes if y then a = z() end print(a)", "v"),
         ("local a = 1 while t[a] do a += 1 end", "i"),
         ("local a = 0 while f() do a += task.wait() end print(a)", "elapsed"),
         ("local a = #x while f() do a -= 1 end print(a)", "count"),
@@ -573,6 +586,19 @@ fn the_kind_of_a_parameter_nothing_names() {
         ("local a = 0 function f(b) if os.clock() - a > b then a = os.clock() end end", "lastTime duration"),
         ("function easeOutQuad(a) return a * a end", "t"),
         ("function toQuart(a) return a * 2 end", "x"),
+        ("function M.f(a) return x:IsKeyDown(a) end", "keyCode"),
+        ("function M.step(a, b) x.Turn += (a - x.Turn) * b end", "p dt"),
+        ("function f(a) return a == game.Players.LocalPlayer.UserId end", "userId"),
+        ("local function f(a, b) return random:NextNumber(a, b) end f()", "f min max"),
+        ("x:Observe({ \"Event\", \"GateOpen\" }, function(a) if a then f() end end)", "gateOpen"),
+        ("x.observeTag(\"Gate\", function(a) if a then f() end end)", "flag"),
+        ("local a = if x then 1 else -1 local b = y and -1 or 1 print(a, b)", "sign sign2"),
+        ("local a = 1 - x.Alpha print(a, a)", "remaining"),
+        ("local a = 360 / #x local b = 1 / y.TickRate print(a, b)", "step interval"),
+        ("local a = x.CFrame.p print(a)", "position"),
+        ("local a = math.floor(x() * 4) local b = math.max(y(), 1) local c = math.min(y(), z()) print(a, b, c)", "rounded clamped min"),
+        ("local a = math.abs(x() - y()) print(a)", "difference"),
+        ("function f(a) local b = a or 16 b += 1 print(b, a) end f(x.Speed)", "speed speed2"),
         ("function M.OutQuad(a, b, c, d) return c * (a / d) + b end", "t start change duration"),
         ("function M.inBack(a, b, c, d, e) return c * (a / d) * e + b end", "t start change duration overshoot"),
         ("function M.rollBack(a, b, c, d) return c * (a / d) + b end", "p p2 p3 p4"),
@@ -836,6 +862,9 @@ fn spellings() {
         ("statuses", Some("status")),
         ("classes", Some("class")),
         ("children", Some("child")),
+        ("boneMatrices", Some("boneMatrix")),
+        ("hiddenProps", Some("hiddenProp")),
+        ("gamePhysics", None),
         ("MAIL_KEYS", Some("mailKey")),
         ("pointList", Some("point")),
         ("zoneIdToZoneObj", Some("zoneObj")),
@@ -951,6 +980,8 @@ fn what_cannot_be_self() {
     // A method inside that uses the outer object.
     check_methods("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "m");
     check("local T = {} function T.m(a) a.x = 1 function T.n(b) b.x = a end end", "functions self p");
+    // Another thing has a method of that name.
+    check_methods("local S = game:GetService(\"StarterGui\") function shared.SetCore(a) S:SetCore(\"A\", 1) f(a) end", "");
     // No colon can stand before a computed place, nor in a table.
     check("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "self self");
     check_methods("t[k].m = function(a) a._x = 1 end return { n = function(a) a:n() end }", "");
@@ -961,6 +992,18 @@ fn objects_of_constructors() {
     check("local T = {} function T.new() local a = setmetatable({}, T) return a end", "class self");
     check("local T = {} function T.new() local a = {} a.x = 1 return setmetatable(a, T) end", "class self");
     check("local a = setmetatable({}, T) return f(a)", "object");
+}
+
+/// `setHidden(true)`: only the function knows what is true.
+#[test]
+fn a_flag_is_the_state_its_function_sets() {
+    let names = |source| run_typed(source, None, false, &[&[LBC_TYPE_ANY, LBC_TYPE_BOOLEAN, LBC_TYPE_ANY]]).names();
+    assert!(names("function setCursorHidden(a, b, c) f(a, b, c) end").contains(" hidden "));
+    assert!(names("function ToggleEffects(a, b, c) f(a, b, c) end").contains(" enabled "));
+    assert!(!names("function setCursor(a, b, c) f(a, b, c) end").contains(" cursor "));
+    check("function set_rate(a) f(a) end", "rate");
+    check("local T = {} local a = false function T.IsReady() return a end function T.f() a = g() end", "functions isReady");
+    check("function settle(a) f(a) end", "p");
 }
 
 /// Luau records a table for the `self` nobody wrote, and nothing for one that

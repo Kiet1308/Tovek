@@ -258,30 +258,64 @@ pub(in crate::engine) fn in_order<T>(
     facts: Facts,
     mut write: impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
 ) -> Result<T, Stop> {
-    let mut guarded = facts.guarded.clone();
+    let guarded = facts.guarded.clone();
     // What the VM rewrote is told by word.
     chunk.settled = !guarded.is_empty();
-    let done = settled(chunk, write(chunk, facts), &mut write);
-    if !matches!(done, Err(Stop::Refused(..))) || !input::mend(chunk, &mut guarded) {
-        return done;
-    }
-    chunk.settled = !guarded.is_empty();
-    let again = again(chunk, guarded, &mut write);
-    settled(chunk, again, &mut write).or(done)
-}
-
-/// What `write` has `done` with a chunk, or if it asks what the code itself
-/// answers, does without these questions, as far as it gets on then.
-fn settled<T>(chunk: &mut Chunk, done: Result<T, Stop>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
-    let Err(Stop::Asks(kept)) = &done else { return done };
+    let done = write(chunk, facts);
+    let Err(Stop::Asks(kept)) = &done else { return mended(chunk, done, guarded, &mut write) };
+    // It asks what the code itself answers, so once more without these questions,
+    // or with them if that leads nowhere.
     let mut before = input::settle(chunk, kept);
     chunk.settled = true;
-    let done = again(chunk, Vec::new(), write);
+    let done = again(chunk, Vec::new(), &mut write);
+    let done = mended(chunk, done, Vec::new(), &mut write);
     if before.is_empty() || !matches!(done, Err(Stop::Refused(..))) {
         return done;
     }
     input::exchange(chunk, &mut before);
-    again(chunk, Vec::new(), write)
+    let done = again(chunk, Vec::new(), &mut write);
+    mended(chunk, done, Vec::new(), &mut write)
+}
+
+/// What `write` has `done` with a chunk, or if that was nothing, does with its
+/// blocks in order.
+fn mended<T>(
+    chunk: &mut Chunk,
+    done: Result<T, Stop>,
+    guarded: Vec<Guarded>,
+    write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>,
+) -> Result<T, Stop> {
+    if !matches!(done, Err(Stop::Refused(..))) {
+        return done;
+    }
+    let settled = chunk.settled;
+    for behind in [input::Behind::Most, input::Behind::Own] {
+        let mut guarded = guarded.clone();
+        let mut before = input::mend(chunk, &mut guarded, behind);
+        if before.is_empty() {
+            continue;
+        }
+        let mended = match again(chunk, guarded, write) {
+            Err(Stop::Asks(kept)) => {
+                let mut before = input::settle(chunk, &kept);
+                chunk.settled = true;
+                let done = again(chunk, Vec::new(), write);
+                if done.is_err() {
+                    input::exchange(chunk, &mut before);
+                    again(chunk, Vec::new(), write)
+                } else {
+                    done
+                }
+            }
+            mended => mended,
+        };
+        if mended.is_ok() {
+            return mended;
+        }
+        input::exchange(chunk, &mut before);
+        chunk.settled = settled;
+    }
+    done
 }
 
 fn again<T>(chunk: &Chunk, guarded: Vec<Guarded>, write: &mut impl FnMut(&Chunk, Facts) -> Result<T, Stop>) -> Result<T, Stop> {
@@ -328,8 +362,8 @@ pub(in crate::engine) fn named(
 ) -> Result<(Tree, names::Names), Stop> {
     let reasons = origins.is_some();
     let mut tree = tree(program, settings, work, origins)?;
-    let vector3 = !tree.vectors.is_empty() && program.key == 203 && program.is_library(b"Vector3");
-    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, reasons };
+    let vector3 = !tree.vectors.is_empty() && program.is_game() && program.is_library(b"Vector3");
+    let input = names::Input { chunk: program.chunk, script: settings.script, unique: settings.unique, vector3, game: program.is_game(), reasons };
     let names = timed(Stage::Names, || names::assign(&mut tree, &input, &mut work.names));
     let names = names.map_err(|why| Stop::Refused(program.main(), Pc(0).fault(why)))?;
     static CHECKED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MEDAL_CHECK_NAMES").is_some());

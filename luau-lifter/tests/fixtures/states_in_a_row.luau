@@ -51,6 +51,28 @@ local function halves(value, list)
 	return value
 end
 
+-- No arm leaves the state as it was.
+local function chosen(value)
+	local state = 41
+	while true do
+		if state < 30 then
+			if state < 12 then
+				report("last", value)
+				break
+			else
+				report("small")
+				state = 7
+			end
+		elseif value > 3 then
+			report("big")
+			state = 7
+		else
+			state = 13
+		end
+	end
+	return value
+end
+
 local function worked(value)
 	local state = 5
 	repeat
@@ -66,6 +88,62 @@ local function worked(value)
 		end
 	until state == 0
 	return value
+end
+
+-- One loop goes on in the other, or leaves both.
+local function leaves(a, b)
+	local state, i, j = 1, 0, 0
+	while state ~= 0 do
+		if state == 1 then
+			state = if i < a then 2 else 7
+		elseif state == 2 then
+			i += 1
+			j = 0
+			state = 3
+		elseif state == 3 then
+			state = if j < b then 4 else 6
+		elseif state == 4 then
+			j += 1
+			state = if i * j == 6 then 5 else 3
+		elseif state == 5 then
+			report("six", i, j)
+			state = 0
+		elseif state == 6 then
+			report("turn", i)
+			state = if i == b then 0 else 1
+		elseif state == 7 then
+			return "none"
+		end
+	end
+	return i
+end
+
+-- Two ways lead to the last arm, one of them out of the loop.
+local function shares(a, b)
+	local state = 1
+	while state ~= 0 do
+		if state == 1 then
+			state = if a > 3 then 2 else 3
+		elseif state == 2 then
+			report("large")
+			state = 5
+		elseif state == 3 then
+			state = if a < 0 then 4 else 6
+		elseif state == 4 then
+			report("below")
+			state = 5
+		elseif state == 5 then
+			report("either", b)
+			state = 0
+		elseif state == 6 then
+			a -= 1
+			state = if a == b then 7 else 3
+		elseif state == 7 then
+			report("equal")
+			state = 0
+		end
+	end
+	return a
 end
 
 -- Each of these states says something, or the arms are not all there is.
@@ -102,4 +180,4 @@ local function words(text)
 	return count
 end
 
-return loop, halves, worked, named, words
+return loop, halves, chosen, worked, leaves, shares, named, words
