@@ -17,7 +17,7 @@
 use std::borrow::Cow;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -220,8 +220,8 @@ impl FromRequest<AppState> for AdmittedBody {
 }
 
 fn main() -> Result<(), io::Error> {
-    // Every decompile runs on a blocking thread and rayon's workers: both get
-    // the decompile stack, or a long `elseif` chain overflows it and aborts
+    // A script is decompiled on a thread of a connection, a blocking one or
+    // rayon's workers: all of them get the decompile stack, or a long `elseif` chain overflows it and aborts
     // the server (a 900-arm chain did with the default 2 MiB).
     let _ = luau_lifter::configure_thread_pool(decompile_threads()?);
     tokio::runtime::Builder::new_multi_thread()
@@ -411,7 +411,7 @@ where
         // spawn_blocking continues even if the HTTP future is cancelled.
         // The worker must retain admission until it releases its input/work.
         let _permit = permit;
-        let _running = RunningJob::start();
+        let _running = JOBS.start();
         work()
     };
     let done = if body <= SMALL_BODY {
@@ -422,30 +422,51 @@ where
     done.map_err(|error| Error::Io(io::Error::other(format!("decompile task failed: {error}"))))
 }
 
-/// Jobs running now: the last one to finish returns the memory they freed.
-static RUNNING_JOBS: AtomicUsize = AtomicUsize::new(0);
+static JOBS: Jobs = Jobs::new(release_freed_memory);
 const IDLE_RELEASE_DELAY: Duration = Duration::from_millis(500);
 
-struct RunningJob;
+/// The jobs of the server, which gives back the memory they freed when it rests.
+struct Jobs {
+    running: AtomicUsize,
+    started: AtomicUsize,
+    watched: AtomicBool,
+    release: fn(),
+}
 
-impl RunningJob {
-    fn start() -> Self {
-        RUNNING_JOBS.fetch_add(1, Ordering::SeqCst);
-        Self
+impl Jobs {
+    const fn new(release: fn()) -> Self {
+        Self { running: AtomicUsize::new(0), started: AtomicUsize::new(0), watched: AtomicBool::new(false), release }
+    }
+
+    fn start(&'static self) -> RunningJob {
+        self.running.fetch_add(1, Ordering::SeqCst);
+        self.started.fetch_add(1, Ordering::SeqCst);
+        RunningJob(self)
+    }
+
+    /// Never in a request's path, and not between back-to-back requests: only
+    /// after a while in which no job ran.
+    async fn release_at_rest(&self) {
+        loop {
+            let started = self.started.load(Ordering::SeqCst);
+            tokio::time::sleep(IDLE_RELEASE_DELAY).await;
+            if self.started.load(Ordering::SeqCst) == started && self.running.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+        }
+        // First: a job that ends from here on is watched again.
+        self.watched.store(false, Ordering::SeqCst);
+        let _ = tokio::task::spawn_blocking(self.release).await;
     }
 }
 
+struct RunningJob(&'static Jobs);
+
 impl Drop for RunningJob {
     fn drop(&mut self) {
-        if RUNNING_JOBS.fetch_sub(1, Ordering::SeqCst) == 1 {
-            // Once the response is out and no job started meanwhile: never in
-            // a request's path, and not between back-to-back requests.
-            tokio::runtime::Handle::current().spawn(async {
-                tokio::time::sleep(IDLE_RELEASE_DELAY).await;
-                if RUNNING_JOBS.load(Ordering::SeqCst) == 0 {
-                    let _ = tokio::task::spawn_blocking(release_freed_memory).await;
-                }
-            });
+        let jobs = self.0;
+        if jobs.running.fetch_sub(1, Ordering::SeqCst) == 1 && !jobs.watched.swap(true, Ordering::SeqCst) {
+            tokio::runtime::Handle::current().spawn(jobs.release_at_rest());
         }
     }
 }
@@ -1541,6 +1562,19 @@ mod admission_tests {
             assert_eq!(done.map(|()| ()).unwrap_err().status_code(), StatusCode::INTERNAL_SERVER_ERROR);
         }
         assert_eq!(semaphore.available_permits(), 1);
+    }
+
+    #[tokio::test]
+    async fn memory_is_given_back_at_rest_and_not_between_two_jobs() {
+        static RELEASED: AtomicUsize = AtomicUsize::new(0);
+        static JOBS: Jobs = Jobs::new(|| _ = RELEASED.fetch_add(1, Ordering::SeqCst));
+        for _ in 0..40 {
+            drop(JOBS.start());
+            tokio::time::sleep(IDLE_RELEASE_DELAY / 20).await;
+        }
+        assert_eq!(RELEASED.load(Ordering::SeqCst), 0);
+        tokio::time::sleep(IDLE_RELEASE_DELAY * 3).await;
+        assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
