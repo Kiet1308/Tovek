@@ -486,20 +486,20 @@ fn heading(
     all: usize,
     others: impl Iterator<Item = usize>,
 ) -> String {
-    counts.sort_by_key(|count| std::cmp::Reverse(count.0));
+    counts.sort_unstable_by_key(|&(count, library)| (std::cmp::Reverse(count), library));
     let mut heading = String::new();
     for &(count, library) in counts.iter().take(LIBRARIES) {
         let (are, take) = if count == 1 { ("is", "takes its") } else { ("are", "take their") };
         let library = table.word(library);
         writeln!(heading, "-- {count} of {all} functions {are} the same as in {library} and {take} names from there").unwrap();
     }
-    // The chunk itself comes last.
+    // The chunk itself is the first of all and is listed last.
     let (mut listed, mut more, mut main) = (Vec::new(), 0, false);
     for other in others {
         let name = tree.functions[other].name.checked_sub(1).map_or(&b""[..], |name| tree.text(strings, Text(name)));
         if other == 0 {
             main = true;
-        } else if is_name(name) && !listed.contains(&name) && listed.len() < LISTED {
+        } else if is_name(name) && !listed.contains(&name) && listed.len() + usize::from(main) < LISTED {
             listed.push(name);
         } else {
             more += 1;

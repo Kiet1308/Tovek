@@ -58,7 +58,7 @@ def version(root, file):
 
 
 def sources(manifest, vendor):
-    """The library and the path of every source, each text once in a library."""
+    """The library and the path of every source."""
     if any("commit" in repository for repository in manifest["repositories"]):
         checkout(manifest, vendor, fetch=True)
     for repository in manifest["repositories"]:

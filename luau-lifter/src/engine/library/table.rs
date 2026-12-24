@@ -12,8 +12,8 @@ use crate::{
     engine::{
         input::{Input, VerifiedChunk},
         names::Names,
-        program::Program,
-        report::Origins,
+        program::facts as facts_of,
+        report::{Origins, Seen},
         run::{self, Settings, Stop},
         tree::{Local, Tree},
     },
@@ -39,7 +39,7 @@ pub(super) struct Row {
 /// The table of these sources.
 pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
     let mut rows = rows(sources)?;
-    rows.sort();
+    rows.sort_unstable();
     rows.dedup();
     let mut words = Words::default();
     words.number("")?;
@@ -151,8 +151,7 @@ pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String>
         _ => "no plan".into(),
     };
     // Whatever is put in order in the chunk moves the records too. So once with them...
-    let named = |chunk: &Chunk, facts| run::named(&Program::with(chunk, facts, 1, false), &settings, &mut work, None).map(drop);
-    run::in_order(&mut chunk, facts, named).map_err(refused)?;
+    run::in_order(&mut chunk, facts, |chunk, facts| run::source(chunk, facts, &settings, &mut work)).map_err(refused)?;
     let take = |function: &mut Function<'_>| {
         function.has_debug_info = false;
         function.debug_upvalue_name_indices.clear();
@@ -160,9 +159,8 @@ pub(in crate::engine) fn unnamed(bytecode: &[u8]) -> Result<Unnamed<'_>, String>
     };
     let recorded: Vec<Vec<DebugLocal>> = chunk.functions.iter_mut().map(take).collect();
     // ...and then without.
-    let mut origins = Origins::default();
-    let done = run::named(&Program::new(&chunk, 1, false), &settings, &mut work, Some(&mut origins));
-    let (tree, guessed) = done.map_err(refused)?;
+    let facts = facts_of(&chunk).map_err(|refused| refused.message)?;
+    let Seen { tree, names: guessed, origins, .. } = run::seen(&chunk, facts, &settings, false, &mut work).map_err(refused)?;
     let names = names(&tree, &chunk, &recorded, &origins);
     Ok(Unnamed { tree, chunk, owned: origins.functions, names, guessed })
 }
