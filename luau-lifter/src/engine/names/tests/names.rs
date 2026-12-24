@@ -158,7 +158,10 @@ fn what_one_class_alone_has_names_the_thing() {
         ("function f(a) print(a.AssemblyCenterOfMass) end", "part"),
         ("function f(a) a.Width0 = 1 a.CurveSize1 = 2 end", "beam"),
         ("function f(a) a.C0 = a.C1 end", "joint"),
-        ("function f(a) a.Shadows = false end", "light"),
+        // The name of what was called is that of another kind of thing.
+        ("local a, b = y.Ray(1, 2) if a and a.Anchored then z(b, a.Color) end", "part v"),
+        ("local a = y.Ray(1, 2) z(a.Origin)", "ray"),
+        ("local a = table.freeze({ Arm = 1, WalkSpeed = 2 }) z(a.Arm, a.WalkSpeed)", "config"),
         ("function f(a) a:AdjustSpeed(2) end", "track"),
         // A clone says more, and so does what the value is read from.
         ("local a = x:Clone() a:ScaleTo(2)", "clone"),
@@ -174,6 +177,8 @@ fn what_others_have_too_names_nothing() {
         // A signal of the script, and tables that say how fast and how much.
         ("function f(a) a:Emit(5) end", "object"),
         ("function f(a) print(a.Rate) end", "p"),
+        // Of a light, and of what a player chose for his screen.
+        ("function f(a) print(a.Shadows) end", "p"),
         ("function f(a) a.Rate = 1 a.Damage = 2 end", "state"),
         ("function f(a) a.Width0 = 1 a.Damage = 2 end", "state"),
         ("function f(a) a:FireServer(5) end", "remote"),

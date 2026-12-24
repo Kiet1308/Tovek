@@ -5,6 +5,7 @@
 
 use super::{
     Agreed, Best, Namer, SETTLED, api,
+    kinds::{self, can_be},
     own::{self, Is, TYPE, Values},
     pool::{CAPITALIZED, LEGAL, Own, Pool, Word},
     uses::{self, Home, Kind, LEAVES, Place, THROUGH, Use, any},
@@ -120,7 +121,7 @@ const BLUE: u32 = 1 << 21;
 const AXIS_X: u32 = 1 << 22;
 const AXIS_Y: u32 = 1 << 23;
 const AXIS_Z: u32 = 1 << 24;
-/// Emitters, beams, joints and lights have it.
+/// Emitters, beams and joints have it.
 const EFFECT: u32 = 1 << 25;
 /// What every Instance or thing on a screen may have.
 const OF_INSTANCE: u32 = ONLY_INSTANCE | PARENT | PROPERTY | CFRAME | PLACED | SCREEN;
@@ -581,7 +582,9 @@ impl Namer<'_> {
             // The parent of a script is its tool, if tools alone have what is
             // used of it.
             let place = best.own.is_some_and(|own| matches!(own.name, w::parent | w::child | w::descendant));
-            if best.own.is_none_or(|own| place || super::weak(own.name) || matches!(own.name, w::item | w::k)) {
+            // `local part = Util.Ray(origin, direction)` is what was hit.
+            let vague = |name| super::weak(name) || matches!(name, w::item | w::k) || !can_be(name, kinds::INSTANCE | kinds::TABLE);
+            if best.own.is_none_or(|own| place || vague(own.name)) {
                 best.offer(owner, if place { own::PARENT + 1 } else { 35 });
             }
         }

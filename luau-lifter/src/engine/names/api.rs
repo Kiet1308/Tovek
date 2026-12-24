@@ -335,13 +335,13 @@ pub(super) fn is_common(member: Word) -> bool {
 
 /// Whether scripts keep tables with fields like the properties of these.
 pub(super) fn is_copied(owner: Word) -> bool {
-    matches!(owner, w::emitter | w::beam | w::joint | w::light)
+    matches!(owner, w::emitter | w::beam | w::joint)
 }
 
-/// What an emitter, a beam, a joint or a light has. A thing with other fields
+/// What an emitter, a beam or a joint has. A thing with other fields
 /// is a table of the script.
 pub(super) const fn of_effect(field: Word) -> bool {
-    matches!(owned_by(field), Some(w::emitter | w::beam | w::joint | w::light))
+    matches!(owned_by(field), Some(w::emitter | w::beam | w::joint))
         || matches!(field, w::Acceleration | w::EmissionDirection | w::Lifetime | w::RotSpeed | w::Speed | w::Squash
             | w::TimeScale | w::VelocityInheritance | w::VelocitySpread | w::WindAffectsDrag | w::Shape | w::ShapeStyle
             | w::ShapeInOut | w::ShapePartial | w::FlipbookMode | w::FlipbookFramerate | w::FlipbookStartRandom | w::Texture
@@ -372,7 +372,6 @@ const fn owned_by(member: Word) -> Option<Word> {
         w::Width0 | w::Width1 | w::CurveSize0 | w::CurveSize1 => w::beam,
         // Of a weld and of a motor.
         w::C0 | w::C1 => w::joint,
-        w::Shadows => w::light,
         w::WorldPosition | w::WorldCFrame | w::WorldAxis => w::attachment,
         w::FilterType | w::FilterDescendantsInstances => w::raycastParams,
         w::FireServer | w::OnClientEvent | w::FireAllClients | w::FireClient => w::remoteEvent,

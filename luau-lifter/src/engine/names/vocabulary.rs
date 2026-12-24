@@ -156,7 +156,7 @@ vocabulary! {
     Every, Any, All, Find, FindIndex, Partition, onCancel, toEulerAnglesXYZ, LocalPlayer, localPlayer, PlaySound,
     playSound, assetIds, title, caption, suffix, prefix, price, visible, handler, userdata, ColorSequence,
     NumberSequence, Rate, Drag, AssemblyCenterOfMass, Width0, Width1, CurveSize0, CurveSize1, beam, C0, C1, joint,
-    Shadows, Acceleration, Brightness, EmissionDirection, Lifetime, LightEmission, LightInfluence, RotSpeed, Speed,
+    Acceleration, Brightness, EmissionDirection, Lifetime, LightEmission, LightInfluence, RotSpeed, Speed,
     Squash, Texture, TimeScale, VelocityInheritance, VelocitySpread, ZOffset, WindAffectsDrag, Shape, ShapeStyle,
     ShapeInOut, ShapePartial, FlipbookMode, FlipbookFramerate, FlipbookStartRandom, Attachment0, Attachment1,
     FaceCamera, Segments, TextureLength, TextureMode, TextureSpeed, Part0, Part1, Active, Transform, MaxVelocity,

@@ -22,10 +22,10 @@ pub(super) type Kinds = u8;
 const BOOLEAN: Kinds = host::BOOLEAN as Kinds;
 pub(super) const NUMBER: Kinds = host::NUMBER as Kinds;
 pub(super) const STRING: Kinds = host::STRING as Kinds;
-const TABLE: Kinds = 16;
+pub(super) const TABLE: Kinds = 16;
 const FUNCTION: Kinds = 32;
-const INSTANCE: Kinds = 64;
-/// A `Vector3`, a `CFrame` and so on: no word here means one.
+pub(super) const INSTANCE: Kinds = 64;
+/// A `Vector3`, a `CFrame` and so on.
 const OTHER: Kinds = 128;
 
 /// The kinds a name can mean, none for one that does not say. The `map` of a
@@ -42,6 +42,7 @@ const fn meant(name: Word) -> Kinds {
         w::callback | w::r#fn | w::handler => FUNCTION,
         w::part | w::otherPart | w::seatPart | w::model | w::character | w::humanoid | w::button | w::tool
         | w::instance => INSTANCE,
+        w::ray => OTHER,
         _ => 0,
     }
 }
