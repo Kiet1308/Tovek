@@ -4,9 +4,13 @@
 use rayon::{Scope, ThreadPool, ThreadPoolBuilder};
 use std::sync::LazyLock;
 
-/// More than eight gain nothing: much of the work the system does one by one.
-pub(super) static FILES: LazyLock<ThreadPool> =
-    LazyLock::new(|| ThreadPoolBuilder::new().num_threads(8).build().expect("start the threads for files"));
+/// As many as there are cores: a virus scanner looks at a dump that nobody has
+/// read yet file by file, on as many cores as files are opened at once. On what
+/// is scanned already, eight are as fast.
+pub(super) static FILES: LazyLock<ThreadPool> = LazyLock::new(|| {
+    let threads = std::thread::available_parallelism().map_or(8, |cores| cores.get().max(8));
+    ThreadPoolBuilder::new().num_threads(threads).build().expect("start the threads for files")
+});
 
 /// Does `work` for `first`, for all that gives, and so on. Each is a task of
 /// its own: to go down a tree of folders depth by depth would be to wait for
