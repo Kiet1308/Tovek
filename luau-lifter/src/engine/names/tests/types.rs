@@ -85,6 +85,11 @@ fn a_variable_that_only_begins_as_a_number_is_any() {
         // It is a number whatever happens.
         ("local a = 1 a = 5 a += 1 a = math.max(a, x) y = 2 * a", &[]),
         ("local a = #x local b = a + 1 y = 2 * b", &[]),
+        // Also what is made of what it held, but not of what another one did.
+        ("local a = 1 a = 1 - a y = 2 * a", &[]),
+        ("local a = 1 a = if x then a else a / 2 a += a y = 2 * a", &[]),
+        ("local a = 1 a = a - x() y = 2 * a", &[0]),
+        ("local a, b = 1, 2 a = x() b = a - b y = 2 * b", &[1]),
         // Luau knows nothing of these, or not of all that is multiplied.
         ("local a a = 1 a = x() y = 2 * a", &[]),
         ("local a = 1 or x a = x() y = 2 * a", &[]),

@@ -51,7 +51,7 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
                         && asked(namer.binding(local))
                         && silent(namer.pool.str(spelled.word(local)))
                         && !metamethod(namer, place);
-                    open.then(|| Proof { namer, environment: &environment, steps: Cell::new(0) }.by_use(local, &seen))?
+                    open.then(|| Proof::of_all(namer, &environment).by_use(local, &seen))?
                 });
                 if let Some((name, optional)) = written {
                     let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
@@ -62,11 +62,11 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
         // The script itself has no place for a type.
         text.clear();
         let id = FnId(index as u32);
-        if index != 0 && (Proof { namer, environment: &environment, steps: Cell::new(0) }).results(id, &mut text).is_some() {
+        if index != 0 && Proof::of_all(namer, &environment).results(id, &mut text).is_some() {
             annotations.results.push((id, namer.pool.word(&text)));
         }
     }
-    for local in (Proof { namer, environment: &environment, steps: Cell::new(0) }).misjudged() {
+    for local in Proof::of_all(namer, &environment).misjudged() {
         annotations.variables.push((local, namer.pool.word("any")));
     }
     annotations
@@ -180,9 +180,15 @@ struct Proof<'n, 'w> {
     /// Whether the script reaches for its environment.
     environment: &'n OnceCell<bool>,
     steps: Cell<u32>,
+    /// It holds a number before something is stored in it.
+    number: Cell<Option<Local>>,
 }
 
-impl Proof<'_, '_> {
+impl<'n, 'w> Proof<'n, 'w> {
+    fn of_all(namer: &'n Namer<'w>, environment: &'n OnceCell<bool>) -> Self {
+        Self { namer, environment, steps: Cell::new(0), number: Cell::new(None) }
+    }
+
     /// Whether a global is what the host put there: the script stores nothing
     /// in it and does not reach for its environment.
     fn trusted(&self, name: Text) -> bool {
@@ -346,6 +352,7 @@ impl Proof<'_, '_> {
     fn variable(&self, local: Local, depth: u32) -> Option<Types> {
         let binding = self.namer.binding(local);
         match binding.home {
+            Home::Local { .. } if self.number.get() == Some(local) => Some(NUMBER),
             Home::Local { .. } => self.of(self.held(local)?, depth + 1),
             _ if binding.has(uses::LATER) => None,
             Home::Parameter(_) => {
@@ -634,11 +641,14 @@ impl Proof<'_, '_> {
 
     /// Whether all that is ever stored in a variable is a number.
     fn is_number(&self, local: Local) -> bool {
-        self.namer.census.uses(local).iter().all(|used| match used.kind {
+        self.number.set(Some(local));
+        let is_number = self.namer.census.uses(local).iter().all(|used| match used.kind {
             Kind::Set => used.node != NONE && used.flags & uses::RESULT == 0 && self.known(used.node) == Some(NUMBER),
             Kind::Update => used.slot != CONCAT && self.known(used.node) == Some(NUMBER),
             _ => true,
-        })
+        });
+        self.number.set(None);
+        is_number
     }
 
     /// The value of a variable nothing is stored in after its declaration.
@@ -652,7 +662,7 @@ impl<'w> Namer<'w> {
     /// The types a value can have, if all are known. For a name: that a script
     /// may reach for its environment does not count.
     pub(super) fn proven(&self, value: Id) -> Option<Types> {
-        Proof { namer: self, environment: &false.into(), steps: Cell::new(0) }.known(value)
+        Proof::of_all(self, &false.into()).known(value)
     }
 
     /// The recorded type of a parameter.
