@@ -5,8 +5,8 @@ use rayon::{Scope, ThreadPool, ThreadPoolBuilder};
 use std::sync::LazyLock;
 
 /// As many as there are cores: a virus scanner looks at a dump that nobody has
-/// read yet file by file, on as many cores as files are opened at once. On what
-/// is scanned already, eight are as fast.
+/// read yet file by file, on as many cores as files are opened at once. What it
+/// has seen, 24 threads read in half the time that eight take.
 pub(super) static FILES: LazyLock<ThreadPool> = LazyLock::new(|| {
     let threads = std::thread::available_parallelism().map_or(8, |cores| cores.get().max(8));
     // They look into the scripts as well, which wants the stack of the others.

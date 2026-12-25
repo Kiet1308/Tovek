@@ -288,6 +288,8 @@ impl OutputWriter<'_> {
         (result, writer.failed.into_inner().unwrap())
     }
 
+    /// Hands over an output. What could not be written is told at the end of
+    /// [`OutputWriter::scope`].
     pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) {
         let folder = path.parent().unwrap_or(self.root);
         let mut queue = self.room.wait_while(self.queue.lock().unwrap(), |queue| queue.bytes > Self::PENDING_LIMIT).unwrap();
