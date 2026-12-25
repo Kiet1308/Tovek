@@ -89,6 +89,21 @@ fn a_folder_is_read_by_what_is_in_its_files() {
     }
 }
 
+#[test]
+fn a_folder_of_comments_is_no_success() {
+    let folder = Folder::new("comments");
+    let comment = ("a.lua", b"-- Failed to get bytecode\n".to_vec());
+    for (files, code) in [(vec![comment.clone(), ("b.lua", vec![])], 1), (vec![comment, ("b.lua", text(ROBLOX))], 0)] {
+        let (exit, _, said) = folder.sources(&files, &[]);
+        // Nothing to look at, so any program will do.
+        let validated = (code == 1).then(|| folder.run(&["validate-folder", "src", "out", "--analyze", env!("CARGO_BIN_EXE_luau-lifter")]));
+        for (exit, said) in [(exit, said)].into_iter().chain(validated.map(|(exit, _, said)| (exit, said))) {
+            assert_eq!(exit, Some(code), "{said}");
+            assert_eq!(said.contains("error: no file under src has bytecode in it, only comment lines"), code == 1, "{said}");
+        }
+    }
+}
+
 /// `PlayerData.luac` is the module `PlayerData`, not the module `luac`.
 #[test]
 fn a_script_is_called_as_its_file_without_the_ending() {

@@ -383,6 +383,7 @@ fn folder_work(rel: &str, source_rel: &str) -> Work {
         source_rel: source_rel.to_string(),
         kind: WorkKind::RawBytecode,
         volt_export: None,
+        game: 0,
     }
 }
 

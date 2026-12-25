@@ -2,12 +2,23 @@ mod folder;
 mod saved;
 
 use clap::{Parser, Subcommand};
+use std::ffi::{c_int, c_long};
 use std::path::PathBuf;
 
 // Most of the time goes into small allocations, which the system's allocator
 // is slow at on Windows. Here and not in the library: each program chooses.
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+unsafe extern "C" {
+    /// A function of mimalloc that its crate does not offer.
+    fn mi_option_set(option: c_int, value: c_long);
+}
+
+/// `mi_option_page_commit_on_demand`. Otherwise it commits up to 4 MB at once for
+/// every size of block and every thread, most of which nobody ever touches: 1 of
+/// the 2.1 GB that a folder run on 24 threads had. It costs no time.
+const COMMIT_ON_DEMAND: c_int = 40;
 
 #[derive(Parser, Debug)]
 #[command(about = "Luau bytecode back to Luau source.", version = "V3", after_help = SINGLE_FILE_USAGE)]
@@ -81,9 +92,10 @@ struct FolderSettings {
     /// and do not say so at the top.
     #[arg(long)]
     no_library_names: bool,
-    /// Name every script as if it were alone. Otherwise the scripts are taken for
-    /// those of one game: an object that only one of them has the methods of is
-    /// called after that script.
+    /// Name every script as if it were alone. Otherwise the scripts of a game help
+    /// each other: an object that only one of them has the methods of is called
+    /// after that script. A folder with folders of services in it, like
+    /// `ReplicatedStorage` or `Workspace`, is a game of its own.
     #[arg(long)]
     no_game_names: bool,
 }
@@ -230,6 +242,9 @@ fn library_table(args: &LibraryArgs) -> Result<(), String> {
 }
 
 fn main() {
+    // SAFETY: as in `mimalloc.h`, and an option may be set at any time. 2: where
+    // memory counts when it is committed, not when it is used.
+    unsafe { mi_option_set(COMMIT_ON_DEMAND, 2) };
     luau_lifter::install_quiet_panic_hook();
 
     // The first word is a command or a file.
@@ -320,6 +335,29 @@ fn folder_control_flow_policy(
         luau_lifter::ControlFlowOutputPolicy::AllowCertifiedDispatcher
     } else {
         luau_lifter::ControlFlowOutputPolicy::StrictNoSyntheticControl
+    }
+}
+
+#[cfg(test)]
+mod allocator_tests {
+    use super::{COMMIT_ON_DEMAND, c_int, c_long};
+
+    unsafe extern "C" {
+        fn mi_option_get(option: c_int) -> c_long;
+    }
+
+    /// The number of the option is that of the version that is built: mimalloc
+    /// reads its options by their names from the environment.
+    #[test]
+    fn the_option_is_the_one_it_should_be() {
+        const NAME: &str = "MIMALLOC_PAGE_COMMIT_ON_DEMAND";
+        if std::env::var_os(NAME).is_some() {
+            assert_eq!(unsafe { mi_option_get(COMMIT_ON_DEMAND) }, 7);
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "allocator_tests::the_option_is_the_one_it_should_be"]).env(NAME, "7");
+        assert!(child.output().unwrap().status.success());
     }
 }
 

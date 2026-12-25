@@ -44,8 +44,8 @@ is the lifter for Lua 5.1.
   test the code answers itself is left out; if it did anything, a comment says what.
 - Functions that no code creates any more, because Luau dropped the branch around them, are
   printed too.
-- The scripts of a folder name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
-  if only `Turret.lua` of the game has that method (`--no-game-names`).
+- The scripts of a game name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
+  if only `Turret.lua` of the game has that method (`--no-game-names`). A dump may hold several games.
 - Functions that are the same as in a public library, such as Promise, React or Trove, take the
   names their author gave them, and a line at the top says so (`--no-library-names`).
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
@@ -58,7 +58,7 @@ is the lifter for Lua 5.1.
 - Scripts are read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64, with
   the key each one tells, from bytecode version 3 on.
 - A folder run reads and writes files beside the decompiling, on threads of their own. No source is
-  left in part by a full disk or by Ctrl+C on Windows.
+  left in part by a full disk or by Ctrl+C.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
@@ -244,8 +244,8 @@ luau-lifter decompile-folder ./dump ./out
 A script may be stored as bytecode, versions 3 to 14, or as base64 in UTF-8 or UTF-16,
 below comment lines that start with `--`, as UniversalSynSaveInstance writes it. What is
 in the file decides, not its name; a folder run looks at `.lua`, `.luac`, `.luauc` and `.bin` files. A file with
-source text in it is refused as such, and a folder without any script ends with exit
-code 1.
+source text in it is refused as such. A folder without any script, or with nothing but
+comments in all its files, ends with exit code 1.
 
 A Roblox client multiplies every opcode, and other programs may do so with another number.
 Single files are read with key 1 (`-e`: the client's, 203), folders with 203 (`--key N`). A
@@ -253,33 +253,34 @@ script that this key does not fit is read with the one it tells itself, since th
 every script begins with the same operation. With `-e` and for a folder it says
 so: `read with key 1 instead of 203`.
 
-The scripts of a folder are taken for those of one game and help each other with names:
-where `object:AimAt(point)` calls a method that only `Turret.lua` has, it is written
-`turret:AimAt(point)`. A script may so come out with other names than on its own, never
-with other code, and the end of the run says how many did. `--no-game-names` turns it off,
-for a folder with the scripts of several games, say.
+The scripts of a game help each other with names: where `object:AimAt(point)` calls a
+method that only `Turret.lua` has, it is written `turret:AimAt(point)`. A script may so
+come out with other names than on its own, never with other code, and the end of the run
+says how many did. A dump may hold several games: a folder that has folders of services in
+it, like `ReplicatedStorage`, `StarterPlayer` or `Workspace`, is a game of its own. Without
+any of these, all scripts are taken for those of one. `--no-game-names` turns it off.
 
 `-t N` (`--threads N`) says how many threads decompile, all logical CPUs if it is left out.
 Files are read and written by threads of their own, since they mostly wait; `-t 1` has them
 too. The sources are the same for any number.
 
-A source is written whole or not at all, also on a full disk. On Windows, Ctrl+C ends a run
-between two files. A run that is killed, or stopped with Ctrl+C on Linux or macOS, may leave a
-few new files in part. The next run writes them again.
+A source is written whole or not at all, also on a full disk, and Ctrl+C ends a run between two
+files. Only a run that is killed may leave a few new files in part. The next run writes them again.
 
 On Windows most of that waiting is for Microsoft Defender. It looks at every script the
-first time somebody reads it, and at every source that is written: 1,458 scripts that were
-just dumped took 0.35 s, and 0.18 s once Defender knew them. The decompiler itself needs
-0.03 s of that on 24 threads. If you trust your dumps, keep them and the output in a folder
+first time somebody reads it, and at every source that is written, and needs some 5 ms of
+processor time for each, as much as Tovek for 25 scripts. On 24 threads a first run over
+46,504 scripts takes 12 s, but 3 s where Defender does not look. Once the sources are there,
+a run over them takes 1 s. If you trust your dumps, keep them and the output in a folder
 that Defender leaves out (`Add-MpPreference -ExclusionPath D:\dumps` in a PowerShell run as
 administrator), or on a Dev Drive, where it looks at files later. Tovek never changes such
 settings.
 
 For repeated folder runs, add `--cache-dir ./tovek-cache`. The optional cache
 keys artifacts by the exact binary, bytecode, options and module naming context;
-it rebuilds path-specific metadata on each run. What the scripts of the folder tell each
-other is in the key too: a new class makes all entries new, unless `--no-game-names` is
-given. Keep the cache outside the input and output trees. `--cache-max-mib` defaults to 512.
+it rebuilds path-specific metadata on each run. What the scripts of a game tell each other
+is in the key too: a new class makes all entries of its game new, unless `--no-game-names`
+is given. Keep the cache outside the input and output trees. `--cache-max-mib` defaults to 512.
 
 Add `--emit-binding-provenance` for a sidecar member that says of every variable
 where each of its names stands in the text, which register it is and which

@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
@@ -33,10 +33,17 @@ pub(super) struct Run<'a> {
     /// Where the analysis of each script goes, if it is asked for.
     pub analysis: Option<&'a Path>,
     pub cache: Option<&'a Cache>,
-    /// All the scripts, if they are those of one game.
-    pub game: Option<&'a Game>,
+    /// What the scripts of each game tell each other, if they do.
+    pub games: Option<&'a [Among]>,
     /// How many scripts others of the game gave names to.
     pub helped: AtomicUsize,
+}
+
+/// The scripts of one game.
+pub(super) struct Among {
+    pub game: Game,
+    /// What they tell, as a hash, if a cache asks.
+    pub hash: Option<String>,
 }
 
 impl Run<'_> {
@@ -58,12 +65,15 @@ impl Run<'_> {
         keys.iter().map(|(&key, count)| format!("Scripts {}: {count}\n", saved::another_key(key, self.key))).collect()
     }
 
-    /// The same of the scripts with names from others.
+    /// The same of the games, if there are several, and of the scripts with names
+    /// from others.
     pub fn helped(&self) -> String {
-        match self.helped.load(Ordering::Relaxed) {
-            0 => String::new(),
-            count => format!("Scripts with objects named after other scripts: {count}\n"),
+        let games = self.games.map_or(0, <[_]>::len);
+        let mut told = if games > 1 { format!("Games, told apart by their folders: {games}\n") } else { String::new() };
+        if let count @ 1.. = self.helped.load(Ordering::Relaxed) {
+            told += &format!("Scripts with objects named after other scripts: {count}\n");
         }
+        told
     }
 }
 
@@ -74,14 +84,36 @@ pub(super) struct Script {
     pub bytecode: Result<Vec<u8>, String>,
 }
 
+/// The text of a script and what [`saved::payload`] needs, kept for the next one.
+#[derive(Default)]
+pub(super) struct Buffers(Vec<u8>, Vec<u8>);
+
 impl Script {
-    pub fn read(work: &Work, hashed: bool, scratch: &mut Vec<u8>) -> Self {
-        match std::fs::read(&work.input) {
+    pub fn read(work: &Work, hashed: bool, Buffers(text, scratch): &mut Buffers) -> Self {
+        match read_file(&work.input, text) {
             Ok(text) => Self {
-                digest: hashed.then(|| (text.len() as u64, sha256_hex(&text))),
-                bytecode: decode(work, &text, scratch).map(Cow::into_owned),
+                digest: hashed.then(|| (text.len() as u64, sha256_hex(text))),
+                bytecode: decode(work, text, scratch).map(Cow::into_owned),
             },
             Err(error) => Self { digest: None, bytecode: Err(format!("read: {error}")) },
+        }
+    }
+}
+
+/// What is in a file, in `buffer`. `std::fs::read` asks for the size first: a sixth
+/// of the time that a small script takes.
+fn read_file<'a>(path: &Path, buffer: &'a mut Vec<u8>) -> std::io::Result<&'a [u8]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut end = 0;
+    loop {
+        if end == buffer.len() {
+            buffer.resize((2 * end).max(1 << 16), 0);
+        }
+        match file.read(&mut buffer[end..]) {
+            Ok(0) => return Ok(&buffer[..end]),
+            Ok(more) => end += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
 }
@@ -101,7 +133,7 @@ pub(super) fn print(text: &str) {
 pub(super) struct Done {
     pub outcome: Outcome,
     /// Its analysis, or why one that went well has none.
-    pub entry: Option<AnalysisManifestEntry>,
+    pub entry: Option<Box<AnalysisManifestEntry>>,
     pub unavailable: Option<AnalysisUnavailable>,
     /// Its source, in a run with analysis.
     pub record: Option<GeneratedSourceRecord>,
@@ -149,7 +181,7 @@ pub(super) struct AnalysisManifestEntry {
     pub status: luau_lifter::upvalue_analysis::AnalysisStatus,
     pub function_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub volt_export: Option<VoltExportMetadata>,
+    pub volt_export: Option<Box<VoltExportMetadata>>,
 }
 
 /// Size the global rayon pool once, before the first parallel call, with the
@@ -225,14 +257,23 @@ pub(super) fn script(
             sha256: sha256_hex(bytes),
         })
     };
+    // Nothing may lead an output that others rely on out of its folder, and what
+    // comes of it is known at once. The writer tells of the others at the end.
+    let write = |bytes: &mut Vec<u8>| {
+        if run.analysis.is_some() || work.volt_export.is_some() {
+            return publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none());
+        }
+        writer.write(&work.output, std::mem::take(bytes));
+        Ok(())
+    };
     if bytecode.is_empty() && work.kind == WorkKind::RawBytecode {
-        return match write(run, work, b"") {
+        return match write(&mut Vec::new()) {
             Ok(()) => Done { outcome: Outcome::Skipped, entry: None, unavailable: None, record: record(b"") },
             Err(error) => Done::failed(format!("write: {error}")),
         };
     }
     if work.kind == WorkKind::SourceFallback {
-        if let Err(error) = write(run, work, bytecode) {
+        if let Err(error) = write(&mut bytecode.to_vec()) {
             return Done::failed(format!("write source fallback: {error}"));
         }
         run.tell(format_args!("ok {} (source fallback)\n", work.rel));
@@ -250,18 +291,13 @@ pub(super) fn script(
     let mut source = source.into_bytes();
     source.push(b'\n');
     let record = record(&source);
-    let written = if contained(run, work) {
-        write(run, work, &source)
-    } else {
-        writer.write(&work.output, std::mem::take(&mut source))
-    };
-    if let Err(error) = written {
+    if let Err(error) = write(&mut source) {
         return Done::failed(format!("write: {error}"));
     }
     let (mut entry, mut unavailable) = (None, None);
     if let Some(root) = run.analysis {
         match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, bytecode, &source, &analysis)) {
-            Some(Ok(written)) => entry = Some(written),
+            Some(Ok(written)) => entry = Some(Box::new(written)),
             Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
             None => {
                 unavailable = Some(AnalysisUnavailable {
@@ -307,12 +343,17 @@ fn decode<'a>(work: &Work, text: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<C
 fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&DuplicateMemo>) -> Result<Read, String> {
     let analysis = run.analysis.is_some();
     let script = work.script();
+    let among = run.games.map(|games| &games[work.game]);
     let compute = |encode_key| {
-        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game: run.game };
+        let game = among.map(|among| &among.game);
+        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game };
         request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
     };
     let cached = |key| match run.cache {
-        Some(cache) => cache.get_or_compute(bytecode, key, script, run.options, analysis, || compute(key)),
+        Some(cache) => {
+            let among = among.and_then(|among| among.hash.as_deref());
+            cache.get_or_compute(bytecode, key, script, run.options, analysis, among, || compute(key))
+        }
         None => compute(key),
     };
     let read = || match saved::by_key(bytecode, run.key, cached) {
@@ -340,19 +381,6 @@ fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&Duplicat
         print(&format!("{}: {}\n", work.rel, saved::SECOND));
     }
     Ok((key, artifact))
-}
-
-/// Whether nothing may lead the output of a script out of its folder.
-fn contained(run: &Run<'_>, work: &Work) -> bool {
-    run.analysis.is_some() || work.volt_export.is_some()
-}
-
-fn write(run: &Run<'_>, work: &Work, bytes: &[u8]) -> std::io::Result<()> {
-    if contained(run, work) {
-        publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none())
-    } else {
-        write_fresh(&work.output_root, &work.output, bytes)
-    }
 }
 
 #[derive(Serialize)]
@@ -423,7 +451,7 @@ fn write_analysis_sidecar(
         tovek_version: env!("CARGO_PKG_VERSION"),
         decompile_option_bits: run.options.bits(),
         encode_key: (key != run.key).then_some(key),
-        volt_export: work.volt_export.as_ref(),
+        volt_export: work.volt_export.as_deref(),
         analysis,
     };
     let mut json = serde_json::to_vec(&sidecar).map_err(|error| error.to_string())?;

@@ -28,7 +28,10 @@ struct Key {
     decode_key: u8,
     option_bits: u32,
     module_hint: Option<String>,
-    /// See [`Cache::among`].
+    /// What the scripts of its game tell each other, as a hash.
+    /// shortcut: one class more makes all entries of a game new, also of scripts
+    /// that never call it; an entry could hold what it was told instead, if games
+    /// are run again and again while they change.
     among: Option<String>,
     analysis: bool,
 }
@@ -71,15 +74,9 @@ struct Counters {
 pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
-    #[cfg(windows)]
-    _held: super::publish::HeldDirectories,
+    _held: super::publish::HeldFolders,
     executable_sha256: String,
     max_bytes: u64,
-    /// What the scripts of a game tell each other, as a hash.
-    /// shortcut: one class more makes all entries new, also of scripts that never
-    /// call it; an entry could hold what it was told instead, if games are run
-    /// again and again while they change.
-    pub among: Option<String>,
     inventory: Mutex<Inventory>,
     // Only publication holds this lock. Never hold a lock across decompilation:
     // nested Rayon work may re-enter another folder task on the same worker.
@@ -185,13 +182,11 @@ impl Cache {
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
         let executable_sha256 = sha256_hex(&fs::read(executable).map_err(|e| e.to_string())?);
         let cache = Self {
-            #[cfg(windows)]
-            _held: super::publish::HeldDirectories::new(&root),
+            _held: super::publish::HeldFolders::new(&root),
             root,
             _lock: lock,
             executable_sha256,
             max_bytes,
-            among: None,
             inventory: Mutex::new(inventory),
             stripes: std::array::from_fn(|_| Mutex::new(())),
             counters: Counters::default(),
@@ -213,6 +208,7 @@ impl Cache {
         script: &str,
         options: impl Into<EngineOptions>,
         analysis: bool,
+        among: Option<&str>,
     ) -> Key {
         Key {
             // v2 verifies the exact embedded payload bytes before parsing it,
@@ -223,7 +219,7 @@ impl Cache {
             decode_key,
             option_bits: options.into().bits(),
             module_hint: luau_lifter::engine::script_module_hint(script),
-            among: self.among.clone(),
+            among: among.map(str::to_owned),
             analysis,
         }
     }
@@ -235,13 +231,14 @@ impl Cache {
         script: &str,
         options: impl Into<EngineOptions>,
         analysis: bool,
+        among: Option<&str>,
         compute: impl FnOnce() -> Result<DecompileArtifact, String>,
     ) -> Result<DecompileArtifact, String> {
         if bytecode.len() as u64 > ENTRY_LIMIT || script.len() > 4096 {
             self.counters.bypasses.fetch_add(1, Ordering::Relaxed);
             return compute();
         }
-        let key = self.key(bytecode, decode_key, script, options, analysis);
+        let key = self.key(bytecode, decode_key, script, options, analysis, among);
         let digest = sha256_hex(&serde_json::to_vec(&key).expect("cache key serialization"));
         let name = format!("{digest}.json");
         let stripe = usize::from_str_radix(&digest[..2], 16).unwrap() % self.stripes.len();
@@ -539,44 +536,42 @@ mod tests {
     fn complete_context_key_and_normalized_module_paths() {
         let scratch = Scratch::new();
         let mut cache = scratch.cache(4096);
-        let a = cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false);
+        let a = cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false, None);
         assert_eq!(
             a,
-            cache.key(b"input", 203, "B/Widget.lua", defaults(), false)
+            cache.key(b"input", 203, "B/Widget.lua", defaults(), false, None)
         );
         assert_ne!(
             a,
-            cache.key(b"input", 203, "A/Gadget/init.lua", defaults(), false)
+            cache.key(b"input", 203, "A/Gadget/init.lua", defaults(), false, None)
         );
         assert_ne!(
             a,
-            cache.key(b"input!", 203, "A/Widget/init.lua", defaults(), false)
+            cache.key(b"input!", 203, "A/Widget/init.lua", defaults(), false, None)
         );
         assert_ne!(
             a,
-            cache.key(b"input", 1, "A/Widget/init.lua", defaults(), false)
+            cache.key(b"input", 1, "A/Widget/init.lua", defaults(), false, None)
         );
         assert_ne!(
             a,
-            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), true)
+            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), true, None)
         );
         for shift in 0..=13 {
             let options = EngineOptions::from_flag_bits(1 << shift).unwrap();
             assert_ne!(
                 a,
-                cache.key(b"input", 203, "A/Widget/init.lua", options, false)
+                cache.key(b"input", 203, "A/Widget/init.lua", options, false, None)
             );
         }
-        cache.among = Some("other scripts".into());
         assert_ne!(
             a,
-            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false)
+            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false, Some("other scripts"))
         );
-        cache.among = None;
         cache.executable_sha256.push('1');
         assert_ne!(
             a,
-            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false)
+            cache.key(b"input", 203, "A/Widget/init.lua", defaults(), false, None)
         );
     }
 
@@ -586,7 +581,7 @@ mod tests {
         {
             let cache = scratch.cache(4096);
             cache
-                .get_or_compute(b"input", 1, "A/Widget.lua", defaults(), false, || {
+                .get_or_compute(b"input", 1, "A/Widget.lua", defaults(), false, None, || {
                     Ok(artifact("return 7"))
                 })
                 .unwrap();
@@ -599,7 +594,7 @@ mod tests {
         }
         let cache = scratch.cache(4096);
         let hit = cache
-            .get_or_compute(b"input", 1, "B/Widget/init.lua", defaults(), false, || {
+            .get_or_compute(b"input", 1, "B/Widget/init.lua", defaults(), false, None, || {
                 panic!("disk entry should be reused")
             })
             .unwrap();
@@ -618,7 +613,7 @@ mod tests {
         entry["artifact"]["source"] = "return 8".into();
         fs::write(&path, serde_json::to_vec(&entry).unwrap()).unwrap();
         let repaired = cache
-            .get_or_compute(b"input", 1, "B/Widget/init.lua", defaults(), false, || {
+            .get_or_compute(b"input", 1, "B/Widget/init.lua", defaults(), false, None, || {
                 Ok(artifact("return 7"))
             })
             .unwrap();
@@ -633,7 +628,7 @@ mod tests {
         use std::os::windows::fs::OpenOptionsExt;
         let scratch = Scratch::new();
         let cache = scratch.cache(4096);
-        let get = |text: &str| cache.get_or_compute(b"input", 1, "Widget", defaults(), false, || Ok(artifact(text))).unwrap().source;
+        let get = |text: &str| cache.get_or_compute(b"input", 1, "Widget", defaults(), false, None, || Ok(artifact(text))).unwrap().source;
         assert_eq!(get("return 7"), "return 7");
         let name = locked(&cache.inventory).records.keys().next().unwrap().clone();
         let held = fs::OpenOptions::new().read(true).share_mode(0).open(cache.root.join(name)).unwrap();
@@ -648,7 +643,7 @@ mod tests {
         let scratch = Scratch::new();
         let cache = scratch.cache(4096);
         let expected = artifact("return \"\\t\\n\\\\\" -- unicode: λ");
-        let computed = cache.get_or_compute(b"raw-json", 1, "Widget", defaults(), false,
+        let computed = cache.get_or_compute(b"raw-json", 1, "Widget", defaults(), false, None,
             || Ok(expected.clone())).unwrap();
         assert_eq!(computed, expected);
         let name = locked(&cache.inventory).records.keys().next().unwrap().clone();
@@ -662,7 +657,7 @@ mod tests {
         let text = String::from_utf8(bytes).unwrap().replace("\"artifact\":{", "\"artifact\":{ ");
         fs::write(&path, text).unwrap();
         let mut recomputed = false;
-        assert_eq!(cache.get_or_compute(b"raw-json", 1, "Widget", defaults(), false, || {
+        assert_eq!(cache.get_or_compute(b"raw-json", 1, "Widget", defaults(), false, None, || {
             recomputed = true;
             Ok(expected.clone())
         }).unwrap(), expected);
@@ -686,6 +681,7 @@ mod tests {
                             &format!("path{i}/Widget.lua"),
                             defaults(),
                             false,
+                            None,
                             || {
                                 calls.fetch_add(1, Ordering::Relaxed);
                                 Ok(artifact("return 7"))
@@ -710,13 +706,13 @@ mod tests {
         let scratch = Scratch::new();
         let cache = scratch.cache(1024);
         assert!(cache
-            .get_or_compute(b"input", 1, "Widget", defaults(), false, || Err(
+            .get_or_compute(b"input", 1, "Widget", defaults(), false, None, || Err(
                 "transient failure".into()
             ))
             .is_err());
         let large = "x".repeat(2048);
         let result = cache
-            .get_or_compute(b"input", 1, "Widget", defaults(), false, || {
+            .get_or_compute(b"input", 1, "Widget", defaults(), false, None, || {
                 Ok(artifact(&large))
             })
             .unwrap();
@@ -732,25 +728,25 @@ mod tests {
         let cache = scratch.cache(2000);
         for input in [b"a", b"b"] {
             cache
-                .get_or_compute(input, 1, "Widget", defaults(), false, || {
+                .get_or_compute(input, 1, "Widget", defaults(), false, None, || {
                     Ok(artifact(&"x".repeat(300)))
                 })
                 .unwrap();
         }
         cache
-            .get_or_compute(b"a", 1, "Widget", defaults(), false, || {
+            .get_or_compute(b"a", 1, "Widget", defaults(), false, None, || {
                 panic!("expected hit")
             })
             .unwrap();
         cache
-            .get_or_compute(b"c", 1, "Widget", defaults(), false, || {
+            .get_or_compute(b"c", 1, "Widget", defaults(), false, None, || {
                 Ok(artifact(&"x".repeat(300)))
             })
             .unwrap();
         assert!(cache.report()["bytes"].as_u64().unwrap() <= 2000);
         assert!(cache.report()["evictions"].as_u64().unwrap() > 0);
         cache
-            .get_or_compute(b"a", 1, "Widget", defaults(), false, || {
+            .get_or_compute(b"a", 1, "Widget", defaults(), false, None, || {
                 panic!("recent entry must remain")
             })
             .unwrap();
@@ -809,7 +805,7 @@ mod tests {
         {
             let cache = scratch.cache(4096);
             cache
-                .get_or_compute(b"a", 1, "Widget", defaults(), false, || {
+                .get_or_compute(b"a", 1, "Widget", defaults(), false, None, || {
                     Ok(artifact(&"x".repeat(500)))
                 })
                 .unwrap();
@@ -843,10 +839,10 @@ mod tests {
         );
         let expected = serde_json::to_vec_pretty(&fresh).unwrap();
         cache
-            .get_or_compute(bytes, 1, "A/Widget.lua", defaults(), true, || Ok(fresh))
+            .get_or_compute(bytes, 1, "A/Widget.lua", defaults(), true, None, || Ok(fresh))
             .unwrap();
         let cached = cache
-            .get_or_compute(bytes, 1, "B/Widget.lua", defaults(), true, || {
+            .get_or_compute(bytes, 1, "B/Widget.lua", defaults(), true, None, || {
                 panic!("analysis should hit")
             })
             .unwrap();

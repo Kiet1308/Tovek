@@ -78,14 +78,25 @@ impl Drop for FileScope {
     }
 }
 
-fn fits(order: &[usize], sizes: &[usize], workers: usize, budget: usize) -> bool {
+/// The large ones first, which would be the last to end. What is less than a
+/// hundredth of a thread's share may come at any time, and stays in the order of
+/// the input: the files of one folder are written together then.
+fn order(sizes: &[usize], workers: usize) -> Vec<usize> {
+    let small = sizes.iter().fold(0, |sum: usize, &size| sum.saturating_add(size)) / workers / 100 + 1;
+    let mut order = (0..sizes.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (Reverse(sizes[i] / small), i));
+    order
+}
+
+fn fits(sizes: &[usize], workers: usize, budget: usize) -> bool {
     // Check only the largest possible simultaneous set. Once it fits,
     // every subset also fits and we need no synchronized reservations.
-    order
-        .iter()
-        .take(workers)
-        .try_fold(budget, |left, &i| left.checked_sub(sizes[i]))
-        .is_some()
+    let mut largest = sizes.to_vec();
+    if largest.len() > workers {
+        largest.select_nth_unstable_by_key(workers, |&size| Reverse(size));
+        largest.truncate(workers);
+    }
+    largest.iter().try_fold(budget, |left, &size| left.checked_sub(size)).is_some()
 }
 
 pub(crate) fn files<R: Send>(
@@ -108,10 +119,9 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     if workers == 1 || sizes.len() < 2 {
         return (0..sizes.len()).map(work).collect();
     }
-    let mut order = (0..sizes.len()).collect::<Vec<_>>();
-    order.sort_unstable_by_key(|&i| (Reverse(sizes[i]), i));
+    let order = order(sizes, workers);
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
-    if fits(&order, sizes, workers, budget) {
+    if fits(sizes, workers, budget) {
         let left = AtomicUsize::new(sizes.iter().sum());
         scatter(&order, workers, &mut results, |index| {
             let waiting = left.fetch_sub(sizes[index], Ordering::Relaxed) - sizes[index];
@@ -241,9 +251,20 @@ mod tests {
     }
 
     #[test]
+    fn only_the_large_ones_leave_the_order_of_the_input() {
+        assert_eq!(order(&[30, 5000, 2, 50, 9000, 4], 1), [4, 1, 0, 2, 3, 5]);
+        // With more threads the share of each is smaller, and 30 is much of it.
+        assert_eq!(order(&[2, 30, 90, 4], 4), [2, 1, 3, 0]);
+        assert_eq!(order(&[0, usize::MAX, 1], 2), [1, 0, 2]);
+    }
+
+    #[test]
     fn reservations_never_overflow() {
-        assert!(!fits(&[0, 1], &[usize::MAX, 1], 2, usize::MAX));
-        assert!(!fits(&[0], &[usize::MAX], 1, 0));
-        assert!(fits(&[0, 1], &[usize::MAX, 1], 1, usize::MAX));
+        assert!(!fits(&[1, usize::MAX], 2, usize::MAX));
+        assert!(!fits(&[usize::MAX], 1, 0));
+        assert!(fits(&[1, usize::MAX], 1, usize::MAX));
+        // The largest count, wherever they are.
+        assert!(fits(&[1, 5, 2, 7, 3], 2, 12));
+        assert!(!fits(&[1, 5, 2, 7, 3], 2, 11));
     }
 }

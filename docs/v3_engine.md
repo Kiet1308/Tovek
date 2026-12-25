@@ -39,7 +39,10 @@ for the command line and the website: a `Request` is read with the key it has, o
 
 `src/folder.rs` runs a whole folder: it reads every file once, on threads that only read and
 write, puts scripts with the same bytecode together, and hands sources to those threads again.
-What was tried in vain there is in [performance/dead_ends.md](performance/dead_ends.md).
+Of these only one at a time is in a folder: the system serves neighbours one after the other.
+What is written goes by open folders, never by a path (`folder/publish.rs`, with a part for
+Windows and one for Linux and macOS). What was tried in vain there is in
+[performance/dead_ends.md](performance/dead_ends.md).
 
 `run.rs` drives the stages. It plans a few functions at once, one stage after the other for
 all of them, so that the code of a stage is at hand. A plan that fails its check is made again in a tighter and
@@ -159,7 +162,9 @@ name on which such methods are called takes the name of the one script that has 
 caller reads every script once for it (`Told::read`), puts that together (`Game::new`) and
 gives it with every `Request`. `decompile-folder`, `validate-folder` and the library function
 `decompile_game` do; `decompile_batch`, the server and a single file do not, and pay the
-test of an `Option`. `LAB_GAME=1` makes a list of the lab one game.
+test of an `Option`. `LAB_GAME=1` makes a list of the lab one game. A folder may hold several
+games: `folder/games.rs` tells them apart by the folders of their services, since a class
+of one says nothing of an object of another.
 
 ## The data
 

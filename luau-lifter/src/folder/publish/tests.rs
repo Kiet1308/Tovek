@@ -25,13 +25,36 @@ fn outputs_are_written_only_where_they_differ() {
     let folder = temp.0.join("folder.luau");
     std::fs::create_dir(&folder).unwrap();
     let (done, failed) = OutputWriter::scope(&temp.0, |writer| {
-        writer.write(&path, b"t\n".to_vec()).unwrap();
-        writer.write(&folder, b"t\n".to_vec()).unwrap();
+        writer.write(&path, b"t\n".to_vec());
+        writer.write(&folder, b"t\n".to_vec());
         7
     });
-    assert_eq!((done, failed.keys().collect::<Vec<_>>()), (7, vec![&folder]));
+    let failed: Vec<_> = failed.iter().map(|(path, error)| (path, error.to_string())).collect();
+    assert_eq!((done, failed), (7, vec![(&folder, "a folder is in its place".to_string())]));
     assert_eq!(std::fs::read(&path).unwrap(), b"t\n");
     assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 2);
+}
+
+#[test]
+fn every_output_is_written_whoever_sends_it() {
+    let temp = TestDir::new("many-outputs");
+    let root = std::fs::canonicalize(&temp.0).unwrap();
+    let path = |at: usize| root.join(format!("{}/{}/{at}.luau", at % 7, at % 3));
+    // None is there, all are, and half of them are others.
+    for round in 0..3 {
+        let text = |at: usize| format!("return {}\n", if round == 2 { at / 2 * 2 } else { at }).repeat(at % 40).into_bytes();
+        let ((), failed) = OutputWriter::scope(&root, |writer| {
+            std::thread::scope(|scope| {
+                for first in 0..4 {
+                    scope.spawn(move || (first..800).step_by(4).for_each(|at| writer.write(&path(at), text(at))));
+                }
+            });
+        });
+        assert!(failed.is_empty(), "{failed:?}");
+        for at in 0..800 {
+            assert_eq!(std::fs::read(path(at)).unwrap(), text(at), "round {round}, {at}");
+        }
+    }
 }
 
 #[test]
@@ -216,52 +239,27 @@ fn torn_contained_content_addressed_file_is_replaced_whole() {
     assert_eq!(std::fs::read(&path).unwrap(), bytes);
 }
 
-#[cfg(not(windows))]
 #[test]
-fn atomic_temp_creation_skips_a_planted_hardlink_without_following_it() {
-    let temp = TestDir::new("atomic-temp-hardlink");
-    let target = temp.0.join("attacker-target");
+fn a_temporary_file_is_never_one_that_somebody_planted() {
+    let temp = TestDir::new("atomic-temp-planted");
+    let root = std::fs::canonicalize(&temp.0).unwrap();
+    let target = root.join("attacker-target");
     std::fs::write(&target, b"attacker").unwrap();
-    let planted = temp.0.join(format!(".{}.0.tmp", std::process::id()));
-    std::fs::hard_link(&target, &planted).unwrap();
-    let temp_id = AtomicU64::new(0);
-
-    let (created, mut file) = create_atomic_temp_file(&temp.0, &temp_id).unwrap();
-    file.write_all(b"ours").unwrap();
-    file.sync_all().unwrap();
-    drop(file);
-
-    assert_ne!(created, planted);
-    assert_eq!(std::fs::read(&target).unwrap(), b"attacker");
-    assert_eq!(std::fs::read(&planted).unwrap(), b"attacker");
-    assert_eq!(std::fs::read(&created).unwrap(), b"ours");
-}
-
-#[cfg(not(windows))]
-#[test]
-fn atomic_temp_creation_skips_a_planted_symlink_without_following_it() {
-    let temp = TestDir::new("atomic-temp-symlink");
-    let target = temp.0.join("attacker-target");
-    std::fs::write(&target, b"attacker").unwrap();
-    let planted = temp.0.join(format!(".{}.0.tmp", std::process::id()));
+    let planted = [0, 1].map(|id| root.join(format!(".{}.{id}.tmp", std::process::id())));
+    std::fs::hard_link(&target, &planted[0]).unwrap();
     #[cfg(windows)]
-    let linked = std::os::windows::fs::symlink_file(&target, &planted).is_ok();
+    let linked = std::os::windows::fs::symlink_file(&target, &planted[1]);
     #[cfg(unix)]
-    let linked = std::os::unix::fs::symlink(&target, &planted).is_ok();
-    if !linked {
-        return;
-    }
-    let temp_id = AtomicU64::new(0);
+    let linked = std::os::unix::fs::symlink(&target, &planted[1]);
 
-    let (created, mut file) = create_atomic_temp_file(&temp.0, &temp_id).unwrap();
-    file.write_all(b"ours").unwrap();
-    file.sync_all().unwrap();
+    let parent = open_folder(&root, &root, false).unwrap();
+    let (file, name) = create_temp(&parent, b"ours", true, &AtomicU64::new(0)).unwrap();
     drop(file);
 
-    assert_ne!(created, planted);
+    assert_eq!(name, format!(".{}.{}.tmp", std::process::id(), if linked.is_ok() { 2 } else { 1 }));
+    assert_eq!(std::fs::read(root.join(name)).unwrap(), b"ours");
     assert_eq!(std::fs::read(&target).unwrap(), b"attacker");
-    assert_eq!(std::fs::read(&planted).unwrap(), b"attacker");
-    assert_eq!(std::fs::read(&created).unwrap(), b"ours");
+    assert_eq!(std::fs::read(&planted[0]).unwrap(), b"attacker");
 }
 
 #[test]
@@ -283,6 +281,7 @@ fn analysis_empty_raw_output_replaces_a_hardlink_without_truncating_its_target()
         source_rel: "empty.lua".to_string(),
         kind: WorkKind::RawBytecode,
         volt_export: None,
+        game: 0,
     };
 
     let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
@@ -331,6 +330,7 @@ fn analysis_empty_raw_output_replaces_a_symlink_without_truncating_its_target() 
         source_rel: "empty.lua".to_string(),
         kind: WorkKind::RawBytecode,
         volt_export: None,
+        game: 0,
     };
 
     let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
@@ -551,9 +551,40 @@ fn directory_links_under_the_output_root_are_refused() {
         source_rel: format!("{directory}/Item.luau"),
         kind: WorkKind::SourceFallback,
         volt_export: None,
+        game: 0,
     };
-    assert!(precreate_dirs(&[work("Real")]).is_ok());
-    assert!(precreate_dirs(&[work("Real"), work("Alias")]).is_err());
+    assert!(check_folders(&[work("Real")]).is_ok());
+    assert!(check_folders(&[work("Real"), work("Alias")]).is_err());
+}
+
+/// Windows lets nobody rename a folder that is open. Elsewhere what is written
+/// stays in the folder that was opened.
+#[cfg(unix)]
+#[test]
+fn a_folder_that_is_swapped_for_a_link_is_never_followed() {
+    let temp = TestDir::new("swapped-folder");
+    let root = std::fs::canonicalize(&temp.0).unwrap().join("out");
+    let [folder, parked, outside] = [root.join("Workspace"), root.join("Parked"), temp.0.join("outside")];
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let open = open_folder(&root, &folder, true).unwrap();
+    std::fs::rename(&folder, &parked).unwrap();
+    std::os::unix::fs::symlink(&outside, &folder).unwrap();
+
+    write_into(&open, &folder.join("A.luau"), b"a", true, false, || Ok(())).unwrap();
+    assert_eq!(std::fs::read(parked.join("A.luau")).unwrap(), b"a");
+    for name in ["B.luau", "Below/C.luau"] {
+        assert!(write_fresh(&root, &folder.join(name), b"b").is_err(), "{name}");
+    }
+    // Nor is a file that is one, whether it leads somewhere or not.
+    std::fs::write(outside.join("D.luau"), b"d").unwrap();
+    for name in ["D.luau", "E.luau"] {
+        std::os::unix::fs::symlink(outside.join(name), parked.join(name)).unwrap();
+        write_fresh(&root, &parked.join(name), b"ours").unwrap();
+        assert_eq!(std::fs::read(parked.join(name)).unwrap(), b"ours");
+    }
+    let left: Vec<_> = std::fs::read_dir(&outside).unwrap().map(|entry| entry.unwrap().file_name()).collect();
+    assert_eq!((left, std::fs::read(outside.join("D.luau")).unwrap()), (vec!["D.luau".into()], b"d".to_vec()));
 }
 
 /// Plain mode writes the output directly, as a new file: a hard link left
@@ -576,6 +607,7 @@ fn source_fallback_without_analysis_writes_a_fresh_file() {
         source_rel: "output.lua".to_string(),
         kind: WorkKind::SourceFallback,
         volt_export: None,
+        game: 0,
     };
 
     assert!(matches!(

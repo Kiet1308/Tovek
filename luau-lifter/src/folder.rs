@@ -2,6 +2,7 @@
 //! another one, and what a run says of itself there.
 
 mod cache;
+mod games;
 mod process;
 mod publish;
 #[cfg(test)]
@@ -10,10 +11,10 @@ mod threads;
 pub mod validate;
 mod work;
 
-use process::{AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
+use process::{AnalysisManifestEntry, Among, Buffers, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
 use publish::{
-    OutputWriter, acquire_output_generation_lock, atomic_write_contained,
-    invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
+    OutputWriter, acquire_output_generation_lock, atomic_write_contained, check_folders,
+    invalidate_analysis_manifest, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
 };
 use threads::FILES;
 use work::{
@@ -33,8 +34,14 @@ fn nothing_found(src: &Path) -> i32 {
     1
 }
 
-/// Runs the whole folder; the exit code. `game`: its scripts are those of one
-/// game, and tell each other what their objects are called.
+/// Savers write a comment where they could not read a script. Nor is it a success
+/// if they could read none.
+fn no_bytecode(src: &Path) -> String {
+    format!("error: no file under {} has bytecode in it, only comment lines: what saved the scripts could not read them\n", src.display())
+}
+
+/// Runs the whole folder; the exit code. `game`: the scripts of a game tell each
+/// other what their objects are called.
 pub fn run_with_cache(
     src: &Path,
     out: &Path,
@@ -53,7 +60,7 @@ pub fn run_with_cache(
     let options = options.into();
     size_pool(threads);
 
-    let (src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
+    let (src_root, out_root, mut work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
             match build_work_from_export_manifest(src, out, output_extension, manifest) {
                 Ok((src_root, out_root, work, inventory)) => (src_root, out_root, work, inventory, Vec::new()),
@@ -90,6 +97,9 @@ pub fn run_with_cache(
         return 2;
     }
 
+    if game {
+        FILES.install(|| games::tell_apart(&mut work));
+    }
     let generation_lock = match acquire_output_generation_lock(&out_root) {
         Ok(lock) => lock,
         Err(error) => {
@@ -101,7 +111,7 @@ pub fn run_with_cache(
     // Every check that can refuse the run (the cache, the output directories)
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
-    let mut cache = match cache_dir {
+    let cache = match cache_dir {
         Some(_) if luau_lifter::requires_fresh_decompilation() => {
             eprintln!("cache bypassed: diagnostic environment requires fresh execution");
             None
@@ -119,12 +129,14 @@ pub fn run_with_cache(
         None => None,
     };
 
-    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
+    let (made, mut scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
     if let Err(code) = made {
         return code;
     }
-    if let Some(cache) = &mut cache {
-        cache.among = scripts.game.as_ref().map(|game| sha256_hex(&serde_json::to_vec(game).expect("a list")));
+    if cache.is_some() {
+        for among in scripts.games.iter_mut().flatten() {
+            among.hash = Some(sha256_hex(&serde_json::to_vec(&among.game).expect("a list")));
+        }
     }
     if emit_upvalue_analysis || !work.is_empty() {
         if let Err(error) = invalidate_analysis_manifest(locked_out_root) {
@@ -152,7 +164,7 @@ pub fn run_with_cache(
         verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
-        game: scripts.game.as_ref(),
+        games: scripts.games.as_deref(),
         helped: Default::default(),
     };
     // The size and hash of what was read of it, and how it went.
@@ -183,7 +195,7 @@ pub fn run_with_cache(
 
     // Hash the bytes actually consumed by each worker, without a second read
     // or a race between hashing an input and later decompiling a changed file.
-    let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
+    let corpus_sha256 = tool.as_ref().map(|_| hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref())));
 
     // All that is left to tell, at once.
     let (other_keys, helped) = (run.other_keys(), run.helped());
@@ -229,9 +241,7 @@ pub fn run_with_cache(
         if let Some(source_record) = done.record {
             generated_sources.push(source_record);
         }
-        if let Some(entry) = done.entry {
-            entries.push(entry);
-        }
+        entries.extend(done.entry.map(|entry| *entry));
         if let Some(analysis_unavailable) = done.unavailable {
             unavailable += 1;
             diagnostics.push(FolderDiagnostic {
@@ -281,7 +291,7 @@ pub fn run_with_cache(
         }
     }
 
-    if let Some(tool) = tool {
+    if let (Some(tool), Some(corpus_sha256)) = (tool, corpus_sha256) {
         if let Err(error) = write_analysis_manifest(
             &analysis_root,
             output_extension,
@@ -320,12 +330,16 @@ pub fn run_with_cache(
     if inventory.manifest_issue_count > 0 {
         told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
-    told += &format!("Output: {}\n", out_root.display());
+    told += &format!("Output: {}\n", std::path::absolute(out).as_deref().unwrap_or(out).display());
     let threads = rayon::current_num_threads();
     told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
+    let empty = export_manifest.is_none() && skipped > 0 && ok + fail == 0;
+    if empty {
+        told += &no_bytecode(src);
+    }
     process::print(&told);
 
-    i32::from(fail > 0 || inventory.manifest_issue_count > 0)
+    i32::from(fail > 0 || empty || inventory.manifest_issue_count > 0)
 }
 
 #[derive(Serialize)]
@@ -342,27 +356,27 @@ struct FolderDiagnostic {
 
 /// The scripts of a run, read once, and those that look the same put together:
 /// they are decompiled one behind the other, and all but the first take what is
-/// there already, if they are the same byte for byte. The options and the other
-/// scripts are the same for a run; kind and module hint are the rest of what a
-/// source depends on. No lock is held while something is decompiled.
+/// there already, if they are the same byte for byte. The options are the same
+/// for a run; the game, the kind and the module hint are the rest of what a source
+/// depends on. No lock is held while something is decompiled.
 struct Scripts {
     /// Only within [`KEPT_BYTES`]: the rest is read again where it is
     /// decompiled, so memory does not grow with the folder.
     kept: Vec<std::sync::Mutex<Option<Script>>>,
     /// The scripts of each group, and how long the first of them is.
     groups: (Vec<Vec<usize>>, Vec<usize>),
-    /// If they are those of one.
-    game: Option<Game>,
+    /// The games they are of, if they help each other.
+    games: Option<Vec<Among>>,
     hashed: bool,
 }
 
 impl Scripts {
     fn read(work: &[Work], key: u8, game: bool, hashed: bool) -> Self {
         let bytes = std::sync::atomic::AtomicUsize::new(0);
-        let (kept, (prints, told)): (Vec<_>, (Vec<_>, Vec<_>)) = work.par_iter().map_init(Vec::new, |scratch, item| {
-            let script = Script::read(item, hashed, scratch);
+        let (kept, (prints, told)): (Vec<_>, (Vec<_>, Vec<_>)) = work.par_iter().map_init(Buffers::default, |buffers, item| {
+            let script = Script::read(item, hashed, buffers);
             let bytecode = script.bytecode.as_ref().ok();
-            let print = bytecode.map(|bytecode| fingerprint(bytecode));
+            let print = bytecode.map(|bytecode| fingerprint(item, bytecode));
             let told = bytecode.filter(|_| game).and_then(|bytecode| process::told(item, key, bytecode));
             let length = bytecode.map_or(0, Vec::len);
             let keep = bytes.fetch_add(length, std::sync::atomic::Ordering::Relaxed) + length <= KEPT_BYTES;
@@ -370,44 +384,52 @@ impl Scripts {
         }).unzip();
         let groups = duplicate_groups(work, &prints);
         let sizes = groups.iter().map(|group| prints[group[0]].map_or(0, |(_, length)| length)).collect();
-        Self { kept, groups: (groups, sizes), game: game.then(|| Game::new(told.into_iter().flatten())), hashed }
+        let games = game.then(|| {
+            let mut of = Vec::new();
+            for (item, told) in work.iter().zip(told) {
+                of.resize_with(of.len().max(item.game + 1), Vec::new);
+                of[item.game].extend(told);
+            }
+            of.into_par_iter().map(|told| Among { game: Game::new(told), hash: None }).collect()
+        });
+        Self { kept, groups: (groups, sizes), games, hashed }
     }
 
     /// One of them, for whoever needs it, and only one does.
     fn take(&self, work: &[Work], index: usize) -> Script {
         let kept = self.kept[index].lock().unwrap().take();
-        kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Vec::new()))
+        kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Buffers::default()))
     }
 }
 
 /// So much bytecode is kept from the first look at the scripts to the second.
 const KEPT_BYTES: usize = 512 << 20;
 
+/// What a source depends on beside the bytecode.
+fn context(item: &Work) -> (usize, bool, Option<String>) {
+    (item.game, item.kind == WorkKind::RawBytecode, luau_lifter::engine::script_module_hint(item.script()))
+}
+
 /// Only to put scripts together that may be the same.
-fn fingerprint(bytecode: &[u8]) -> (u64, usize) {
-    use std::hash::Hasher;
+fn fingerprint(item: &Work, bytecode: &[u8]) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(bytecode);
+    context(item).hash(&mut hasher);
     (hasher.finish(), bytecode.len())
 }
 
-/// Work indices grouped by identical payload key and module hint, in input
-/// order. Unreadable inputs stay alone and fail in their own slot.
-fn duplicate_groups(work: &[Work], payloads: &[Option<(u64, usize)>]) -> Vec<Vec<usize>> {
-    let mut contexts = rustc_hash::FxHashMap::default();
+/// Work indices grouped by fingerprint and context, in input order. Unreadable
+/// inputs stay alone and fail in their own slot.
+fn duplicate_groups(work: &[Work], prints: &[Option<(u64, usize)>]) -> Vec<Vec<usize>> {
+    let mut known = rustc_hash::FxHashMap::with_capacity_and_hasher(work.len(), Default::default());
     let mut groups: Vec<Vec<usize>> = Vec::with_capacity(work.len());
-    for (index, (item, payload)) in work.iter().zip(payloads).enumerate() {
-        let Some(payload) = payload else {
-            groups.push(vec![index]);
-            continue;
-        };
-        let context = (*payload, item.kind == WorkKind::RawBytecode,
-            luau_lifter::engine::script_module_hint(item.script()));
-        let group = *contexts.entry(context).or_insert_with(|| {
-            groups.push(Vec::new());
-            groups.len() - 1
-        });
-        groups[group].push(index);
+    for (index, print) in prints.iter().enumerate() {
+        let group = print.map_or(groups.len(), |print| *known.entry(print).or_insert(groups.len()));
+        match groups.get_mut(group) {
+            Some(same) if context(&work[same[0]]) == context(&work[index]) => same.push(index),
+            _ => groups.push(vec![index]),
+        }
     }
     groups
 }

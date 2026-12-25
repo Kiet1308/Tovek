@@ -6,9 +6,9 @@
 //! was decompiled and read without one.
 
 use super::{
-    FILES, Scripts,
+    FILES, Scripts, games,
     process::{Outcome, Run, capture, print, size_pool},
-    publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
+    publish::{acquire_output_generation_lock, check_folders, invalidate_analysis_manifest},
     work::build_work,
 };
 use crate::saved;
@@ -97,9 +97,12 @@ pub fn run(
             return 2;
         }
     };
+    if game {
+        FILES.install(|| games::tell_apart(&mut work));
+    }
     // The output directories come first: a run they refuse leaves the
     // previous generation's manifest intact.
-    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, false));
+    let (made, scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, false));
     if let Err(code) = made {
         return code;
     }
@@ -110,7 +113,7 @@ pub fn run(
         }
     }
     let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None,
-        game: scripts.game.as_ref(), helped: Default::default() };
+        games: scripts.games.as_deref(), helped: Default::default() };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .enumerate()
@@ -266,7 +269,12 @@ total-output-lines={total_lines}"
         );
     }
 
-    if !discovery_failures.is_empty()
+    let empty = discovery_failures.is_empty() && skipped_no_bytecode == records.len();
+    if empty {
+        print(&super::no_bytecode(src));
+    }
+    if empty
+        || !discovery_failures.is_empty()
         || invalid != 0
         || decode_fail != 0
         || decompile_fail != 0

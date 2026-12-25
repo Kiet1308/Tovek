@@ -163,3 +163,43 @@ fn a_folder_is_a_game_unless_somebody_says_no() {
     assert_eq!(sources[3..], game[3..]);
     let _ = std::fs::remove_dir_all(&root);
 }
+
+/// Two games side by side: each has a class with the methods of a turret, which
+/// together would be no answer, and only one knows cranes.
+#[test]
+fn games_in_one_folder_know_nothing_of_each_other() {
+    let root = std::env::temp_dir().join(format!("tovek-games-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let run = |scripts: &[(&str, &[u8])], names: &[&str]| -> (Vec<String>, String) {
+        let _ = std::fs::remove_dir_all(root.join("src"));
+        for (name, bytecode) in scripts {
+            let path = root.join("src").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, bytecode).unwrap();
+        }
+        let mut command = Command::new(env!("CARGO_BIN_EXE_luau-lifter"));
+        let output = command.current_dir(&root).args(["decompile-folder", "src", "out", "--key", "1", "--cache-dir", "cache"]).output().unwrap();
+        let said = String::from_utf8(output.stderr).unwrap();
+        assert!(output.status.success(), "{said}");
+        (names.iter().map(|name| std::fs::read_to_string(root.join("out").join(name)).unwrap()).collect(), said)
+    };
+    let scripts = [
+        ("One/ReplicatedStorage/Turret.lua", TURRET), ("One/Workspace/Battery.lua", BATTERY), ("One/Workspace/Crane.lua", CRANE),
+        ("Two/ReplicatedStorage/Cannon.lua", TURRET), ("Two/ReplicatedStorage/Winch.lua", WINCH), ("Two/Workspace/Battery.lua", BATTERY),
+    ];
+    let names = ["One/Workspace/Battery.luau", "Two/Workspace/Battery.luau", "One/Workspace/Crane.luau"];
+    // The same script twice, and the cache holds both.
+    for _ in 0..2 {
+        let (sources, said) = run(&scripts, &names);
+        assert!(sources[0].contains("turret:AimAt(") && sources[1].contains("cannon:AimAt("), "{sources:?}");
+        assert!(!sources[2].contains("winch"), "{}", sources[2]);
+        assert!(said.contains("Games, told apart by their folders: 2\nScripts with objects named after other scripts: 2\n"), "{said}");
+    }
+    // The same without the folders of the services is one game.
+    let flat = scripts.map(|(name, bytecode)| (name.replace("ReplicatedStorage", "A").replace("Workspace", "B"), bytecode));
+    let flat: Vec<_> = flat.iter().map(|(name, bytecode)| (name.as_str(), *bytecode)).collect();
+    let (sources, said) = run(&flat, &["One/B/Battery.luau", "One/B/Crane.luau"]);
+    assert!(sources[0].contains("object:AimAt(") && sources[1].contains("winch:ReelIn("), "{sources:?}");
+    assert!(!said.contains("told apart"), "{said}");
+    let _ = std::fs::remove_dir_all(&root);
+}
