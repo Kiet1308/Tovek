@@ -3,7 +3,7 @@
 //! `scripts/library_table.py` runs both. A source is planned as if nothing had
 //! been recorded, as a script that uses it will be; the names come after.
 
-use super::{HEADS, PUBLIC, SMALLEST, Table, Workspace, head, walk};
+use super::{HEADS, PUBLIC, SMALLEST, Table, Walk, Workspace, bits};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -31,8 +31,8 @@ pub struct Source {
 pub(super) struct Row {
     pub key: u64,
     file: usize,
-    /// None for the chunk itself.
-    head: Option<usize>,
+    /// For [`Table::heads`].
+    heads: [u64; 2],
     /// As [`Table::names`] has them; empty for one that is not known.
     names: Vec<String>,
 }
@@ -48,8 +48,8 @@ pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
     let (mut keys, mut files, mut starts, mut names) = (Vec::new(), Vec::new(), Vec::new(), Vec::new());
     let mut lists: HashMap<Vec<u16>, u32> = HashMap::new();
     for row in &rows {
-        if let Some(head) = row.head {
-            heads[head >> 3] |= 1 << (head & 7);
+        for bit in row.heads.into_iter().flat_map(bits) {
+            heads[bit >> 3] |= 1 << (bit & 7);
         }
         keys.extend(row.key.to_le_bytes());
         files.extend(small(row.file)?.to_le_bytes());
@@ -62,11 +62,14 @@ pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
     }
     let libraries = sources.iter().map(|source| words.number(&source.library)).collect::<Result<Vec<u16>, _>>()?;
     let counts = [rows.len(), names.len(), libraries.len(), words.ends.len()];
+    rows.dedup_by_key(|row| (row.key, row.file));
+    let mut sizes = vec![0u16; sources.len()];
+    rows.iter().for_each(|row| sizes[row.file] += 1);
     let mut table: Vec<u8> = counts.iter().flat_map(|&count| (count as u32).to_le_bytes()).collect();
     for part in [heads, keys, files, starts] {
         table.extend(part);
     }
-    table.extend(names.iter().chain(&libraries).flat_map(|number| number.to_le_bytes()));
+    table.extend(names.iter().chain(&libraries).chain(&sizes).flat_map(|number| number.to_le_bytes()));
     table.extend(words.ends.iter().flat_map(|end| end.to_le_bytes()));
     table.extend(words.text.as_bytes());
     Ok(table)
@@ -120,11 +123,14 @@ pub(super) fn rows(sources: &[Source]) -> Result<Vec<Row>, String> {
             unnamed(bytecode).map_err(|why| format!("{library}, source {file}: {why}"))?;
         work.begin(&tree, &chunk.string_table);
         for (at, &own) in owned.iter().enumerate() {
-            let walked = walk(&tree, &chunk.string_table, at, own, &mut work);
+            let mut walk = Walk::new(&tree, &chunk.string_table, at, own, &mut work);
+            let first = walk.key();
+            walk.until(SMALLEST);
+            let heads = [first, walk.key()];
+            let walked = walk.end();
             if walked.size >= SMALLEST {
                 let names = work.order[walked.order].iter().map(|local| names.get(local).cloned().unwrap_or_default());
-                let head = (at != 0).then(|| head(&tree, &chunk.string_table, at).1);
-                rows.push(Row { key: walked.key, file, head, names: names.collect() });
+                rows.push(Row { key: walked.key, file, heads, names: names.collect() });
             }
         }
     }

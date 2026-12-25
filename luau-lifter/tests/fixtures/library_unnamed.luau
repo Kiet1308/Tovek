@@ -1,8 +1,14 @@
 --!strict
--- A library of one function without a name.
+-- A library whose large function has no name. The other one is called like one of
+-- `library_of_mine.luau`, but too small to tell.
 local Sizes = require(script.Parent.Sizes)
+local Crates = {}
 
-return function(crates, limit)
+function Crates:find(wanted)
+	return self[wanted]
+end
+
+Crates.small = function(crates, limit)
 	local chosen = {}
 	for _, crate in ipairs(crates) do
 		if Sizes.of(crate) <= limit then
@@ -11,3 +17,5 @@ return function(crates, limit)
 	end
 	return chosen
 end
+
+return Crates

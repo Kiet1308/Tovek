@@ -106,6 +106,11 @@ functions and no others, 20 tokens or more. What its main chunk does is no matte
 says where a game keeps the other modules. Libraries of many small modules (Freeze, Sift,
 Vide) are told by the second rule.
 
+Most scripts hold none of it and should not pay for it. So first come the functions whose
+name the table knows, and those without a name only if none of these is large enough to
+tell. A look at one ends after its first twelve tokens if none in the table begins like it.
+Once a function is found, all others of the script are looked at.
+
 The keys depend on how `decide` and `build` shape a program. After a change there the
 table is stale: scripts lose names, and no name becomes wrong. `tests/library.rs` or the
 CI step `library_table.py --check` notices. Then make it again and build once more:

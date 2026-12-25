@@ -74,13 +74,14 @@ fn a_script_that_is_one_whole_file_is_told() {
     assert!(!text.contains("same as") && !text.contains("places"), "{text}");
 }
 
+/// Also where one with a name is known by that, but too small to tell.
 #[test]
 fn a_function_without_a_name_is_told_too() {
     let unnamed: &[u8] = include_bytes!("../../../tests/fixtures/library_unnamed.luaubc");
     let used: &[u8] = include_bytes!("../../../tests/fixtures/library_unnamed_used.luaubc");
-    let text = source(used, &made(&[("crates", unnamed)]));
-    let told = "-- 1 of 1 functions is the same as in crates and takes its names from there\n";
-    assert!(text.starts_with(told) && text.contains("return function(crates, limit)\n\tlocal chosen = {}\n"), "{text}");
+    let text = source(used, &made(&[("shelf", MINE), ("crates", unnamed)]));
+    let told = "-- 2 of 2 functions are the same as in crates and take their names from there\n";
+    assert!(text.starts_with(told) && text.contains("function Crates.small(crates, limit)\n\tlocal chosen = {}\n"), "{text}");
 }
 
 /// Two scripts whose chunks do the same are two scripts.
