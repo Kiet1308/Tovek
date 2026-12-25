@@ -100,6 +100,16 @@ struct Part {
     chain: Option<bool>,
 }
 
+/// How `if a then b else true` and its like are written without the `if`.
+struct Joined {
+    /// `not a or b`: what is denied, as one value in a register of its own.
+    denied: Option<NodeId>,
+    /// `not (a < b)` in a chain of others takes one more.
+    more: usize,
+    /// It is one operation, as with a variable `b`.
+    one: bool,
+}
+
 pub(super) fn needs(program: &Program<'_>, ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
     let mut hidden: Vec<usize> = Vec::with_capacity(ranges.ranges.len());
     for range in &ranges.ranges {
@@ -207,25 +217,37 @@ impl Count<'_, '_> {
             })
     }
 
-    /// `if f(a) then b else true` is written as `not f(a) or b`: how many more
-    /// registers are taken then where the test begins.
-    fn denied(&self, test: NodeId, first: NodeId, second: NodeId) -> usize {
+    /// How a choice is written, if not as an `if`: where one of the two is `true` or
+    /// `false`, and what asks is denied or gives one of these itself.
+    fn joined(&self, test: NodeId, first: NodeId, second: NodeId) -> Option<Joined> {
+        let nodes = &self.plan.nodes;
         let (negated, other) = match () {
             () if self.is_boolean(first, false) => (true, second),
             () if self.is_boolean(second, true) => (true, first),
             () if self.is_boolean(first, true) => (false, second),
             () if self.is_boolean(second, false) => (false, first),
-            () => return 0,
+            () => return None,
         };
-        // One operation, as in `f(a) and b`.
-        let one = usize::from(self.is_plain(other));
-        match self.plan.nodes[test.index()] {
-            Node::Test(op) if self.equals(op) => 0,
-            Node::Not(_) if !negated => one,
-            _ if !negated => 0,
-            Node::Test(op) if matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT) => one,
-            Node::And(..) | Node::Or(..) => self.distributed(test).unwrap_or(1 + one),
-            _ => 1 + one,
+        let (negated, test) = match nodes[test.index()] {
+            Node::Not(of) if !negated => (true, of),
+            _ => (negated, test),
+        };
+        let asked = |more| Joined { denied: None, more, one: false };
+        match nodes[test.index()] {
+            Node::Test(op) if self.equals(op) => Some(asked(0)),
+            _ if !negated => self.gives_truth(test).then(|| asked(0)),
+            Node::And(..) | Node::Or(..) if let Some(more) = self.distributed(test) => Some(asked(more)),
+            _ => Some(Joined { denied: Some(test), more: 0, one: self.is_plain(other) }),
+        }
+    }
+
+    /// Whether what a test gives is `true` or `false` in any case.
+    fn gives_truth(&self, node: NodeId) -> bool {
+        match self.plan.nodes[node.index()] {
+            Node::Test(op) => !matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT),
+            Node::And(first, second) | Node::Or(first, second) => self.gives_truth(first) && self.gives_truth(second),
+            Node::Not(_) => true,
+            _ => false,
         }
     }
 
@@ -360,7 +382,9 @@ impl Count<'_, '_> {
     /// `local x = if a then b else c` may be written as an `if` below `local x`.
     fn below(&self, node: NodeId, spot: Spot) -> Spot {
         match self.plan.nodes[node.index()] {
-            Node::Select(..) if spot.into == Into::New => Spot { taken: spot.taken + 1, into: Into::Variable, ..spot },
+            Node::Select(test, first, second) if spot.into == Into::New && self.joined(test, first, second).is_none() => {
+                Spot { taken: spot.taken + 1, into: Into::Variable, ..spot }
+            }
             _ => spot,
         }
     }
@@ -376,13 +400,24 @@ impl Count<'_, '_> {
     fn settle(&mut self) {
         while let Some(Part { node, kept, mut spot, mut next, chain }) = self.parts.pop() {
             // `a and b` is worked out in a register, `if a then b else c` in the variable.
-            if matches!(self.plan.nodes[node.index()], Node::And(..) | Node::Or(..)) && spot.into == Into::Variable {
+            let joined = match self.plan.nodes[node.index()] {
+                Node::Select(test, first, second) => self.joined(test, first, second),
+                _ => None,
+            };
+            let beside = match self.plan.nodes[node.index()] {
+                Node::And(..) | Node::Or(..) => true,
+                // `if a then 1 else c` is written as `a and 1 or c`.
+                Node::Select(_, first, _) => joined.as_ref().map_or_else(|| self.is_true(first), |joined| !joined.one),
+                _ => false,
+            };
+            if beside && spot.into == Into::Variable {
                 spot = spot.whole();
-                next = spot.behind();
+                next = next.max(spot.behind());
             }
             let part = |node, kept| Part { node, kept, spot, next, chain: None };
             // A value of its own, in the next register.
-            let value = |node| Part { node, kept: Kept::Whole, spot: Spot::new(next, spot.stands), next: next + 1, chain: None };
+            let value_at = |node, at| Part { node, kept: Kept::Whole, spot: Spot::new(at, spot.stands), next: at + 1, chain: None };
+            let value = |node| value_at(node, next);
             match self.plan.nodes[node.index()] {
                 Node::Test(op) => self.test(op, kept, spot, next),
                 Node::Value { value, .. } => self.give(value, spot),
@@ -404,10 +439,13 @@ impl Count<'_, '_> {
                 }
                 Node::Select(test, first, second) => {
                     let whole = part(node, Kept::Whole);
-                    // `if a then 1 else c` is written as `a and 1 or c`.
-                    let into = spot.into == Into::Variable && self.is_true(first);
-                    let next = whole.next + self.denied(test, first, second).max(usize::from(into));
-                    self.parts.push(Part { node: test, kept: Kept::Nothing, next, ..whole });
+                    self.parts.push(match joined {
+                        Some(Joined { denied: Some(of), one, .. }) => value_at(of, next + usize::from(one)),
+                        joined => {
+                            let next = next + joined.map_or(0, |joined| joined.more);
+                            Part { node: test, kept: Kept::Nothing, next, ..whole }
+                        }
+                    });
                     self.parts.extend([first, second].map(|node| Part { node, ..whole }));
                 }
             }

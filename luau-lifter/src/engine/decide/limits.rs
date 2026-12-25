@@ -390,6 +390,11 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
         };
         cover(first, last, range.parent);
     }
+    // `if a and b then break end` has no arm: it is over with its last test.
+    for (at, _) in plan.ends.iter().enumerate().filter(|(_, end)| matches!(end, End::Leave { .. } | End::Idle(_))) {
+        let last = plan.ends[at + 1..].iter().take_while(|end| **end == End::Operand).count() + at;
+        cover(end(BlockId(at as u32)), end(BlockId(last as u32)), ranges.of[at]);
+    }
     // No block ends in the condition of a `repeat`, which sees all of the body.
     for lasting in &plan.loops {
         let LoopKind::Repeat { from, .. } = lasting.kind else { continue };

@@ -4,7 +4,8 @@
 //!
 //! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls` and
 //! `crowded_restored` with `-g0`, `crowded_loops`, `crowded_blocks`,
-//! `crowded_registers`, `crowded_exactly` and `crowded_nested` with `-O1 -g0`,
+//! `crowded_registers`, `crowded_exactly`, `crowded_nested`, `crowded_leaving` and
+//! `refused/crowded_beside` with `-O1 -g0`,
 //! `crowded_together` with `-O1 -g1`.
 //! `crowded_restored` went through `scripts/roblox_opcodes.py`.
 
@@ -98,7 +99,7 @@ fn registers_beside_the_parameters_and_in_loops() {
 fn registers_are_counted_as_luau_gives_them_out() {
     let source = decompile(include_bytes!("fixtures/crowded_exactly.luaubc"));
     let expected = [
-        0, 1, 2, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 2, 2, 1, 3, 2, 1, 1, 1, 3, 1, 1, 3, 1, 1, 1, 1, 2, 1, 1, 1, 3, 2, 3, 2,
+        2, 1, 2, 1, 1, 1, 2, 2, 1, 1, 1, 1, 1, 2, 2, 1, 3, 2, 1, 1, 1, 3, 1, 1, 3, 1, 0, 0, 1, 2, 1, 1, 1, 3, 2, 3, 2,
         3, 0, 0, 0, 0,
     ];
     assert_eq!(blocks(&source), expected, "{source}");
@@ -111,6 +112,22 @@ fn variables_declared_together_have_their_registers_first() {
     let source = decompile(include_bytes!("fixtures/crowded_together.luaubc"));
     assert_eq!(blocks(&format!("\n{source}")), [2, 0, 2, 0, 2, 0], "{source}");
     assert_eq!(source.matches("local item, sum = ").count(), 2, "{source}");
+}
+
+/// A `do` around the variable of the first question ended with that question for the
+/// count, and with the whole `if` in the text: Luau refused it. No block is needed.
+#[test]
+fn what_an_if_that_only_leaves_asks_first_is_there_for_the_second() {
+    let source = decompile(include_bytes!("fixtures/crowded_leaving.luaubc"));
+    assert_eq!(blocks(&source), [0, 0], "{source}");
+}
+
+/// What has no room is refused. This one came out as text that Luau refuses.
+#[test]
+fn what_is_worked_out_beside_its_variable_takes_a_register() {
+    let bytecode = include_bytes!("fixtures/refused/crowded_beside.luaubc");
+    let refused = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default());
+    assert!(refused.is_err_and(|why| why.contains("more variables at once than Luau has room for")));
 }
 
 /// The constants a call passes on have registers when it is put back, and none in
