@@ -30,6 +30,9 @@ use std::{fmt::Write, ops::Range};
 const SMALLEST: u32 = 12;
 /// So many tokens of other functions of the same file have to be there...
 const AROUND: u32 = 40;
+/// ...and so many beyond the [`SMALLEST`] first of each, or a third of the script has
+/// to be a third of the file: short helpers are alike everywhere...
+const BEYOND: u32 = 30;
 /// ...or so many in all if the script has the functions of that file and no others.
 const WHOLE: u32 = 20;
 /// So many names are listed, and so many libraries.
@@ -469,13 +472,18 @@ pub(in crate::engine) fn recognize(
     script.dedup();
     let is_script = |file: &[(u32, usize, u32)]| {
         let has = |function: &usize| file.iter().any(|weight| weight.1 == *function);
-        // The one more is the chunk of the file.
-        !script.is_empty() && script.iter().all(has) && table.size(file[0].0) <= script.len() + 1
+        // The chunk says something in both or in none.
+        let chunk = usize::from(large.first() == Some(&0));
+        !script.is_empty() && script.iter().all(has) && table.size(file[0].0) == script.len() + chunk
     };
     // A file counts if one of its functions has enough of the others beside it.
     let total = |file: &[(u32, usize, u32)]| {
         let (all, least) = file.iter().fold((0, u32::MAX), |(all, least), weight| (all + weight.2, least.min(weight.2)));
-        (file[0].0, if all - least >= AROUND || all >= WHOLE && is_script(file) { all } else { 0 })
+        let others = all - least;
+        let long = others >= BEYOND + SMALLEST * (file.len() as u32 - 1);
+        let third = || 3 * file.len() >= large.len().max(table.size(file[0].0));
+        let around = others >= AROUND && (long || third());
+        (file[0].0, if around || all >= WHOLE && is_script(file) { all } else { 0 })
     };
     let totals: Vec<(u32, u32)> = weights.chunk_by(|a, b| a.0 == b.0).map(total).collect();
     let total = |other: usize| totals[totals.partition_point(|total| total.0 < table.file(other))].1;

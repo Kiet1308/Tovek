@@ -101,10 +101,13 @@ had recorded them, so nothing behind it knows of the table but the reports and t
 at the top.
 
 A function alone says little, small ones are alike by chance. So it counts if 40 tokens of
-other functions of its file are in the script too, or if the script is that file: the same
-functions and no others, 20 tokens or more. What its main chunk does is no matter there: it
-says where a game keeps the other modules. Libraries of many small modules (Freeze, Sift,
-Vide) are told by the second rule.
+other functions of its file are in the script too. Helpers of a few lines like `keys` and
+`merge` are the same everywhere: if the others say less than 30 tokens beyond the first
+twelve of each, they have to be a third of the script and a third of the file. A function
+also counts if the script is that file: the same functions and no others, 20 tokens or
+more. What its main chunk does is no matter there, since it says where a game keeps the
+other modules, but both have one of twelve tokens or more, or none. Libraries of many small
+modules (Freeze, Sift, Vide) are told by that rule.
 
 Most scripts hold none of it and should not pay for it. So first come the functions whose
 name the table knows, and those without a name only if none of these is large enough to

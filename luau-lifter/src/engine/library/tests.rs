@@ -1,6 +1,7 @@
-//! `library_of_mine`, `library_small`, `library_copied`, `library_unnamed` and
-//! `library_folder` are made a table of; the others are scripts that may hold
-//! some of them, compiled another way: `luau-compile --binary -O1 -g1`.
+//! `library_of_mine`, `library_small`, `library_short`, `library_copied`,
+//! `library_unnamed` and `library_folder` are made a table of; the others are
+//! scripts that may hold some of them, compiled another way: `luau-compile
+//! --binary -O1 -g1`.
 
 use super::{Table, table};
 use crate::engine::{
@@ -62,6 +63,16 @@ fn one_function_alone_says_nothing() {
     assert_eq!(rows(ALONE).iter().filter(|row| !table.same(row.key).is_empty()).count(), 1);
 }
 
+/// Three helpers of a few lines are in many scripts. They tell only where they
+/// are much of the script and much of the file.
+#[test]
+fn short_helpers_among_others_say_nothing() {
+    let short: &[u8] = include_bytes!("../../../tests/fixtures/library_short.luaubc");
+    let beside: &[u8] = include_bytes!("../../../tests/fixtures/library_short_beside.luaubc");
+    let told = |script, library| source(script, &made(&[("maps", library)])).contains("same as in maps ");
+    assert!(told(short, short) && !told(beside, short) && !told(short, beside));
+}
+
 /// But a module of one function is all of a file, wherever the game keeps it.
 #[test]
 fn a_script_that_is_one_whole_file_is_told() {
@@ -71,6 +82,10 @@ fn a_script_that_is_one_whole_file_is_told() {
     let heading = "-- 1 of 2 functions is the same as in crates 1.0 (me/crates, MIT) and takes its names from there; others: the main chunk\n";
     assert!(text.starts_with(heading) && text.contains("function spread(crates, gap, ...)\n\tlocal places = { ... }\n"), "{text}");
     let text = source(beside, &table);
+    assert!(!text.contains("same as") && !text.contains("places"), "{text}");
+    // The file loads another module, and this script does not.
+    let bare: &[u8] = include_bytes!("../../../tests/fixtures/library_small_bare.luaubc");
+    let text = source(bare, &table);
     assert!(!text.contains("same as") && !text.contains("places"), "{text}");
 }
 
