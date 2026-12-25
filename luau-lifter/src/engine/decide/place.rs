@@ -51,7 +51,6 @@ impl Walk<'_, '_> {
         let made = ir.op(maker).block;
         let pending = self.is_pending(end);
         let told = self.operands.of[value.index()].told;
-        let framed = framed(ir, reader, value);
         // Nearly all are read by an operation right behind them, for which only
         // the registers and lines matter.
         let close = told & CLOSE != 0 && depth < DEEP && self.style != Style::Plain;
@@ -59,7 +58,7 @@ impl Walk<'_, '_> {
             if told & FRESH != 0 && self.reads_badly(maker, reader, value) {
                 return None;
             }
-            if pending || framed {
+            if pending || framed(ir, reader, value) {
                 return (self.program.is_exact(ir.proto()) || !self.is_receiver(maker, reader, value)).then_some(true);
             }
         } else if let Some(stands) = self.apart(end, from, maker, value, depth) {
@@ -85,6 +84,7 @@ impl Walk<'_, '_> {
                 return Some(false);
             }
         }
+        let framed = !close && framed(ir, reader, value);
         let mut evidence = self.frame(value, reader, framed);
         // `x = f()` moves the result down to `x`. A function that was copied
         // moves what it returns as well: `t.Name = f()` needs no name for it.
@@ -122,6 +122,27 @@ impl Walk<'_, '_> {
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
+    }
+
+    /// The same for what is [`EASY`](super::operands::EASY) as well as close, and
+    /// neither pending nor framed, if the registers and the lines tell at once.
+    #[inline(always)]
+    pub(super) fn stands_easily(&self, maker: OpId, reader: OpId, value: ValueId) -> Option<bool> {
+        let ir = self.ir;
+        if self.program.is_exact(ir.proto()) {
+            return Some(true);
+        }
+        match self.frame(value, reader, false) {
+            // It might be a snapshot.
+            _ if !ir.held.is_empty() => None,
+            Frame::Operand => Some(true),
+            Frame::Variable => None,
+            Frame::Open => {
+                let (line, below) = (ir.line(maker), ir.line(reader));
+                let above = line != 0 && below != 0 && line < below;
+                (!above && !ir.lines.is_empty()).then_some(false)
+            }
+        }
     }
 
     /// The same for what is no operand of an operation in its own block: copies,

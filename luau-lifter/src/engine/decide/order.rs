@@ -119,12 +119,6 @@ struct Taken {
     depth: u8,
 }
 
-impl Taken {
-    fn with(self, part: &Whole) -> Self {
-        Self { first: self.first.min(part.first), depth: self.depth.max(part.depth) }
-    }
-}
-
 impl Whole {
     fn nothing(means: ValueId) -> Self {
         Self { first: OpId::NONE, last: OpId(0), means, depth: 0, certain: false }
@@ -323,32 +317,44 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
     }
 
-    /// Go over the operations of which registers alone tell that they are operands
-    /// of others right behind them: most there are. Gives the first other one.
+    /// Go over the operations of which registers and lines alone tell that they are
+    /// operands of others right behind them: most there are. Gives the first other one.
     fn easy(&mut self, mut id: OpId) -> OpId {
         let ir = self.ir;
         // The last operation of a function is no operand.
         while self.plan.acts[id.index()] == Act::Place {
             let op = ir.op(id);
-            let value = op.writes.start as usize;
+            let value = ValueId(op.writes.start);
             if op.writes.len() != 1 || self.shares && op.reads.len() > 1 {
                 break;
             }
-            let told = self.operands.of[value].told;
-            let reader = self.operands.of[value].reader;
-            if told & (CLOSE | EASY) != CLOSE | EASY
-                || self.certain <= id && !framed(ir, reader, ValueId(op.writes.start))
-            {
+            let Reading { told, reader, .. } = self.operands.of[value.index()];
+            if told & (CLOSE | EASY) != CLOSE | EASY {
                 break;
             }
-            let mut taken = Taken { first: id, depth: 0 };
-            if op.reads.range().rev().any(|at| self.take_last(at, &mut taken).is_none()) || taken.depth >= DEEP {
+            let mut certain = self.certain > id || framed(ir, reader, value);
+            let mut deep = DEEP;
+            if !certain {
+                // As a step by itself has it: see [`Self::value`].
+                if self.is_inside(op.block) || self.is_bound(id) {
+                    break;
+                }
+                certain = if id < self.decided {
+                    self.order.whole[value.index()].certain
+                } else if let Some(certain) = self.stands_easily(id, reader, value) {
+                    certain
+                } else {
+                    break;
+                };
+                deep -= 1;
+            }
+            let Some(Taken { first, depth }) = self.take(op.reads.range(), Taken { first: id, depth: 0 }) else { break };
+            if depth >= deep {
                 break;
             }
-            let Taken { first, depth } = taken;
-            self.order.whole[value] =
-                Whole { first, last: id, means: ValueId(op.writes.start), depth: depth + 1, certain: true };
-            self.certain = self.certain.max(reader);
+            self.order.whole[value.index()] = Whole { first, last: id, means: value, depth: depth + 1, certain };
+            let last = if certain { &mut self.certain } else { &mut self.farthest };
+            *last = reader.max(*last);
             id.0 += 1;
         }
         self.farthest = self.farthest.max(self.certain);
@@ -505,9 +511,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         let mut from = reads.start;
         match act {
             Act::Entry(literal) => {
-                for at in (from + 1..reads.end).rev() {
-                    self.take_last(at, &mut taken)?;
-                }
+                taken = self.take(from + 1..reads.end, taken)?;
                 self.plan.reads[from] = ir.reads[from];
                 let table = &mut self.order.whole[ir.reads[from].index()];
                 if table.last >= taken.first {
@@ -545,12 +549,10 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
         }
         if late {
-            self.take_last(from, &mut taken)?;
+            taken = self.take(from..from + 1, taken)?;
             from += 1;
         }
-        for at in (from..reads.end).rev() {
-            self.take_last(at, &mut taken)?;
-        }
+        taken = self.take(from..reads.end, taken)?;
         taken.depth = taken.depth.saturating_add(1);
         Some(taken)
     }
@@ -583,21 +585,27 @@ impl<'x, 'a> Walk<'x, 'a> {
         frame(self.ir, id).is_some() || !matches!(op.form, Form::Plain | Form::Boolean(_)) || op.code == LOP_RETURN
     }
 
-    /// Take an operand that is a variable, or was made before all that is
-    /// evaluated behind it.
-    fn take_last(&mut self, at: usize, taken: &mut Taken) -> Option<()> {
-        let read = self.ir.reads[at];
-        self.plan.reads[at] = if self.plan.variable[read.index()].known() {
-            if self.variables.copies_directly() { self.operand(read).0 } else { read }
-        } else {
-            let whole = &self.order.whole[read.index()];
-            if whole.last >= taken.first {
-                return None;
-            }
-            *taken = taken.with(whole);
-            whole.means
-        };
-        Some(())
+    /// Take some operands, each of which has to be a variable, or made before all
+    /// that is evaluated behind it.
+    #[inline(always)]
+    fn take(&mut self, places: std::ops::Range<usize>, taken: Taken) -> Option<Taken> {
+        let Taken { mut first, mut depth } = taken;
+        let direct = self.variables.copies_directly();
+        let (reads, whole) = (&self.ir.reads[..], &self.order.whole[..]);
+        for at in places.rev() {
+            let read = reads[at];
+            self.plan.reads[at] = if self.plan.variable[read.index()].known() {
+                if direct { self.operand(read).0 } else { read }
+            } else {
+                let part = &whole[read.index()];
+                if part.last >= first {
+                    return None;
+                }
+                (first, depth) = (first.min(part.first), depth.max(part.depth));
+                part.means
+            };
+        }
+        Some(Taken { first, depth })
     }
 
     fn look_through(&mut self, reads: std::ops::Range<usize>) {
@@ -680,7 +688,7 @@ impl<'x, 'a> Walk<'x, 'a> {
             }
             last = made;
             let copied = in_frame && ir.copies_operand(id, index) || act == Act::Forward;
-            self.take(id, index, copied, &mut all, &mut late)?;
+            self.follow(id, index, copied, &mut all, &mut late)?;
         }
         if op.consumes.known() {
             let producer = ir.packs[op.consumes.index()].producer;
@@ -708,7 +716,7 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Evaluate an operand behind what is there. `late` is the first read of a
     /// variable that the operation makes itself, behind all its operands.
-    fn take(
+    fn follow(
         &mut self,
         id: OpId,
         index: usize,
@@ -762,7 +770,7 @@ impl<'x, 'a> Walk<'x, 'a> {
         for at in stores.range() {
             let store = self.plan.stores[at];
             for index in 0..if Multiple::makes(ir, store) { 0 } else { ir.op(store).reads.len() - 1 } {
-                self.take(store, index, false, &mut all, &mut { nobody })?;
+                self.follow(store, index, false, &mut all, &mut { nobody })?;
             }
         }
         if call.known() {
@@ -779,7 +787,7 @@ impl<'x, 'a> Walk<'x, 'a> {
                 all.include(&self.after(&all, From::Op(store))?);
             } else {
                 // A field gets a variable when it is stored.
-                self.take(store, op.reads.len() - 1, !op.writes.is_empty(), &mut all, &mut { nobody })?;
+                self.follow(store, op.reads.len() - 1, !op.writes.is_empty(), &mut all, &mut { nobody })?;
             }
             if !call.known() && self.plan.stores_early(ir, &self.plan.stores[stores.range()], at - stores.start as usize) {
                 all.event(2 * store.0 + 1);
