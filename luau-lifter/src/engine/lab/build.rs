@@ -14,7 +14,7 @@ use std::{
     time::Instant,
 };
 
-thread_local! { static WORK: RefCell<Workspace> = RefCell::default(); }
+thread_local! { static WORK: RefCell<Option<Workspace>> = RefCell::default(); }
 
 static TIME: AtomicU64 = AtomicU64::new(0);
 
@@ -63,9 +63,9 @@ pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {
             facts = super::super::program::facts(&chunk).map_err(|refused| format!("SETTLED {}", refused.message))?;
         }
         // What a panic leaves behind is no good for the next file.
-        let mut work = WORK.take();
+        let mut work = WORK.take().unwrap_or_default();
         let done = run::in_order(&mut chunk, facts, |chunk, facts, left| run::source(chunk, facts, left, &settings, &mut work));
-        WORK.set(work);
+        WORK.set(Some(work));
         TIME.fetch_add(start.elapsed().as_nanos() as u64, Relaxed);
         done.map(|(text, _)| text).map_err(refusal)
     }))
