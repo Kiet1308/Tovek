@@ -132,7 +132,7 @@ pub(super) fn print(text: &str) {
 pub(super) struct Done {
     pub outcome: Outcome,
     /// Its analysis, or why one that went well has none.
-    pub entry: Option<AnalysisManifestEntry>,
+    pub entry: Option<Box<AnalysisManifestEntry>>,
     pub unavailable: Option<AnalysisUnavailable>,
     /// Its source, in a run with analysis.
     pub record: Option<GeneratedSourceRecord>,
@@ -180,7 +180,7 @@ pub(super) struct AnalysisManifestEntry {
     pub status: luau_lifter::upvalue_analysis::AnalysisStatus,
     pub function_count: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub volt_export: Option<VoltExportMetadata>,
+    pub volt_export: Option<Box<VoltExportMetadata>>,
 }
 
 /// Size the global rayon pool once, before the first parallel call, with the
@@ -296,7 +296,7 @@ pub(super) fn script(
     let (mut entry, mut unavailable) = (None, None);
     if let Some(root) = run.analysis {
         match upvalue_analysis.map(|analysis| write_analysis_sidecar(root, work, run, key, bytecode, &source, &analysis)) {
-            Some(Ok(written)) => entry = Some(written),
+            Some(Ok(written)) => entry = Some(Box::new(written)),
             Some(Err(error)) => return Done { record, ..Done::failed(format!("analysis sidecar: {error}")) },
             None => {
                 unavailable = Some(AnalysisUnavailable {
@@ -450,7 +450,7 @@ fn write_analysis_sidecar(
         tovek_version: env!("CARGO_PKG_VERSION"),
         decompile_option_bits: run.options.bits(),
         encode_key: (key != run.key).then_some(key),
-        volt_export: work.volt_export.as_ref(),
+        volt_export: work.volt_export.as_deref(),
         analysis,
     };
     let mut json = serde_json::to_vec(&sidecar).map_err(|error| error.to_string())?;

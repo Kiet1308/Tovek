@@ -241,9 +241,7 @@ pub fn run_with_cache(
         if let Some(source_record) = done.record {
             generated_sources.push(source_record);
         }
-        if let Some(entry) = done.entry {
-            entries.push(entry);
-        }
+        entries.extend(done.entry.map(|entry| *entry));
         if let Some(analysis_unavailable) = done.unavailable {
             unavailable += 1;
             diagnostics.push(FolderDiagnostic {

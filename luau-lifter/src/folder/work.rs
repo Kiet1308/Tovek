@@ -32,7 +32,8 @@ pub(super) struct Work {
     /// Path relative to OUT, using the selected output extension.
     pub source_rel: String,
     pub kind: WorkKind,
-    pub volt_export: Option<VoltExportMetadata>,
+    /// In a box, since most scripts have none and there may be many.
+    pub volt_export: Option<Box<VoltExportMetadata>>,
     /// The number of the game it is of: see [`super::games`].
     pub game: usize,
 }
@@ -665,7 +666,7 @@ pub(super) fn build_work_from_export_manifest(
                 rel: relative.replace('\\', "/"),
                 source_rel: source_rel_path.to_string_lossy().replace('\\', "/"),
                 kind,
-                volt_export: Some(script),
+                volt_export: Some(Box::new(script)),
                 game: 0,
             },
             canonical_output_key,
