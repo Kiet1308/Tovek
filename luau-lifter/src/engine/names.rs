@@ -162,7 +162,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     };
     let of = speller.texts(&mut new);
     // One above the index, as the tree wants it.
-    for (local, name) in types.parameters {
+    for (local, name) in types.variables {
         tree.locals[local.index()].annotation = speller.text(name, &mut new).0 + 1;
     }
     for (function, name) in types.results {

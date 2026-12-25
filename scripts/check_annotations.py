@@ -3,7 +3,9 @@
 
 A type that is written may tell a reader something and must not tell the
 compiler anything: at -O2 Luau turns `2 * x` round once it knows that `x` is a
-number, and an object with a `__mul` of its own would notice.
+number, and an object with a `__mul` of its own would notice. Only `any` is there
+for the compiler: Luau goes by what a variable is declared with, and that keeps it
+from guessing. It stays in both.
 
 Takes the output folders `semantic_roundtrip.py --keep` leaves, whose names say
 at which -O and -g the input was compiled: `NAME__O2g0.luau`.
@@ -25,7 +27,7 @@ def annotations(node):
     """Where each type of a parameter or a result ends, and where it begins at the latest."""
     if isinstance(node, dict):
         for key in ("luauType", "returnAnnotation"):
-            if isinstance(node.get(key), dict):
+            if isinstance(node.get(key), dict) and node[key].get("name") != "any":
                 yield tuple(tuple(map(int, at.split(","))) for at in node[key]["location"].split(" - "))
         node = list(node.values())
     if isinstance(node, list):
@@ -76,6 +78,9 @@ def main() -> int:
         wrong.write_text("return function(x: number) return 2 * x end", encoding="utf-8")
         if check(args, wrong, 2, 0) != (1, True):
             raise SystemExit("a type that changes the code is not noticed")
+        wrong.write_text("return function(f) local x: any = 1 x = f() return 2 * x end", encoding="utf-8")
+        if check(args, wrong, 2, 0) != (0, False):
+            raise SystemExit("`any` is taken for a type")
 
     level = re.compile(r"__O(\d)(?:g(\d))?$")
     sources = [(path, *map(int, (found[1], found[2] or 1))) for root in args.outputs for path in sorted(root.rglob("*.luau"))

@@ -49,6 +49,16 @@ function M.padded(p, q)
 	return string.rep(" ", q or 2) .. (p or "nothing")
 end
 
+-- Luau goes by what a variable is declared with. For `(1 or 2)` it knows of no
+-- number, for the `1` that comes to it does.
+function M.begins(p, replaced)
+	local kept = (1 or 2)
+	if replaced then
+		kept = p
+	end
+	return 2 * kept, 2 + kept
+end
+
 local function isWhole(p)
 	local text = M.kind(p)
 	return text == "number" and p % 1 == 0
@@ -67,6 +77,9 @@ print(M.shout("hey"))
 print(M.pick("first"), M.pick("second"), M.pick("third"))
 print(M.padded("a", 4), M.padded("b"), M.padded())
 print(isWhole(3), isWhole(2.5), isWhole("text"))
+print(M.begins(5), M.begins(5, true))
+print(M.begins(object, true))
+print((select(2, pcall(M.begins, nil, true)):gsub("^.-:%d+: ", "")))
 
 local keys = setmetatable({}, {
 	__index = function(_, p)

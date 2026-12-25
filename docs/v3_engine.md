@@ -94,7 +94,9 @@ In `build`, on the finished statements:
 * **Recorded types** (`types.rs`). Native code records the types of its variables: what the
   source said, and what the compiler works out by itself. The first is written where the
   value does not tell it, `local size: vector = p.size`; the second is wrong for some
-  fields and is left out.
+  fields and is left out. One type is written for the compiler alone (`names/types.rs`):
+  Luau takes a variable that begins as a number for one and turns `2 * x` round, as an
+  object in `x` or an error may tell. `local x: any = 1` keeps it as the bytecode has it.
 
 ## Public libraries
 
@@ -249,7 +251,7 @@ What finds mistakes nobody thought of, in the order of what they cost:
 |---|---|
 | `scripts/semantic_roundtrip.py` | Runs each program in `docs/failure_fixtures/semantic_roundtrip` before and after, at `-O0` to `-O2`, any `-g`, as version 9 (public Luau) or 14 (Roblox); `--newest`: by the newest Luau with all its features on. |
 | `scripts/check_deep_review.py` | The same for programs with a driver around them, and for patched bytecode that has to be refused. |
-| `scripts/check_annotations.py` | Compiles the outputs of the first with and without the types they carry: the code has to be the same. |
+| `scripts/check_annotations.py` | Compiles the outputs of the first with and without the types they carry, but for `any`: the code has to be the same. |
 | `scripts/mock_sources.py`, `scripts/mock_world` | Runs a script and its output in a made-up Roblox and compares every call, store and error in order. Works for any script, also for one that prints nothing. |
 | `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. `--crowded`: functions with almost too many registers or variables for Luau. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
 | `scripts/public_source_roundtrip.py` | 1,383 pinned builds of open source modules: all of them decompile, parse and compile, and what was once proven equal stays so ([source-validation.md](engine-v3/source-validation.md)). |

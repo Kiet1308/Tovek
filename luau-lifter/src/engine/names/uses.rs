@@ -276,6 +276,8 @@ pub(super) struct Census {
     returns: Vec<(u32, List)>,
     /// When each counting loop starts.
     pub counters: Vec<u32>,
+    /// `2 * x` and `2 + x`: a number stands first.
+    pub first: Vec<Id>,
     /// What is stored from the first time on and before the second is not there
     /// from the second to the third: one arm of an `if` does not see another, and
     /// nothing sees what was stored before a `return`. By the second time.
@@ -328,6 +330,7 @@ impl Census {
         self.defined.clear();
         self.returns.clear();
         self.counters.clear();
+        self.first.clear();
         self.apart.clear();
         self.vectors = false;
         self.outside = false;
@@ -995,6 +998,8 @@ impl Walk<'_> {
                 if matches!(op, Binary::Equal | Binary::NotEqual) {
                     self.type_test(left, right);
                     self.type_test(right, left);
+                } else if matches!(op, Binary::Add | Binary::Mul) && matches!(self.tree.expr(left), Expr::Number(_)) {
+                    self.out.first.push(id);
                 }
                 let left = self.leaf(left, Use::new(Kind::Operand, id));
                 let right = self.leaf(right, Use { slot: 1, ..Use::new(Kind::Operand, id) });
