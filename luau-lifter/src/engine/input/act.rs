@@ -45,8 +45,8 @@ impl<'a> Value<'a> {
             Constant::Boolean(value) => Self::Boolean(value),
             Constant::Number(value) => Self::Number(value.to_bits()),
             Constant::String(name) => Self::Text(chunk.string_table.get(name.checked_sub(1)?)?),
-            Constant::Vector(x, y, z, w) => Self::Vector([x, y, z, w].map(|part| f64::from(part).to_bits())),
-            Constant::VectorD(x, y, z, w) => Self::Vector([x, y, z, w].map(f64::to_bits)),
+            Constant::Vector(ref parts) => Self::Vector(parts.map(|part| f64::from(part).to_bits())),
+            Constant::VectorD(ref parts) => Self::Vector(parts.map(f64::to_bits)),
             _ => return None,
         })
     }
@@ -210,12 +210,12 @@ impl<'a> Act<'a> {
                 let value = |at: usize| Value::of(chunk, function.constants.get(at));
                 match function.constants.get(word.d() as usize)? {
                     Constant::Table(keys) => {
-                        for &key in keys {
+                        for &key in keys.iter() {
                             act.detail.extend([value(key)?, Value::Itself]);
                         }
                     }
                     Constant::TableWithConstants(fields) => {
-                        for &(key, held) in fields {
+                        for &(key, held) in fields.iter() {
                             act.detail.push(value(key)?);
                             act.detail.push(if held < 0 { Value::Itself } else { value(held as usize)? });
                         }

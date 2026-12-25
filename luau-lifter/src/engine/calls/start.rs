@@ -67,8 +67,8 @@ pub(super) fn likeness(function: &Function, marks: &[u64]) -> u64 {
         Constant::TableWithConstants(pairs) => {
             pairs.iter().fold(mix(all, 10), |all, &(key, value)| mix(mix(all, key as u64), value as u64))
         }
-        Constant::Vector(x, y, z, w) => [x, y, z, w].iter().fold(mix(all, 11), |all, part| mix(all, part.to_bits().into())),
-        Constant::VectorD(x, y, z, w) => [x, y, z, w].iter().fold(mix(all, 12), |all, part| mix(all, part.to_bits())),
+        Constant::Vector(parts) => parts.iter().fold(mix(all, 11), |all, part| mix(all, part.to_bits().into())),
+        Constant::VectorD(parts) => parts.iter().fold(mix(all, 12), |all, part| mix(all, part.to_bits())),
         scalar => mix(all, of_constant(Pool::constant(scalar))),
     };
     let mut all = mix(function.instructions.len() as u64, u64::from(function.num_parameters));

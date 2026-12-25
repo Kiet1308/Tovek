@@ -17,8 +17,8 @@ pub(super) fn number(constant: &Constant) -> bool {
     let single = |value: f32| !value.is_nan() || value.to_bits() << 1 == 0x7fc0_0000 << 1;
     match *constant {
         Constant::Number(value) => double(value),
-        Constant::VectorD(x, y, z, _) => double(x) && double(y) && double(z),
-        Constant::Vector(x, y, z, _) => single(x) && single(y) && single(z),
+        Constant::VectorD(ref parts) => parts[..3].iter().all(|&part| double(part)),
+        Constant::Vector(ref parts) => parts[..3].iter().all(|&part| single(part)),
         _ => true,
     }
 }

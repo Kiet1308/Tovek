@@ -49,14 +49,14 @@ fn refuses_what_the_vm_takes_for_granted() {
     refused(&chunk(vec![bc(LOP_NEWTABLE, 0, 0, 0).with_aux(1 << 27), bc(LOP_NOP, 0, 0, 0), ret()], vec![]), "table size");
     refused(&chunk(vec![ret()], vec![Constant::String(0)]), "string index");
     refused(&chunk(vec![bc(LOP_ADDK, 0, 0, 0), ret()], vec![Constant::String(1)]), "number constant");
-    let template = |pairs| vec![Constant::String(1), Constant::String(1), Constant::Number(1.0), Constant::TableWithConstants(pairs)];
+    let template = |pairs| vec![Constant::String(1), Constant::String(1), Constant::Number(1.0), Constant::TableWithConstants(Box::new(pairs))];
     refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, -1), (1, 2)])), "a name twice");
     refused(&chunk(vec![ad(LOP_DUPTABLE, 0, 3, 0), ret()], template(vec![(0, 9)])), "not an earlier scalar");
 }
 
 #[test]
 fn refuses_nonliteral_constant_operands() {
-    assert!(check(vec![ad(LOP_LOADK, 0, 0, 0)], vec![Constant::Table(vec![])])
+    assert!(check(vec![ad(LOP_LOADK, 0, 0, 0)], vec![Constant::Table(Box::default())])
         .unwrap_err().contains("literal constant"));
     assert!(check(vec![bc(LOP_ADDK, 0, 1, 0)], vec![Constant::Import(0)])
         .unwrap_err().contains("number constant"));

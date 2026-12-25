@@ -126,8 +126,8 @@ impl Builder<'_, '_> {
             Some(&Constant::Nil) => return Expr::Nil,
             Some(&Constant::Boolean(value)) => return boolean(value),
             Some(&Constant::Integer(number)) => return Expr::Integer(number),
-            Some(&Constant::Vector(x, y, z, w)) => [wide(x), wide(y), wide(z), wide(w)],
-            Some(&Constant::VectorD(x, y, z, w)) => [x, y, z, w],
+            Some(Constant::Vector(parts)) => parts.map(wide),
+            Some(Constant::VectorD(parts)) => **parts,
             _ => {
                 self.fail(op, "a constant source cannot write");
                 return Expr::Nil;

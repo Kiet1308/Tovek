@@ -66,7 +66,7 @@ impl Builder<'_, '_> {
         match ir.constant(table) {
             Some(Constant::Table(keys)) => keys.iter().for_each(|&key| self.field(table, key, None)),
             Some(Constant::TableWithConstants(keys)) => {
-                for &(key, value) in keys {
+                for &(key, value) in keys.iter() {
                     self.field(table, key, usize::try_from(value).ok().and_then(|value| ir.constants.get(value)));
                 }
             }
