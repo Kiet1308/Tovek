@@ -10,7 +10,7 @@ mod threads;
 pub mod validate;
 mod work;
 
-use process::{AnalysisManifestEntry, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
+use process::{AnalysisManifestEntry, Buffers, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
 use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained,
     invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
@@ -183,7 +183,7 @@ pub fn run_with_cache(
 
     // Hash the bytes actually consumed by each worker, without a second read
     // or a race between hashing an input and later decompiling a changed file.
-    let corpus_sha256 = hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref()));
+    let corpus_sha256 = tool.as_ref().map(|_| hash_corpus_inputs(&work, outcomes.iter().map(|row| row.0.as_ref())));
 
     // All that is left to tell, at once.
     let (other_keys, helped) = (run.other_keys(), run.helped());
@@ -281,7 +281,7 @@ pub fn run_with_cache(
         }
     }
 
-    if let Some(tool) = tool {
+    if let (Some(tool), Some(corpus_sha256)) = (tool, corpus_sha256) {
         if let Err(error) = write_analysis_manifest(
             &analysis_root,
             output_extension,
@@ -359,10 +359,10 @@ struct Scripts {
 impl Scripts {
     fn read(work: &[Work], key: u8, game: bool, hashed: bool) -> Self {
         let bytes = std::sync::atomic::AtomicUsize::new(0);
-        let (kept, (prints, told)): (Vec<_>, (Vec<_>, Vec<_>)) = work.par_iter().map_init(Vec::new, |scratch, item| {
-            let script = Script::read(item, hashed, scratch);
+        let (kept, (prints, told)): (Vec<_>, (Vec<_>, Vec<_>)) = work.par_iter().map_init(Buffers::default, |buffers, item| {
+            let script = Script::read(item, hashed, buffers);
             let bytecode = script.bytecode.as_ref().ok();
-            let print = bytecode.map(|bytecode| fingerprint(bytecode));
+            let print = bytecode.map(|bytecode| fingerprint(item, bytecode));
             let told = bytecode.filter(|_| game).and_then(|bytecode| process::told(item, key, bytecode));
             let length = bytecode.map_or(0, Vec::len);
             let keep = bytes.fetch_add(length, std::sync::atomic::Ordering::Relaxed) + length <= KEPT_BYTES;
@@ -376,38 +376,38 @@ impl Scripts {
     /// One of them, for whoever needs it, and only one does.
     fn take(&self, work: &[Work], index: usize) -> Script {
         let kept = self.kept[index].lock().unwrap().take();
-        kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Vec::new()))
+        kept.unwrap_or_else(|| Script::read(&work[index], self.hashed, &mut Buffers::default()))
     }
 }
 
 /// So much bytecode is kept from the first look at the scripts to the second.
 const KEPT_BYTES: usize = 512 << 20;
 
+/// What a source depends on beside the bytecode.
+fn context(item: &Work) -> (bool, Option<String>) {
+    (item.kind == WorkKind::RawBytecode, luau_lifter::engine::script_module_hint(item.script()))
+}
+
 /// Only to put scripts together that may be the same.
-fn fingerprint(bytecode: &[u8]) -> (u64, usize) {
-    use std::hash::Hasher;
+fn fingerprint(item: &Work, bytecode: &[u8]) -> (u64, usize) {
+    use std::hash::{Hash, Hasher};
     let mut hasher = rustc_hash::FxHasher::default();
     hasher.write(bytecode);
+    context(item).hash(&mut hasher);
     (hasher.finish(), bytecode.len())
 }
 
-/// Work indices grouped by identical payload key and module hint, in input
-/// order. Unreadable inputs stay alone and fail in their own slot.
-fn duplicate_groups(work: &[Work], payloads: &[Option<(u64, usize)>]) -> Vec<Vec<usize>> {
-    let mut contexts = rustc_hash::FxHashMap::default();
+/// Work indices grouped by fingerprint and context, in input order. Unreadable
+/// inputs stay alone and fail in their own slot.
+fn duplicate_groups(work: &[Work], prints: &[Option<(u64, usize)>]) -> Vec<Vec<usize>> {
+    let mut known = rustc_hash::FxHashMap::with_capacity_and_hasher(work.len(), Default::default());
     let mut groups: Vec<Vec<usize>> = Vec::with_capacity(work.len());
-    for (index, (item, payload)) in work.iter().zip(payloads).enumerate() {
-        let Some(payload) = payload else {
-            groups.push(vec![index]);
-            continue;
-        };
-        let context = (*payload, item.kind == WorkKind::RawBytecode,
-            luau_lifter::engine::script_module_hint(item.script()));
-        let group = *contexts.entry(context).or_insert_with(|| {
-            groups.push(Vec::new());
-            groups.len() - 1
-        });
-        groups[group].push(index);
+    for (index, print) in prints.iter().enumerate() {
+        let group = print.map_or(groups.len(), |print| *known.entry(print).or_insert(groups.len()));
+        match groups.get_mut(group) {
+            Some(same) if context(&work[same[0]]) == context(&work[index]) => same.push(index),
+            _ => groups.push(vec![index]),
+        }
     }
     groups
 }

@@ -4,8 +4,9 @@
 #[cfg(test)]
 pub(super) mod tests;
 
-use super::{publish::sha256_hex, threads::everywhere};
+use super::{publish::sha256_hex, threads::{FILES, everywhere}};
 use crate::saved::ENDINGS;
+use rayon::prelude::*;
 use serde::{Deserialize, Deserializer, Serialize};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs::File;
@@ -184,8 +185,8 @@ pub(super) fn build_work_with_extension(
         })
         .collect::<Vec<_>>();
 
-    let work: Vec<Work> = files
-        .into_iter()
+    let work: Vec<Work> = FILES.install(|| files
+        .into_par_iter()
         .map(|rel_path| {
             let source_rel_path = rel_path.with_extension(output_extension);
             Work {
@@ -198,7 +199,7 @@ pub(super) fn build_work_with_extension(
                 volt_export: None,
             }
         })
-        .collect();
+        .collect());
     let work = reject_shared_outputs(work, &mut failures);
     failures.sort_by(|left, right| left.rel.cmp(&right.rel));
 
@@ -229,7 +230,7 @@ fn scripts_below(root: &Path) -> (Vec<PathBuf>, Vec<(PathBuf, std::io::Error)>) 
         folders
     });
     let (mut files, unread) = found.into_inner().unwrap();
-    files.sort_unstable();
+    FILES.install(|| files.par_sort_unstable());
     (files, unread)
 }
 
@@ -241,32 +242,24 @@ fn reject_shared_outputs(work: Vec<Work>, failures: &mut Vec<DiscoveryFailure>) 
     let destination = |work: &Work| {
         if cfg!(any(windows, target_os = "macos")) { work.source_rel.to_lowercase() } else { work.source_rel.clone() }
     };
-    let mut writers: HashMap<String, Vec<usize>> = HashMap::with_capacity(work.len());
-    for (index, item) in work.iter().enumerate() {
-        writers.entry(destination(item)).or_default().push(index);
+    let mut outputs: Vec<_> = work.par_iter().enumerate().map(|(index, item)| (destination(item), index)).collect();
+    outputs.par_sort_unstable();
+    let mut shared = HashSet::new();
+    for same in outputs.chunk_by(|left, right| left.0 == right.0).filter(|same| same.len() > 1) {
+        for &(_, index) in same {
+            let others: Vec<_> = same.iter().filter(|other| other.1 != index).map(|other| work[other.1].rel.as_str()).collect();
+            failures.push(DiscoveryFailure {
+                rel: work[index].rel.clone(),
+                code: "colliding_output_path",
+                message: format!("output {} is also written by {}", work[index].source_rel, others.join(", ")),
+            });
+            shared.insert(index);
+        }
     }
-    if writers.len() == work.len() {
+    if shared.is_empty() {
         return work;
     }
-    let shared: HashSet<usize> = writers.values().filter(|inputs| inputs.len() > 1).flatten().copied().collect();
-    for &index in &shared {
-        let others = writers[&destination(&work[index])]
-            .iter()
-            .filter(|&&other| other != index)
-            .map(|&other| work[other].rel.as_str())
-            .collect::<Vec<_>>()
-            .join(", ");
-        failures.push(DiscoveryFailure {
-            rel: work[index].rel.clone(),
-            code: "colliding_output_path",
-            message: format!("output {} is also written by {others}", work[index].source_rel),
-        });
-    }
-    work.into_iter()
-        .enumerate()
-        .filter(|(index, _)| !shared.contains(index))
-        .map(|(_, item)| item)
-        .collect()
+    work.into_iter().enumerate().filter(|(index, _)| !shared.contains(index)).map(|(_, item)| item).collect()
 }
 
 #[derive(Deserialize)]

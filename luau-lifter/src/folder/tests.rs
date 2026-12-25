@@ -56,7 +56,7 @@ fn write_manifest_of(
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
     let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None,
         game: None, helped: Default::default() };
-    let bytecode = match Script::read(work, false, &mut Vec::new()).bytecode {
+    let bytecode = match Script::read(work, false, &mut Buffers::default()).bytecode {
         Ok(bytecode) => bytecode,
         Err(reason) => return Done::failed(reason),
     };

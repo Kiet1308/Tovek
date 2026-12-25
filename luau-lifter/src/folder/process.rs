@@ -17,7 +17,7 @@ use sha2::{Digest, Sha256};
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::path::Path;
 use std::sync::{Mutex, atomic::{AtomicUsize, Ordering}};
@@ -74,14 +74,36 @@ pub(super) struct Script {
     pub bytecode: Result<Vec<u8>, String>,
 }
 
+/// The text of a script and what [`saved::payload`] needs, kept for the next one.
+#[derive(Default)]
+pub(super) struct Buffers(Vec<u8>, Vec<u8>);
+
 impl Script {
-    pub fn read(work: &Work, hashed: bool, scratch: &mut Vec<u8>) -> Self {
-        match std::fs::read(&work.input) {
+    pub fn read(work: &Work, hashed: bool, Buffers(text, scratch): &mut Buffers) -> Self {
+        match read_file(&work.input, text) {
             Ok(text) => Self {
-                digest: hashed.then(|| (text.len() as u64, sha256_hex(&text))),
-                bytecode: decode(work, &text, scratch).map(Cow::into_owned),
+                digest: hashed.then(|| (text.len() as u64, sha256_hex(text))),
+                bytecode: decode(work, text, scratch).map(Cow::into_owned),
             },
             Err(error) => Self { digest: None, bytecode: Err(format!("read: {error}")) },
+        }
+    }
+}
+
+/// What is in a file, in `buffer`. `std::fs::read` asks for the size first, which
+/// takes longer than to read most scripts.
+fn read_file<'a>(path: &Path, buffer: &'a mut Vec<u8>) -> std::io::Result<&'a [u8]> {
+    let mut file = std::fs::File::open(path)?;
+    let mut end = 0;
+    loop {
+        if end == buffer.len() {
+            buffer.resize((2 * end).max(1 << 16), 0);
+        }
+        match file.read(&mut buffer[end..]) {
+            Ok(0) => return Ok(&buffer[..end]),
+            Ok(more) => end += more,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
         }
     }
 }
