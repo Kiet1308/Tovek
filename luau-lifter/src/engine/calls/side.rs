@@ -408,8 +408,14 @@ impl<'a> Side<'a> {
     /// The last operation that may have stored something else where a shared
     /// variable got this value.
     fn changed(&self, value: ValueId, at: At) -> Option<u32> {
-        let &Value { reg, definition, .. } = self.ir.value(value);
+        let &Value { reg, definition, reader, .. } = self.ir.value(value);
         let cell = self.cell(reg).filter(|cell| cell.stored)?;
+        // No variable is where a call has its function. The compiler puts it there
+        // for `x = helper()` if the helper returns that call, and then does the
+        // same for the call that is put back.
+        if reader.known() && self.ir.op(reader).code == LOP_CALL && self.ir.operands(reader)[0] == value {
+            return None;
+        }
         let made = match definition {
             Definition::Parameter => At { block: BlockId(0), upto: 0 },
             Definition::Result(op) => At { block: self.ir.op(op).block, upto: op.0 + 1 },

@@ -272,6 +272,16 @@ fn a_call_in_a_copy_stores_for_the_call_around_it() {
     assert!(source.contains("\n\t\treset() -- inferred equivalent call\n"), "{source}");
 }
 
+/// `state = read("b")` has the function that `read` calls in the register of
+/// `state` while the arguments are made. It is no variable a closure stores in:
+/// "an order no statements can have".
+#[test]
+fn a_function_waiting_in_a_shared_variable_is_still_that_function() {
+    let bytecode = include_bytes!("fixtures/result_in_a_shared_variable.luaubc");
+    let source = luau_lifter::Request::new(bytecode, 1).execute().unwrap().source;
+    assert!(source.contains("\nv = fn(\"b\") -- inferred equivalent call\nprint(success, v)"), "{source}");
+}
+
 /// `second` is `first` but for the `v` it changes in its loop: where the copy
 /// begins with the loop, the `v` of its start is no argument. Built with
 /// `luau-compile --binary -O2 -g0`.
