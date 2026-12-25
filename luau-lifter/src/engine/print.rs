@@ -35,7 +35,7 @@ const ONE_LINE: usize = 100;
 const GROUP: usize = 60;
 /// So many arguments that are single words stand on one line of up to that many
 /// columns, whatever the source had.
-const WORDS: u16 = 5;
+const WORDS: u32 = 5;
 const WORDS_WIDTH: usize = 80;
 
 /// Why a text cannot stand as it was tried.
@@ -162,6 +162,9 @@ struct Printer<'a, const SEEN: bool> {
     restored: u32,
     /// Comments in few words.
     brief: bool,
+    /// Strings with nothing to escape are taken for UTF-8: all of the text is
+    /// looked at in the end.
+    trusts: bool,
     events: Vec<(What, Range<usize>)>,
     // ---- scratch, used from the end
     work: Vec<Operand>,
@@ -184,11 +187,18 @@ pub(in crate::engine) fn print(
     limit: usize,
     work: &mut Workspace,
 ) -> Option<String> {
-    let mut printer = Printer::<false>::new(tree, names, strings, spelling, limit, std::mem::take(work));
-    printer.bytes = bytes;
-    printer.program().ok()?;
-    let (text, _) = printer.text(work);
-    Some(text)
+    let mut text = |trusts| {
+        let mut printer = Printer::<false>::new(tree, names, strings, spelling, limit, std::mem::take(work));
+        (printer.bytes, printer.trusts) = (bytes, trusts);
+        printer.program().ok()?;
+        Some(printer.text(work).0)
+    };
+    // Hardly any script has a string that looks like text and is none.
+    String::from_utf8(text(true)?).ok().or_else(|| text(false).map(proven))
+}
+
+fn proven(text: Vec<u8>) -> String {
+    String::from_utf8(text).expect("every string of the program is escaped")
 }
 
 /// [`print`], and where its parts stand, in the order they start. `brief`:
@@ -205,6 +215,7 @@ pub(in crate::engine) fn print_seen(
     printer.brief = brief;
     printer.program().ok()?;
     let (text, events) = printer.text(&mut Workspace::default());
+    let text = proven(text);
     let events = locate(&text, events);
     Some((text, events))
 }
@@ -348,6 +359,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
             opens: false,
             restored: 0,
             brief: false,
+            trusts: false,
             events: Vec::new(),
             work,
             chain,
@@ -384,10 +396,10 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     }
 
     /// The text and the events. Leaves the storage in `room`.
-    fn text(self, room: &mut Workspace) -> (String, Vec<(What, Range<usize>)>) {
+    fn text(self, room: &mut Workspace) -> (Vec<u8>, Vec<(What, Range<usize>)>) {
         let Self { work, chain, steps, rows, legal, source: Source { ends, .. }, .. } = self;
         *room = Workspace { work, chain, steps, rows, legal, ends };
-        (String::from_utf8(self.out).expect("every string of the program is escaped"), self.events)
+        (self.out, self.events)
     }
 
     // ---- writing

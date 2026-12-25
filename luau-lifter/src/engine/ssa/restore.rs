@@ -46,7 +46,7 @@ impl Builder<'_, '_> {
         let reads = self.ir.reads.len();
         let call = &self.ir.restored[at];
         let bad = || here.fault("a value no call can be given");
-        let made = |ir: &Ir, pc: Pc| ir.by_pc.get(pc.index()).map(|&op| *ir.op(op)).filter(|op| op.pc == pc && pc < here);
+        let made = |ir: &Ir, pc: Pc| ir.ops.get(ir.op_at(pc).index()).copied().filter(|op| op.pc == pc && pc < here);
         if let Callee::Made(pc) = call.callee {
             let closure = made(&self.ir, pc).filter(|op| op.closure.known() || call.member.is_some()).ok_or_else(bad)?;
             self.take(closure.writes.start);

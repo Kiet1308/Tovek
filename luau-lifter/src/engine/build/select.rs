@@ -380,7 +380,7 @@ pub(super) fn is_literal(tree: &Tree, id: Id) -> bool {
 pub(super) fn lines_in(tree: &Tree, id: Id) -> Lines {
     match tree.expr_lines.get(id.index()) {
         None => Lines::default(),
-        Some(lines) if !lines.reach.asks => lines.reach.lines(),
+        Some(lines) if !lines.reach.asks() => lines.reach.lines(),
         _ => {
             let mut lines = Lines::default();
             walk(tree, id, WALKED, |id| {

@@ -33,12 +33,8 @@ impl PartialEq for Const<'_> {
             (Self::String(a), Self::String(b)) => a == b,
             (Self::Integer(a), Self::Integer(b)) => a == b,
             (Self::Other(a), Self::Other(b)) => match (a, b) {
-                (&Constant::Vector(x, y, z, w), &Constant::Vector(a, b, c, d)) => {
-                    [x, y, z, w].map(f32::to_bits) == [a, b, c, d].map(f32::to_bits)
-                }
-                (&Constant::VectorD(x, y, z, w), &Constant::VectorD(a, b, c, d)) => {
-                    [x, y, z, w].map(f64::to_bits) == [a, b, c, d].map(f64::to_bits)
-                }
+                (Constant::Vector(a), Constant::Vector(b)) => a.map(f32::to_bits) == b.map(f32::to_bits),
+                (Constant::VectorD(a), Constant::VectorD(b)) => a.map(f64::to_bits) == b.map(f64::to_bits),
                 _ => false,
             },
             _ => false,
@@ -203,9 +199,9 @@ impl<'a> Pool<'a> {
     /// `.X` of a constant vector.
     fn field<'c>(&self, vector: Const<'c>, key: Const<'c>) -> Option<Const<'c>> {
         let (Const::Other(vector), Const::String(key)) = (vector, key) else { return None };
-        let parts = match *vector {
-            Constant::Vector(x, y, z, _) => [x, y, z].map(f64::from),
-            Constant::VectorD(x, y, z, _) => [x, y, z],
+        let parts = match vector {
+            Constant::Vector(parts) => parts.map(f64::from),
+            Constant::VectorD(parts) => **parts,
             _ => return None,
         };
         Some(Const::number(parts[self.axis(key)?]))

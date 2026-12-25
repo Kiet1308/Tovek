@@ -179,7 +179,7 @@ impl Builder<'_, '_> {
         let (home, pc) = (self.ir.proto(), self.ir.op(op).pc);
         let mut places = self.program.creations(child).skip_while(|made| made.home < home);
         let first = places.next().filter(|first| (first.home, first.pc < pc) == (home, true))?;
-        if self.ir.op(self.ir.by_pc[first.pc.index()]).code == LOP_NEWCLASS {
+        if self.ir.op(self.ir.op_at(first.pc)).code == LOP_NEWCLASS {
             // A method stays in its class.
             return None;
         }

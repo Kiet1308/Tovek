@@ -55,7 +55,7 @@ pub(in crate::engine::ssa) fn region(ir: &Ir<'_>, start: OpId, end: OpId) -> Opt
         }
         // Nor is `f { ... }` from the table it makes.
         if word.code == LOP_FINCONSTRUCT && ir.block(op.block).live {
-            let call = ir.by_pc[op.pc.index() + 1];
+            let call = ir.op_at(Pc(op.pc.0 + 1));
             let made = ir.maker(ir.operands(call)[1]).map_or(op.pc, |table| ir.op(table).pc);
             let group = made.0 + 1..=op.pc.0 + 1;
             if group.contains(&first.0) || group.contains(&last.0) {
@@ -108,11 +108,11 @@ pub(in crate::engine::ssa) fn compare_region(whole: &Ir<'_>, cut: &Ir<'_>, funct
         names.dedup();
         names
     };
-    let call = cut.by_pc[start.index()];
+    let call = cut.op_at(start);
     // What comes round a loop from the region is not told apart: inside it, a
     // value may be the region's own.
     let foreign = |oracle: &Oracle, value| names(oracle, value).into_iter().filter(|name| name.0 != start.0).collect::<Vec<_>>();
-    let read = (whole.by_pc[start.index()].0..whole.by_pc[end.index()].0).flat_map(|op| whole.operands(OpId(op)));
+    let read = (whole.op_at(start).0..whole.op_at(end).0).flat_map(|op| whole.operands(OpId(op)));
     let mut values: Vec<_> = read.map(|&value| foreign(&a, value)).filter(|names| !names.is_empty()).collect();
     let mut given: Vec<_> = cut.operands(call).iter().map(|&value| foreign(&b, value)).filter(|names| !names.is_empty()).collect();
     given.sort_unstable();
@@ -121,12 +121,12 @@ pub(in crate::engine::ssa) fn compare_region(whole: &Ir<'_>, cut: &Ir<'_>, funct
     values.dedup();
     ensure!(given.iter().all(|value| values.contains(value)), "the call gets {given:?}, the region read {values:?}");
     for (at, op) in cut.ops.iter().enumerate() {
-        let other = *whole.op(whole.by_pc[op.pc.index()]);
+        let other = *whole.op(whole.op_at(op.pc));
         if OpId(at as u32) == call || op.code == LOP_RETURN || other.code == LOP_RETURN || op.form == Form::Dead {
             continue;
         }
         ensure!(cut.block(op.block).live == whole.block(other.block).live, "pc {}: live", op.pc.0);
-        let (mine, theirs) = (cut.operands(OpId(at as u32)), whole.operands(whole.by_pc[op.pc.index()]));
+        let (mine, theirs) = (cut.operands(OpId(at as u32)), whole.operands(whole.op_at(op.pc)));
         ensure!(mine.len() == theirs.len(), "pc {}: {} operands", op.pc.0, mine.len());
         for (&mine, &theirs) in mine.iter().zip(theirs) {
             let (mine, theirs) = (names(&b, mine), names(&a, theirs));

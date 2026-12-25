@@ -60,7 +60,7 @@ fn words(ir: &Ir<'_>, op: &Op, top: Option<u8>) -> Result<Vec<Result<u8, u8>>, S
             all.pop();
         }
         Form::For { numeric, count, .. } => {
-            let base = ir.word(ir.by_pc[op.pc.index()]).a;
+            let base = ir.word(ir.op_at(op.pc)).a;
             all.clear();
             if numeric {
                 all.extend([Ok(base + 2), Ok(base), Ok(base + 1), Err(base + 2)]);
@@ -332,7 +332,7 @@ fn graph(ir: &Ir<'_>) -> Result<(), String> {
     let mut next = 0;
     for (at, op) in ir.ops.iter().enumerate() {
         ensure!(op.pc.0 == next && op.pc <= op.end, "op {at} leaves a gap");
-        ensure!((op.pc.index()..op.end.index()).all(|pc| ir.by_pc[pc].index() == at), "words of op {at}");
+        ensure!((op.pc.0..op.end.0).all(|pc| ir.op_at(Pc(pc)).index() == at), "words of op {at}");
         ensure!(ir.blocks[op.block.index()].ops.contains(at), "op {at} is in another block");
         next = op.end.0;
     }

@@ -551,7 +551,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         // One that calls itself is worth less than it costs.
         let itself = self.site(id).and_then(|made| {
             let home = self.raw(made.home)?;
-            let op = home.ir.by_pc[made.pc.index()];
+            let op = home.ir.op_at(made.pc);
             Some(home.captures(op).contains(&Capture::Value(ValueId(home.ir.op(op).writes.start))))
         });
         if itself != Some(false) {
@@ -597,7 +597,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let unread = self.site(id).and_then(|made| {
             let home = self.raw(made.home)?;
             // Code nothing leads to makes none.
-            let op = Some(home.ir.op(home.ir.by_pc[made.pc.index()])).filter(|op| op.closure.known())?;
+            let op = Some(home.ir.op(home.ir.op_at(made.pc))).filter(|op| op.closure.known())?;
             let value = ValueId(op.writes.start);
             let Value { reads, joined, .. } = *home.ir.value(value);
             Some(reads == 0 && joined == 0 && home.captured(value) == Taken::Never)
@@ -627,7 +627,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let Some(creation) = self.site(id) else { return false };
             let Some(home) = self.raw(creation.home) else { return false };
             let ir = &home.ir;
-            let made = ir.by_pc[creation.pc.index()];
+            let made = ir.op_at(creation.pc);
             let value = ValueId(ir.op(made).writes.start);
             // The variable of a class has none of its methods.
             ir.op(made).pc == creation.pc && ir.op(made).closure.known() && !home.changes(value) && self.stays(home, value, made)
@@ -641,7 +641,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let creation = self.site(id)?;
         let home = self.raw(creation.home)?;
         let ir = &home.ir;
-        let made = ir.by_pc[creation.pc.index()];
+        let made = ir.op_at(creation.pc);
         let value = ValueId(ir.op(made).writes.start);
         let Value { reads: 1, joined: 0, reader, .. } = *ir.values.get(value.index())? else { return None };
         let &[table, stored] = ir.operands(reader) else { return None };
@@ -866,7 +866,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         let reader = ir.op(reader);
         let called = ir.reads[reader.reads.range()].first().and_then(|&callee| ir.maker(callee));
         reader.code == LOP_CALL
-            && self.site(helper).is_some_and(|site| site.home == caller && called == Some(ir.by_pc[site.pc.index()]))
+            && self.site(helper).is_some_and(|site| site.home == caller && called == Some(ir.op_at(site.pc)))
     }
 
     /// The function that explains the most of the code from an operation on.
@@ -1109,7 +1109,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn visible(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId, op: OpId) -> bool {
         let (Some(&creation), Some(named)) = (self.site(helper), self.name_of(helper)) else { return false };
         // Code nothing leads to makes none.
-        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.by_pc[pc.index()]).filter(|&op| side.ir.block(side.ir.op(op).block).live);
+        let made = |side: &Side<'_>, pc: Pc| Some(side.ir.op_at(pc)).filter(|&op| side.ir.block(side.ir.op(op).block).live);
         if creation.home == caller {
             return made(side, named).is_some_and(|made| side.dominates(made, op) && side.reaches(made, op));
         }
@@ -1150,7 +1150,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         *self.known[id.index()].ended.get_or_init(|| {
             let end = || {
                 let ir = &self.raw(self.site(id)?.home)?.ir;
-                let made = ir.by_pc[self.name_of(id)?.index()];
+                let made = ir.op_at(self.name_of(id)?);
                 let value = ir.op(made).writes.range().next().map_or_else(|| ir.operands(made)[0], |value| ValueId(value as u32));
                 let reg = ir.value(value).reg;
                 // Or a call has its frame there.
@@ -1214,7 +1214,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
         self.known[id.index()].shapes[usize::from(again)].get_or_init(|| {
             let own = self.site(id).and_then(|site| {
                 let home = self.raw(site.home)?;
-                let made = home.ir.by_pc[site.pc.index()];
+                let made = home.ir.op_at(site.pc);
                 Some(home.ir.given(site.pc).iter().map(|&of| match of {
                     // With calls put back values have other numbers.
                     Capture::Value(value) if !again => Some(start::before(home, value, home.before(made))),
@@ -1230,7 +1230,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
     fn places(&self, caller: ProtoId, side: &Side<'_>, helper: ProtoId) -> Option<Vec<Variable>> {
         let creation = self.site(helper)?;
         if creation.home == caller {
-            let made = side.ir.by_pc[creation.pc.index()];
+            let made = side.ir.op_at(creation.pc);
             return Some(side.ir.given(creation.pc).iter().map(|&capture| match capture {
                 Capture::Value(value) => Variable::Value(side.read(value, side.before(made))),
                 Capture::Shared(value) => Variable::Cell(side.ir.value(value).reg),
@@ -1254,7 +1254,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             let Some((site, home)) = self.site(id).and_then(|site| Some((site, self.raw(site.home)?))) else {
                 return vec![None; count];
             };
-            let made = home.ir.by_pc[site.pc.index()];
+            let made = home.ir.op_at(site.pc);
             let at = home.before(made);
             let captures = home.ir.given(site.pc).iter();
             let variables = captures.map(|&capture| match capture {
@@ -1312,7 +1312,7 @@ impl<'r, 's: 'r, 'a> Finder<'r, 's, 'a, '_> {
             if all[..copies.len()].get(outer).is_some_and(|outer| outer.start <= call.start) {
                 continue;
             }
-            let reader = ir.by_pc[call.start.index()];
+            let reader = ir.op_at(call.start);
             let arguments = side.handed(reader).into_iter().zip(&call.arguments);
             let arguments = arguments.map(|(argument, &before)| match argument {
                 Handed::Value(value) => place(side, copies, value, reader),

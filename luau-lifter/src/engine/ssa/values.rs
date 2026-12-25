@@ -346,13 +346,6 @@ impl Builder<'_, '_> {
     #[inline(always)]
     pub(super) fn push(&mut self, op: Op) {
         let id = OpId(self.ir.ops.len() as u32);
-        // One word or two, mostly: what is too much goes again.
-        let by_pc = &mut self.ir.by_pc;
-        by_pc.extend_from_slice(&[id; 2]);
-        if op.end.0 - op.pc.0 > 2 {
-            by_pc.resize(op.end.index(), id);
-        }
-        by_pc.truncate(op.end.index());
         if op.form == Form::Step && op.code != LOP_JUMPBACK {
             let header = self.header();
             if let Form::For { step, .. } = &mut self.ir.ops[header.index()].form {
@@ -366,7 +359,7 @@ impl Builder<'_, '_> {
     fn header(&self) -> OpId {
         let jumps = &self.work.jumps;
         let step = &jumps[self.work.ends[self.block.index()] as usize];
-        self.ir.by_pc[jumps[step.other as usize].pc as usize]
+        self.ir.op_at(Pc(jumps[step.other as usize].pc))
     }
 
     /// The operation at a word, where more than the word says what it is: it is

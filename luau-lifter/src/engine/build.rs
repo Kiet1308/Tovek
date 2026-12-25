@@ -428,7 +428,7 @@ impl Builder<'_, '_> {
             let Some(name) = name else { continue };
             // It begins at its initializer, or right behind it.
             let made = |pc: usize| {
-                let op = self.ir.op(*self.ir.by_pc.get(pc)?);
+                let op = self.ir.ops.get(self.ir.op_at(Pc(pc as u32)).index())?;
                 op.writes.range().find(|&value| self.ir.values[value].reg.0 == typed.register)
             };
             let Some(at) = typed.start_pc.checked_sub(1).and_then(made).or_else(|| made(typed.start_pc)) else { continue };

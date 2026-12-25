@@ -333,10 +333,8 @@ impl Builder<'_, '_> {
         let (some, values) = (twice.next(), twice.any(|given| given != END));
         self.work.todo = given;
         let Some(some) = some else { return false };
+        let values = values || some != END;
         self.work.variable.clear();
-        if values || some != END {
-            self.find_variables();
-        }
         let (mut over, mut waiting) = (std::mem::take(&mut self.work.over), std::mem::take(&mut self.work.waiting));
         over.clear();
         waiting.clear();
@@ -426,12 +424,11 @@ impl Builder<'_, '_> {
                     // One above is the whole `else` of the test.
                     let landed = self.first(self.work.jumps[of].target).0;
                     if landed > pc && landed != behind {
-                        moved |= self.send(of, pc);
+                        moved |= self.join(of, pc, values);
                         stood = Stood::Yes;
                     }
                 } else if chained < earlier.pc || matches!(earlier.stood, Stood::Yes | Stood::Alone) || sure && earlier.stood == Stood::Perhaps {
-                    self.work.jumps[of].code = LOP_JUMP;
-                    moved |= self.send(of, pc);
+                    moved |= self.join(of, pc, values);
                 }
             }
             waiting.truncate(left);
@@ -449,6 +446,19 @@ impl Builder<'_, '_> {
         }
         (self.work.over, self.work.waiting, self.work.around) = (over, waiting, around);
         moved
+    }
+
+    /// Sends a jump, or a `return` that was one, to the `return` at `pc`. `asks`:
+    /// somebody may ask for variables later, and the jumps as they were tell those.
+    fn join(&mut self, at: usize, pc: u32, asks: bool) -> bool {
+        if asks && self.work.variable.is_empty() {
+            self.find_variables();
+        }
+        let code = &mut self.work.jumps[at].code;
+        if *code == LOP_RETURN {
+            *code = LOP_JUMP;
+        }
+        self.send(at, pc)
     }
 
     /// Whether a test jumps right to a `return` of the value it tests, or of
@@ -524,17 +534,16 @@ impl Builder<'_, '_> {
     /// Whether the compiler wrote the `return` instead of a jump to the one at
     /// `last` in the list, the next one that gives the same and that nothing
     /// between them passes.
-    fn stood_for_jump(&self, waiting: &Waiting, last: usize) -> Stood {
+    fn stood_for_jump(&mut self, waiting: &Waiting, last: usize) -> Stood {
         let Waiting { pc, at, given, test, exit, bound, stood } = *waiting;
         // With a label at it, it was a `return` before jumps were sent on. And
         // at the end of the outermost block nothing is left to skip.
         if stood == Stood::No || test == NOWHERE {
             return Stood::No;
         }
-        let code = self.ir.code;
+        let (code, lines) = (self.ir.code, self.ir.lines);
         let word = |pc: u32| code[pc as usize];
-        let line = |pc: u32| self.ir.lines.get(pc as usize).copied().unwrap_or(0);
-        let variable = |at: usize| self.work.variable[at];
+        let line = |pc: u32| lines.get(pc as usize).copied().unwrap_or(0);
         let end = pc + 1;
         let (at, to) = (at as usize, self.work.jumps[last].pc);
         // What a `for` makes ends with it, and no jump takes it along.
@@ -548,8 +557,8 @@ impl Builder<'_, '_> {
         // Behind the loop around it nothing is left but `last`. Who stores a
         // variable and leaves says `break`, and who does nothing else in an
         // `else` too. For `if c then break end` the test itself would jump.
-        let leaves = if given == END { alone && jumped.is_some_and(|jump| jump.code == LOP_JUMP) } else { variable(at) };
-        if leaves && exit != NOWHERE && self.first(exit).0 == to {
+        let leaves = exit != NOWHERE && self.first(exit).0 == to;
+        if leaves && if given == END { alone && jumped.is_some_and(|jump| jump.code == LOP_JUMP) } else { self.is_variable(at) } {
             return Stood::Yes;
         }
         // Alone in its arm: `if c then return end`.
@@ -575,11 +584,10 @@ impl Builder<'_, '_> {
                 && line(made) == line(to)
                 && line(to) != 0
                 && line(to) != line(pc)
-                && !variable(last)
                 && word(made).a == word(to).a;
             // `return nil` at the end: nobody stores that for a `return` below.
             let nothing = made > pc && word(made).code == LOP_LOADNIL && word(made).a == word(to).a;
-            if !variable(at) || computes || nothing {
+            if nothing || !self.is_variable(at) || computes && !self.is_variable(last) {
                 return Stood::No;
             }
         }
@@ -671,6 +679,15 @@ impl Builder<'_, '_> {
             operands(self.ir.code, &op, word.a, &mut lowest);
         }
         word.b > 2 && lowest.0 == word.a + word.b - 2
+    }
+
+    /// Whether a `return` gives a variable, by its place among the jumps. In most
+    /// functions nobody asks.
+    fn is_variable(&mut self, at: usize) -> bool {
+        if self.work.variable.is_empty() {
+            self.find_variables();
+        }
+        self.work.variable[at]
     }
 
     /// Which `return`s give variables that were there before the block they

@@ -139,13 +139,16 @@ impl Flow<'_, '_> {
                 self.work.starts[block as usize] = block;
                 continue;
             }
-            let part = self.single(block, true);
-            let mut part = self.grow(block, part, true);
-            if part.wants.known() || part.loaded.known() {
-                let given = self.other(part);
-                let alone = self.single(block, false);
-                part = self.grow(block, alone, false);
-                part.given = given;
+            let mut part = self.single(block, true);
+            // With a block that goes on in some other way nothing folds.
+            if !matches!(part.exit, Exit::Other) {
+                part = self.grow(block, part, true);
+                if part.wants.known() || part.loaded.known() {
+                    let given = self.other(part);
+                    let alone = self.single(block, false);
+                    part = self.grow(block, alone, false);
+                    part.given = given;
+                }
             }
             self.work.parts[block as usize] = part;
             self.work.starts[part.last as usize] = block;
@@ -407,7 +410,7 @@ impl Flow<'_, '_> {
 
     /// Fold what stands below into a part as long as that goes.
     fn grow(&mut self, block: u32, mut part: Part, given: bool) -> Part {
-        let mut best = part;
+        let mut best = None;
         loop {
             let next = part.last + 1;
             if let Exit::Value { tests, edge, .. } = part.exit {
@@ -436,8 +439,8 @@ impl Flow<'_, '_> {
                 folded = self.fold(&part, &hope, next);
             }
             let Some(folded) = folded else { break };
-            if let Exit::Test { .. } = part.exit {
-                best = part;
+            if best.is_none() || matches!(part.exit, Exit::Test { .. }) {
+                best = Some(part);
             }
             part = folded;
             // An arm without statements: what follows is no operand.
@@ -447,10 +450,11 @@ impl Flow<'_, '_> {
         }
         match part.exit {
             Exit::Partial(_) => {
+                let mut best = best.unwrap_or(part);
                 best.hope = self.other(part);
                 return best;
             }
-            Exit::Value { tests: true, .. } if part.tall => part.hope = self.other(best),
+            Exit::Value { tests: true, .. } if part.tall => part.hope = self.other(best.unwrap_or(part)),
             _ => {}
         }
         part

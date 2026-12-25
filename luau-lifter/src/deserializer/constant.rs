@@ -14,6 +14,9 @@ const CONSTANT_INTEGER: u8 = 9;
 const CONSTANT_CLASS_SHAPE: u8 = 10;
 const CONSTANT_VECTORD: u8 = 11;
 
+/// Sixteen bytes, which two registers hold: there are many, and one that is put
+/// together in memory is waited for when it is moved into its list. So what is
+/// larger, and seldom, lies elsewhere.
 #[derive(Debug)]
 pub enum Constant {
     Nil,
@@ -21,15 +24,17 @@ pub enum Constant {
     Number(f64),
     String(usize),
     Import(usize),
-    Table(Vec<usize>),
+    Table(Box<Vec<usize>>),
     Closure(usize),
-    Vector(f32, f32, f32, f32),
+    Vector(Box<[f32; 4]>),
     // A DUPTABLE template that also carries constant values: (key index, constant index).
-    TableWithConstants(Vec<(usize, i32)>),
+    TableWithConstants(Box<Vec<(usize, i32)>>),
     Integer(i64),
     ClassShape(Box<ClassShape>),
-    VectorD(f64, f64, f64, f64),
+    VectorD(Box<[f64; 4]>),
 }
+
+const _: () = assert!(size_of::<Constant>() <= 16);
 
 /// What a class has; its methods are given to it by the code.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -67,8 +72,8 @@ impl Constant {
         match *self {
             Self::Nil => false,
             Self::Number(number) => !number.is_nan(),
-            Self::Vector(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
-            Self::VectorD(x, y, z, w) => ![x, y, z, w].iter().any(|part| part.is_nan()),
+            Self::Vector(ref parts) => !parts.iter().any(|part| part.is_nan()),
+            Self::VectorD(ref parts) => !parts.iter().any(|part| part.is_nan()),
             _ => true,
         }
     }
@@ -82,15 +87,16 @@ impl Constant {
             CONSTANT_NUMBER => Self::Number(double(reader)?),
             CONSTANT_STRING => Self::String(reader.number()?),
             CONSTANT_IMPORT => Self::Import(u32::from_le_bytes(reader.array()?) as usize),
-            CONSTANT_TABLE => Self::Table(reader.list(Reader::number)?),
+            CONSTANT_TABLE => Self::Table(Box::new(reader.list(Reader::number)?)),
             CONSTANT_CLOSURE => Self::Closure(reader.number()?),
-            CONSTANT_VECTOR => Self::Vector(single(reader)?, single(reader)?, single(reader)?, single(reader)?),
+            CONSTANT_VECTOR => Self::Vector(Box::new([single(reader)?, single(reader)?, single(reader)?, single(reader)?])),
             CONSTANT_VECTORD if version >= 13 => {
-                Self::VectorD(double(reader)?, double(reader)?, double(reader)?, double(reader)?)
+                Self::VectorD(Box::new([double(reader)?, double(reader)?, double(reader)?, double(reader)?]))
             }
             // count, then per key: varint key index + int32 constant index
             CONSTANT_TABLE_WITH_CONSTANTS => {
-                Self::TableWithConstants(reader.list(|reader| Ok((reader.number()?, i32::from_le_bytes(reader.array()?))))?)
+                let pair = |reader: &mut Reader<'_>| Ok((reader.number()?, i32::from_le_bytes(reader.array()?)));
+                Self::TableWithConstants(Box::new(reader.list(pair)?))
             }
             // isNegative byte, then varint magnitude
             CONSTANT_INTEGER => {

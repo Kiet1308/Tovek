@@ -169,7 +169,31 @@ nhiều lượt xen kẽ; bản release cần 714. Chi phí theo thao tác lấy
 | Không khôi phục lời gọi (`--no-deinline`) | Chậm hơn 13%: nhiều mã phải lập kế hoạch và in hơn |
 | Có PGO: thêm hot-cold-split, ext-tsp, ít inline ở chỗ nóng, không unroll, không đổi cmov thành nhánh, sắp hàm bằng lld | 0% (trong nhiễu ±1,5%) |
 | Gộp script trùng trong một lượt | Đã có. Phần còn lại (cùng nội dung, khác tên) là 2,3% số byte |
-| Chạy từng pass qua 8 đến 32 hàm một lượt thay vì từng hàm qua mọi pass | 1–3% ở khâu quyết định, 0,7–1,4% cho cả lõi: mã nằm ngoài cache giảm 87% nhưng gần như không tốn gì, còn số lần đoán nhánh sai (39 mỗi thao tác) không giảm. Từ 64 hàm trở lên thì chậm hơn |
+| Chạy từng **pass** qua 8 đến 32 hàm một lượt thay vì từng hàm qua mọi pass | 1–3% ở khâu quyết định, 0,7–1,4% cho cả lõi: mã nằm ngoài cache giảm 87% nhưng gần như không tốn gì, còn số lần đoán nhánh sai (39 mỗi thao tác) không giảm. Từ 64 hàm trở lên thì chậm hơn. Làm ở mức **khâu** thì đơn giản hơn nhiều và đã nhận (vòng 25/12) |
+
+Vòng tốc độ 25/12/2026, cùng danh sách và cách đếm. Từ đây mỗi phía được liên kết năm lần với thứ tự hàm khác nhau rồi lấy
+trung bình: hai bản khác nhau một dòng cũng lệch ±0,5% cho cả lõi và ±2% ở một khâu nhỏ, chỉ vì mã nằm ở chỗ khác.
+
+| Hướng | Kết quả đo |
+|---|---|
+| Kiểm tra các toán hạng của một biểu thức theo một dãy, không đệ quy (82% biểu thức là một dãy như vậy) | khâu check -1,8%, cả lõi -0,17%: chi phí không nằm ở lời gọi hàm |
+| Thu nhỏ `Op` (56 byte) và `Value` (36 byte) | Làm chúng **lớn thêm** 32 byte chỉ tốn 0,6% và 0,5%, nên thu nhỏ được dưới 0,4% |
+| `Op` vừa một dòng cache (64 byte), rồi thêm cả từ đầu tiên của nó vào chỗ trống | -0,6% và -0,2% ở hai lần đo; có thêm từ thì -0,2%: khâu ssa tốn thêm gần bằng phần các khâu sau bớt được |
+| `Operands::sort` không có nhánh nào cho trường hợp thường gặp | khâu decide +1,5% |
+| Các chỗ còn lại mà một giá trị vừa ghi từng phần đã được đọc cả khối (kết quả của `gather`, `Taken`), mỗi chỗ dưới 0,1% | -0,1% cộng lại |
+| Giữ các danh sách của chunk và `Facts` cho script sau: bớt 40.000 trong 216.000 lần cấp phát | 0% |
+| Dấu của mã băm trong bảng từ vựng, mỗi từ một dòng cache, nửa số ô; rồi một bảng không va chạm, 4,5 KB thay cho 16 KB, một lần tra | khâu names -0,2% cả hai lần: chờ là chờ chính các byte của chuỗi trong bytecode, không phải chờ bảng |
+| `#[inline(never)]` cho mọi pass; `opt-level=2`; ngưỡng inline 100 và 600 | +1,1%; 0%; +1,7%; -0,5% mà chương trình lớn hơn 13% |
+| Cả lượt đi của `decide/order.rs` trong một vòng lặp: lời gọi, bảng, mục của bảng, câu lệnh và lệnh nhảy cũng đi đường tắt | khâu decide -0,4%, cả lõi -0,08%: sáu lời gọi lồng nhau của một bước gần như không tốn gì, đoán sai bước kế tiếp mới tốn |
+| Mimalloc 2.x; `win_direct_tls` của 3.x | -0,1%; -0,3% (trong nhiễu) |
+| Bản PGO: `-pgso=false` để mã nguội không bị tối ưu theo kích thước; inline mã nguội như mã khác; `-profile-summary-cutoff-hot=999900` | +0,5% và lớn hơn 6%; +0,7%; riêng việc build đã quá 12 phút |
+| Bản PGO cho `target-cpu=x86-64-v2` và `x86-64-v3` | +0,3%; +0,2% |
+| Bỏ các lần chép 72 byte của `Part` (`decide/flow/group.rs`), bản PGO chép bằng `rep movs`, 16 chu kỳ mỗi lần | 0,0%: các lệnh khác chạy trong lúc chờ |
+
+Mô hình đoán nhánh dựng từ chạy từng lệnh không khớp với máy thật (Core Ultra 9 285K): những chỗ nó cho là tệ nhất, các
+lệnh nhảy theo opcode, được đoán đúng; bỏ những nhánh nó chỉ ra không làm nhanh hơn. Muốn biết một chỗ có đáng sửa không thì
+lấy mẫu trên bản release có ký hiệu, và cả trên bản PGO: ở đó vòng lặp nào ít chạy khi train thì không được vector hóa, và một
+lựa chọn không nhánh có thể lại thành nhánh.
 
 PGO nay có ích: -4% (768 → 737 triệu chu kỳ, 198 → 190 ms; hai bản giống hệt nhau lệch 0,4%) với toolchain đã ghim, -5% với
 1.99.1. Train chỉ trên các fixture trong repo; output giống từng byte trên cả 46.491 script. Chương trình lớn hơn (5,8 → 8,2 MB), build lâu gấp

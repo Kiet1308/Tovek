@@ -5,7 +5,10 @@
 //! named for) is remembered for the next time.
 
 use super::vocabulary::{self as w, KNOWN};
-use crate::engine::tree::{Text, Tree};
+use crate::engine::{
+    program::{HIGH, between},
+    tree::{Text, Tree},
+};
 
 /// A word of the [`Pool`]: equal numbers are equal words.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -111,28 +114,31 @@ const fn shape(text: &[u8]) -> Shape {
     shape
 }
 
-/// The same of a text that is all in its head, without a branch for its bytes.
-fn shape_of_head(bytes: &[u8; HEAD], length: usize) -> Shape {
-    let (mut small, mut capital, mut digit, mut score, mut none) = (0u8, 0u8, 0u8, 0u8, 0u8);
-    for &byte in bytes {
-        small += u8::from(byte.wrapping_sub(b'a') < 26);
-        capital += u8::from(byte.wrapping_sub(b'A') < 26);
-        digit += u8::from(byte.wrapping_sub(b'0') < 10);
-        score += u8::from(byte == b'_');
-        none += u8::from(byte == 0);
-    }
+/// The same of a text that is all in its head, without a branch or a loop for its
+/// bytes: what is high in some words is so for all of them.
+fn shape_of_head(head: [u64; 3], length: usize) -> Shape {
+    let all = |first: u8, last: u8| head.map(|eight| between(eight, first, last));
+    let (small, capital, digit, score) = (all(b'a', b'z'), all(b'A', b'Z'), all(b'0', b'9'), all(b'_', b'_'));
+    let text: [u64; 3] = std::array::from_fn(|at| match length.saturating_sub(8 * at) {
+        8.. => HIGH,
+        bytes => HIGH & ((1 << (8 * bytes)) - 1),
+    });
+    let odd = (0..3).fold(0, |odd, at| odd | (small[at] | capital[at] | digit[at] | score[at]) ^ text[at]);
+    let uncounted = (0..3).fold(0, |odd, at| odd | digit[at] ^ text[at]);
+    let byte = |at: usize| (head[at / 8 % 3] >> (at % 8 * 8)) as u8;
+    let class = |at: usize| CLASSES[usize::from(byte(at))];
     let when = |is: bool, shape: Shape| if is { shape } else { 0 };
-    let class = |at: usize| CLASSES[usize::from(bytes[at % HEAD])];
+    let some = |[a, b, c]: [u64; 3], shape: Shape| when(a | b | c != 0, shape);
     let (first, last) = (class(0), class(length - 1));
-    let name = usize::from(small + capital + digit + score) == length && usize::from(none) == HEAD - length;
-    let counted = matches!(bytes[0], b'v' | b'p') && usize::from(digit) + 1 == length;
+    // All behind the first is a digit.
+    let counted = matches!(byte(0), b'v' | b'p') && uncounted == 0x80;
     SHORT
-        | when(small != 0, SMALL)
-        | when(capital != 0, CAPITAL)
-        | when(digit != 0, DIGIT)
-        | when(score != 0, SCORE)
-        | when(!name, OTHER)
-        | when(name && first != DIGIT, LEGAL)
+        | some(small, SMALL)
+        | some(capital, CAPITAL)
+        | some(digit, DIGIT)
+        | some(score, SCORE)
+        | when(odd != 0, OTHER)
+        | when(odd == 0 && first != DIGIT, LEGAL)
         | when(first == CAPITAL, CAPITALIZED)
         | when(first == SMALL, UNCAPITALIZED)
         | when(first == CAPITAL && length > 1 && class(1) == SMALL, PLAIN)
@@ -522,7 +528,7 @@ impl Pool {
         let bytes = [head[0].to_le_bytes(), head[1].to_le_bytes(), head[2].to_le_bytes()];
         let bytes: &[u8; HEAD] = bytes.as_flattened().try_into().expect("as many bytes");
         let text = std::str::from_utf8(bytes).ok()?;
-        Some(self.add(slot, key, text, length, shape_of_head(bytes, length)))
+        Some(self.add(slot, key, text, length, shape_of_head(head, length)))
     }
 
     /// Where a word of the script is, or would be.

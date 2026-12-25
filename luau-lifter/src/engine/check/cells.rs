@@ -266,7 +266,7 @@ impl Checker<'_, '_> {
         for &Site { child, .. } in self.ir.sites(op) {
             let first = asked.partition_point(|asked| asked.0 < child);
             for &(_, pc) in asked[first..].iter().take_while(|asked| asked.0 == child) {
-                let made = self.ir.by_pc[pc.index()];
+                let made = self.ir.op_at(pc);
                 let value = ValueId(self.ir.op(made).writes.start);
                 if made != id {
                     self.look(self.plan.variable[value.index()], value, id)?;

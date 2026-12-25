@@ -111,7 +111,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             {
                 return self.construct(id, table, items);
             }
-            Expr::Call { callee, args, count, .. } => return self.call(id, Some(callee), args, count, Self::call_as),
+            Expr::Call { callee, args, count, .. } => return self.call(id, Some(callee), List { start: args, len: count.into() }, Self::call_as),
             Expr::Method { .. } => return self.method(id, true),
             Expr::Function(_) => return self.function(id, Kind::Anonymous, 0..0),
             Expr::Class(class) => return self.class(class, None),
@@ -268,18 +268,17 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
         &mut self,
         id: Id,
         before: Option<Id>,
-        args: u32,
-        count: u16,
+        args: List,
         print: fn(&mut Self, Id, Layout) -> Print,
     ) -> Print {
-        let args = List { start: args, len: u32::from(count) };
+        let count = args.len;
         // What a type stood behind in the source was written on a line of its own.
         // Without it a table or function reads best beside the words around it:
         // `setmetatable({ ... }, Class)`.
         let opens = count > 1 && count <= WORDS && {
             let &[first, .., last] = self.tree.list(args) else { unreachable!("two or more") };
             let words = self.tree.list(args).iter().filter(|&&arg| self.is_word(arg)).count();
-            words + 1 == usize::from(count) && (self.is_block(first) || self.is_block(last))
+            words + 1 == count as usize && (self.is_block(first) || self.is_block(last))
         };
         if !opens && self.source.arguments_on_lines(id, args) {
             let numbers = self.tree.list(args).iter().all(|&arg| self.is_number(arg));
@@ -411,7 +410,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             _ => 1,
         };
         // Many short ones fill their lines, if the source says nothing else.
-        let fills = lines && columns == 1 && args.len() > usize::from(WORDS) && {
+        let fills = lines && columns == 1 && args.len() > WORDS as usize && {
             !self.source.arguments_on_lines(call, list)
                 && args.iter().all(|&arg| self.is_short(arg))
         };
@@ -502,7 +501,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
         }
         let Expr::Method { object, args, count, .. } = self.tree.expr(id) else { unreachable!("a method call") };
-        self.call(id, Some(object), args, count, Self::method_as)
+        self.call(id, Some(object), List { start: args, len: count.into() }, Self::method_as)
     }
 
     fn method_as(&mut self, id: Id, layout: Layout) -> Print {
@@ -581,7 +580,7 @@ impl<const SEEN: bool> Printer<'_, SEEN> {
             }
             let call = self.steps[step];
             let Expr::Method { args, count, .. } = self.tree.expr(call) else { unreachable!("a method call") };
-            self.call(call, None, args, count, Self::method_end)?;
+            self.call(call, None, List { start: args, len: count.into() }, Self::method_end)?;
         }
         self.steps.truncate(base);
         self.at.level = level;
