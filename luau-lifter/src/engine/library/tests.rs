@@ -138,6 +138,11 @@ fn a_table_that_is_not_whole_is_none() {
     let same = |bytes: &[u8]| Table::checked(bytes).is_some() && source(EDITED, bytes).contains("same as in shelf");
     assert!(same(&table));
     assert!((0..table.len()).all(|end| Table::checked(&table[..end]).is_none()));
+    // All its functions are of a file it does not have.
+    let functions = super::number::<4>(&table, 0) as usize;
+    let mut other = table.clone();
+    other[16 + super::HEADS / 8 + 8 * functions..][..2 * functions].fill(0x7f);
+    assert!(Table::checked(&other).is_none());
     // Whatever stands in it, nothing is read that is not there.
     let numbers = (0..16).chain(16 + super::HEADS / 8..table.len());
     for at in numbers {
