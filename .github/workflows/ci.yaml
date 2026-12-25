@@ -49,6 +49,10 @@ jobs:
       - name: Check lifter
         run: cargo +nightly-2026-06-15 check -p luau-lifter
 
+      # The website's module is built by hand, with a lock file of its own.
+      - name: Check the lock file of the website's module
+        run: cargo +nightly-2026-06-15 metadata --locked --format-version 1 --manifest-path browser/Cargo.toml > /dev/null
+
       - name: Check instrumented API benchmark
         run: cargo +nightly-2026-06-15 check -p luau-lifter --example benchmark_api --features allocation-counts
 
