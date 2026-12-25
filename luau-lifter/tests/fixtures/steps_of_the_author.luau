@@ -1,0 +1,79 @@
+-- Steps that have a variable in the source, and what reads better in place.
+-- `luau-compile --binary -O2 -g1` and `-g0`.
+local function sums(make, box, list, at)
+	-- Two operations are a step, one is none.
+	for i = 1, 10 do
+		local x = i * 0.65 + 15
+		local far = i * 2
+		local brick = make(box(0.3, 0.2), x, far)
+		list[i] = brick
+	end
+	-- An item of a table is one.
+	local own = list[at]
+	make(own, 4)
+end
+
+local function tables(make, walk)
+	-- An argument is not stored under a name, a field is.
+	local names = { "one", "two", "three", "four", "five", "six" }
+	for _, name in walk, names do
+		make(name)
+	end
+	local size = { x = 1, y = 2 }
+	make.size = size
+end
+
+local function updates(data, list)
+	-- What is made of a variable in its own register is stored there.
+	local label = data.label
+	if data.short then
+		label = label:sub(1, 8)
+	end
+	label = label or "none"
+	print("label", (tostring(label)))
+	-- A constant is where several steps start.
+	local total = 1203
+	total *= data.scale
+	total += data.extra
+	local once = 1203
+	once *= data.scale
+	print(total - once, total, once)
+	for _, item in list do
+		item = data[item]
+		print(item, item)
+	end
+end
+
+local function declared(data, limit)
+	-- In the order of the registers.
+	local wide, high
+	local size = data.size * limit
+	if size > 4 then
+		high = 2
+		wide = size
+	else
+		wide = 1
+		high = size
+	end
+	return wide, high, size
+end
+
+local function unread(value)
+	-- Nothing but the result tells of this call.
+	local text = tostring(value)
+	return value
+end
+
+local function entries(list, number)
+	local function push(kind, value)
+		table.insert(list, number(kind))
+		table.insert(list, value)
+	end
+	local last = number(5)
+	-- The registers of a call put back say nothing of the one before it.
+	push(14, number(1000))
+	push(15, last)
+	return last
+end
+
+return { sums, tables, updates, declared, unread, entries }

@@ -39,13 +39,14 @@ mod vocabulary;
 mod words;
 
 pub(in crate::engine) use check::misread;
-pub(in crate::engine) use registers::has_name;
+pub(in crate::engine) use own::{MEANINGFUL, TELLING};
+pub(in crate::engine) use registers::rank;
 pub(in crate::engine) use types::{recorded, type_hint};
 pub use words::script_module_hint;
 
 use self::{
     game::Game,
-    own::{Is, MEANINGFUL, Values},
+    own::{Is, Values},
     pool::{Own, Pool, Source, Word},
     uses::{Census, Home, Kind, Place, bare},
     vocabulary as w,

@@ -45,7 +45,7 @@ fn a_missing_or_wrong_close_is_refused() {
             .expect_err("a cell that stays open is no local of the loop");
         let told = &failure.diagnostics[0];
         assert_eq!((told.stage.as_str(), told.function.as_str()), ("core", "p1"), "{failure:?}");
-        assert_eq!(told.code, "a variable closures share that is not closed");
-        assert_eq!(failure.message, format!("prototype 1, pc 25: {}", told.code));
+        assert_eq!(told.code, "a variable that all turns of a loop share but each one makes anew");
+        assert_eq!(failure.message, format!("prototype 1, pc 23: {}", told.code));
     }
 }

@@ -33,7 +33,9 @@ fn ways_that_meet_with_different_values_are_followed() {
     assert_eq!(
         function(&decompile(), "clamps"),
         "function v.clamps(p, p2, p3)\n\
-         \treturn clamped(p, p2, p3) - clamped(p3, p, p2) -- inferred equivalent call\n\
+         \tlocal clamped2 = clamped(p, p2, p3) -- inferred equivalent call\n\
+         \tlocal clamped3 = clamped(p3, p, p2) -- inferred equivalent call\n\n\
+         \treturn clamped2 - clamped3\n\
          end\n"
     );
 }
@@ -143,8 +145,8 @@ fn a_call_leaves_the_functions_beside_it_where_they_are() {
         .expect("fixture decompiles");
     let calls: Vec<&str> = source.lines().filter(|line| line.ends_with("-- inferred equivalent call"))
         .map(|line| line.trim().split(" -- ").next().unwrap()).collect();
-    let mixed = "buffer.writeu32(buf, mix(bit32.extract(pixel, 0, 8), bit32.extract(pixel, 8, 8), 1, alpha(pixel)) * 4, pixel)";
-    assert_eq!(calls, ["fill()", "choose(1)", "fill()", "choose(2)", "fill()", "return choose()", mixed], "{source}");
+    let alpha = ["local alpha2 = alpha(pixel)", "buffer.writeu32(buf, mix(bits, bits2, 1, alpha2) * 4, pixel)"];
+    assert_eq!(calls, ["fill()", "choose(1)", "fill()", "choose(2)", "fill()", "return choose()", alpha[0], alpha[1]], "{source}");
     // No call of what is being made: `set(box, "set", set)`.
     assert!(source.contains("\tset = function("), "{source}");
 }
@@ -324,7 +326,7 @@ fn a_metamethod_may_store_in_a_variable_before_it_is_read() {
     let bytecode = include_bytes!("fixtures/read_behind_a_metamethod.luaubc");
     let source = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default()).unwrap();
     assert!(source.contains("print(fn(1), fn(2)) -- inferred equivalent call\n"), "{source}");
-    assert!(source.ends_with("print(count + object.SomeField)"), "{source}");
+    assert!(source.ends_with("local sum = count + object.SomeField\nprint(sum)"), "{source}");
 }
 
 /// Luau copies no function that is in a variable something stores in, and by the

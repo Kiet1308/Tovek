@@ -1,0 +1,70 @@
+//! Variables where the author had them: the registers and lines tell, and what is
+//! only one short operation stands in place all the same. The fixture compiled with
+//! `luau-compile --binary -O2`, `-g0` and `-g1`.
+
+use luau_lifter::engine::Request;
+
+fn has(parts: &[&str]) {
+    for bytecode in [&include_bytes!("fixtures/steps_of_the_author_g0.luaubc")[..], include_bytes!("fixtures/steps_of_the_author_g1.luaubc")] {
+        let source = Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source;
+        // Where no lines tell, blank ones stand elsewhere.
+        let lines = source.replace("\n\n", "\n");
+        for part in parts {
+            assert!(lines.contains(part), "{part}\n{source}");
+        }
+    }
+}
+
+#[test]
+fn two_operations_are_a_step_and_one_is_none() {
+    has(&["\t\tlocal v = i * 0.65 + 15\n", " = callback(callback2(0.3, 0.2), v, i * 2)\n"]);
+}
+
+#[test]
+fn an_item_of_a_table_is_a_step() {
+    has(&["\tlocal item = list[key]\n\tcallback(item, 4)\n"]);
+}
+
+/// The key says what a table is, a place among arguments does not.
+#[test]
+fn a_table_is_an_argument_by_its_variable() {
+    has(&["\tlocal list = { \"one\", \"two\", \"three\", \"four\", \"five\", \"six\" }\n\tfor _, item in items, list do\n"]);
+    has(&["\tcallback.size = { x = 1, y = 2 }\n"]);
+}
+
+/// No operand is made in the register of a variable it reads.
+#[test]
+fn what_is_made_of_a_variable_in_its_register_is_stored_there() {
+    has(&["\tlabel = label or \"none\"\n\tprint(\"label\", tostring(label))\n"]);
+    has(&["\t\titem = data[item]\n\t\tprint(item, item)\n"]);
+}
+
+#[test]
+fn a_constant_starts_several_steps_and_not_one() {
+    has(&["\tlocal v = 1203\n\tv *= data.scale\n\tv += data.extra\n"]);
+    has(&["\tlocal v2 = 1203 * data.scale\n"]);
+}
+
+#[test]
+fn variables_are_declared_in_the_order_of_their_registers() {
+    has(&["\tlocal v, v2\n\tlocal product = p.size * p2\n\tif product > 4 then\n\t\tv2 = 2\n\t\tv = product\n"]);
+}
+
+#[test]
+fn a_result_is_kept_if_nothing_else_tells_of_the_call() {
+    has(&["\tlocal _ = tostring(p)\n\treturn p\n"]);
+}
+
+/// Without lines only the next statement tells whether a register is still taken.
+#[test]
+fn a_call_put_back_says_nothing_of_the_one_before_it() {
+    has(&["(14, callback(1000)) -- inferred equivalent call\n"]);
+}
+
+/// Native code records the types of its variables, but not those of its parameters.
+#[test]
+fn what_native_code_stores_into_a_parameter_goes_there() {
+    let source = Request::new(include_bytes!("fixtures/native_parameters.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("(p, p2: number, list)\n\tp = list[1]\n\tprint(p, p)\n"), "{source}");
+    assert!(source.contains("\t\tp2 -= 2\n\t\tprint(p2, p2)\n"), "{source}");
+}

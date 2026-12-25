@@ -184,7 +184,7 @@ const PASSES: usize = 32;
 /// Where no line tells: as many statements in a row that count on are a loop,
 /// up to as many passes as Luau writes out.
 pub(super) const LONE: usize = 4;
-pub(super) const WRITTEN_OUT: usize = 25;
+const WRITTEN_OUT: usize = 25;
 
 /// `f(1) f(2) f(3)` from one line, as Luau writes out a short loop: a block
 /// with `for i = 1, 3 do f(i) end` in its place. `above` is the line above it,
@@ -225,7 +225,7 @@ pub(super) fn find_repeats(tree: &mut Tree, closed: &mut Vec<Closed>, block: Lis
 }
 
 /// A block of other statements, without some calls that were put back.
-pub(super) fn replace(tree: &mut Tree, closed: &mut Vec<Closed>, made: Vec<(Stmt, Lines, Closed)>, mut calls: Vec<Id>) -> List {
+fn replace(tree: &mut Tree, closed: &mut Vec<Closed>, made: Vec<(Stmt, Lines, Closed)>, mut calls: Vec<Id>) -> List {
     if !calls.is_empty() {
         calls.sort_unstable();
         tree.restored.retain(|call| calls.binary_search(&call.0).is_err());
@@ -248,7 +248,7 @@ struct Passes {
 }
 
 /// What a loop counts, and the numbers of the first pass that are made of it.
-pub(super) struct Counter {
+struct Counter {
     places: Vec<(Id, Made)>,
     from: f64,
     step: f64,
@@ -352,7 +352,7 @@ fn passes(tree: &Tree, closed: &[Closed], block: List, above: u32, until: Id, at
             }
             let last = at + count * length;
             // But nobody writes `a[1] = 0 a[2] = 0 a[3] = 0` in one line.
-            let counted = count > 2 && counter.is_some();
+            let counted = count > 2 && (counter.is_some() || begins(tree, block.start as usize, at));
             if (pass.first != pass.last || apart || counted) && !escapes(tree, at..last, last..end, until) {
                 return Some(Passes { length, passes: count, counter, calls });
             }
@@ -421,7 +421,7 @@ fn passes_alone(tree: &Tree, closed: &[Closed], looks: &[u64], start: usize, unt
         if count > WRITTEN_OUT {
             return None;
         }
-        if size < LONE || count < 3 {
+        if count < 3 || size < LONE && !begins(tree, start, at) {
             continue;
         }
         if let Some((counter, calls)) = counts(tree, at, length, count) {
@@ -437,6 +437,20 @@ fn passes_alone(tree: &Tree, closed: &[Closed], looks: &[u64], start: usize, unt
     None
 }
 
+/// Whether a variable begins above the first of some steps as a loop has it:
+/// nobody adds three terms to 0, nor puts texts together one by one.
+fn begins(tree: &Tree, start: usize, at: usize) -> bool {
+    let Stmt::Compound { op, target, .. } = tree.stmts[at] else { return false };
+    let Some(Stmt::Declare { names, values }) = tree.stmts[start..at].last() else { return false };
+    let first = |list: List| tree.list(list).first().map(|&value| tree.expr(value));
+    names.len == 1
+        && tree.expr(target) == Expr::Local(tree.bindings[names.start as usize])
+        && matches!(
+            (op, first(*values)),
+            (Binary::Add, Some(Expr::Number(0.0))) | (Binary::Mul, Some(Expr::Number(1.0))) | (Binary::Concat, Some(Expr::String(_)))
+        )
+}
+
 /// Whether the passes are the end of a longer row, which is no loop then.
 fn begins_above(tree: &Tree, at: usize, length: usize, passes: usize) -> bool {
     counts(tree, at - length, length, passes + 1).is_some()
@@ -449,21 +463,12 @@ fn counts(tree: &Tree, at: usize, length: usize, passes: usize) -> Option<(Optio
     if only_declares {
         return None;
     }
-    counted(tree, passes, |alike, pass| (0..length).all(|part| alike.statements(at + part, at + pass * length + part)))
-}
-
-/// The same for pieces of any kind: `like` compares the first with another one.
-pub(super) fn counted(
-    tree: &Tree,
-    passes: usize,
-    like: impl Fn(&mut Alike<'_>, usize) -> bool,
-) -> Option<(Option<Counter>, Vec<Id>)> {
     // By place: the number of the first pass, and what the second adds to it.
     let mut places: Vec<(Id, f64, f64)> = Vec::new();
     let mut calls = Vec::new();
     for pass in 1..passes {
         let mut alike = Alike { numbers: Some(Vec::new()), ..Alike::new(tree) };
-        if !like(&mut alike, pass) {
+        if !(0..length).all(|part| alike.statements(at + part, at + pass * length + part)) {
             return None;
         }
         calls.append(&mut alike.calls);
@@ -522,7 +527,7 @@ fn escapes(tree: &Tree, passes: std::ops::Range<usize>, behind: std::ops::Range<
 }
 
 /// Whether statements, or the condition below them, have one of the variables.
-pub(super) fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> bool {
+fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> bool {
     let mut blocks = vec![list];
     let mut values: Vec<Id> = Vec::new();
     values.extend((until != NONE).then_some(until));
@@ -575,7 +580,7 @@ pub(super) fn mentions(tree: &Tree, list: List, until: Id, locals: &[Local]) -> 
     false
 }
 
-pub(super) fn write_loop(tree: &mut Tree, body: List, passes: usize, counter: Option<Counter>) -> Stmt {
+fn write_loop(tree: &mut Tree, body: List, passes: usize, counter: Option<Counter>) -> Stmt {
     let local = Local(tree.locals.len() as u32);
     tree.locals.push(Variable { loops: true, invented: true, register: u8::MAX, ..Variable::default() });
     let (from, step) = match &counter {

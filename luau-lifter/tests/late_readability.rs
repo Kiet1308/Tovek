@@ -98,8 +98,8 @@ fn copies_folded_for_constant_arguments_are_calls_again() {
     // Dropped arms, folded arithmetic and comparisons, stores folded into
     // the constructor, and spread arms: each copy is its call.
     for call in ["local result = collect(1, nil, 3) -- inferred equivalent call",
-        "in pairs(collect(\"x\", \"y\", \"z\")) do -- inferred equivalent call",
-        "local result2 = fill(3) -- inferred equivalent call",
+        "local result2 = collect(\"x\", \"y\", \"z\") -- inferred equivalent call\nfor k, v in pairs(result2) do\n",
+        "local result3 = fill(3) -- inferred equivalent call",
         "local counted2 = counted(4) -- inferred equivalent call"]
     {
         assert!(source.contains(call), "{call}\n{source}");
@@ -114,7 +114,7 @@ fn stored_results_reference_captures_and_folded_flags_are_calls_again() {
     // into locals the caller has, or into one nothing reads after.
     for call in ["\ttrack({ -- inferred equivalent call\n",
         "\t\t\tupdate(false) -- inferred equivalent call\n",
-        "\tprint(basis(i, 3), v2) -- inferred equivalent call\n",
+        "\tlocal basis2 = basis(i, 3) -- inferred equivalent call\n\tprint(basis2, v2)\n",
         "\tv, v2 = basis(-i, i + 1) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
@@ -222,8 +222,8 @@ fn a_select_on_parameters_is_a_call_where_its_arguments_are_truthy() {
     let source = decompile(SELECT_TRUTHY_ARGUMENTS);
     // `v < 0 and 0 or v > 1 and 1 or v` is `clamp(v, 0, 1)`; after a
     // prefix the select folds into the store using it.
-    for call in ["return clamp(value or 1, 0, 1) * 2 -- inferred equivalent call\n",
-        "return 1 - clamp(value or 0, 0, 1) -- inferred equivalent call\n",
+    for call in ["\tlocal clamped = clamp(value or 1, 0, 1) -- inferred equivalent call\n\treturn clamped * 2\n",
+        "\tlocal clamped = clamp(value or 0, 0, 1) -- inferred equivalent call\n\treturn 1 - clamped\n",
         "Spin = clampUnit(p.Spin, 0, 2, 0.5) -- inferred equivalent call\n"]
     {
         assert!(source.contains(call), "{call}\n{source}");
@@ -429,7 +429,10 @@ fn copies_folding_a_type_tested_default_are_calls() {
 #[test]
 fn a_select_with_truthy_arms_keeps_its_condition_and_is_a_call() {
     let source = decompile(TRUTHY_ARMS);
-    assert!(source.contains("return p + (p2 + getRandom(max)) * 2, p - (p2 + getRandom(max)), (p2 + getRandom(max)) / 2 -- inferred equivalent call
+    assert!(source.contains("	local sum = p + (p2 + getRandom(max)) * 2 -- inferred equivalent call
+	local difference = p - (p2 + getRandom(max)) -- inferred equivalent call
+
+	return sum, difference, (p2 + getRandom(max)) / 2 -- inferred equivalent call
 "), "{source}");
     assert!(!source.contains("not max and 0"), "{source}");
 }
@@ -453,7 +456,8 @@ fn a_helper_capturing_its_loop_variable_is_called_in_that_iteration() {
 #[test]
 fn a_caller_declaration_inside_a_copy_leaves_it_whole() {
     let source = decompile(INTERLEAVED_DECLARATION);
-    assert!(source.contains("= math.max(hashInt(text, 3) % 10000 / 10000 - 0.5, 0, hashInt(text, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
+    assert!(source.contains("	local v = hashInt(text, 3) % 10000 / 10000 - 0.5 -- inferred equivalent call
+	local clamped = math.max(v, 0, hashInt(text, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(source.contains("local v2 = hashInt(text, 41) % 10000 / 10000 * 0.22 + 1 -- inferred equivalent call\n"), "{source}");
 }
@@ -471,7 +475,7 @@ fn guards_joined_across_nested_copies_are_calls() {
 #[test]
 fn an_argument_temp_goes_into_a_call_inside_an_expression() {
     let source = decompile(ARGUMENT_TEMP_INTO_HOST);
-    assert!(source.contains("local clamped = math.max(hashInt(p.Id, 3) % 10000 / 10000 - 0.5, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
+    assert!(source.contains("	local clamped = math.max(v, 0, hashInt(p.Id, 7) % 10000 / 10000 - 0.5) -- inferred equivalent call
 "), "{source}");
     assert!(!source.contains("local id"), "{source}");
 }
@@ -675,7 +679,7 @@ fn a_call_giving_one_value_drops_its_adjusting_parentheses() {
 #[test]
 fn a_helper_returning_its_own_local_after_a_loop_exit_is_a_call() {
     let source = decompile(OWN_LOCAL_LOOP_EXIT);
-    let line = "\tprint(find(v, a[1]), find(v, a[2]), total(b[1]), total(b[2])) -- inferred equivalent call\n";
+    let line = "\tlocal total3 = total(b[2]) -- inferred equivalent call\n\tprint(result, result2, total2, total3)\n";
     assert!(source.contains(line), "{line}\n{source}");
 }
 
@@ -812,7 +816,7 @@ fn a_result_read_after_its_statement_keeps_its_local() {
     let source = decompile(RESULT);
     assert!(!source.contains("UNNAMED"), "{source}");
     // It gives what it was given, a constant: that is what is read later.
-    assert!(source.contains("\tnote(h2(-3)) -- inferred equivalent call\n\tp2 = h0(p, 1, -3) -- inferred equivalent call\n"), "{source}");
+    assert!(source.contains("\tlocal result = h2(-3) -- inferred equivalent call\n\tnote(result)\n\tp2 = h0(p, 1, -3) -- inferred equivalent call\n"), "{source}");
 }
 
 /// `h2("", bump(), nil)`: the `nil` the copy shows for the last parameter

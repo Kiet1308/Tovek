@@ -61,7 +61,7 @@ fn a_result_nothing_takes_is_still_worked_out() {
 #[test]
 fn an_open_list_goes_into_a_closed_table_item_by_item() {
     let source = output(include_bytes!("fixtures/combined_statement_in_an_open_table.luaubc"));
-    let filled = "dict[key] = 1\ndict[1] = 2\nlocal result = Next()\ndict.k = result + result\n\ndo\n\tlocal v2 = table.pack(v, Next(nil, 3, nil))\n\tfor i = 1, v2.n do\n\t\tdict[1 + i] = v2[i]\n\tend\nend\n";
+    let filled = "dict[key] = 1\ndict[1] = 2\nlocal v2 = Next()\nv2 += v2\ndict.k = v2\n\ndo\n\tlocal v3 = table.pack(v, Next(nil, 3, nil))\n\tfor i = 1, v3.n do\n\t\tdict[1 + i] = v3[i]\n\tend\nend\n";
     assert!(source.contains(filled), "{source}");
 }
 
@@ -81,7 +81,7 @@ fn a_call_with_something_false_is_none_with_something_true() {
 fn keys_raise_as_luau_has_it_and_entries_do_not() {
     let source = output(include_bytes!("fixtures/combined_keys_that_raise.luaubc"));
     assert!(source.contains("\t[vector.create(1, 2, 3)] = value2,\n"), "{source}");
-    assert!(source.contains("[(0 / 0)] = 1\nlocal result"), "{source}");
+    assert!(source.contains("[(0 / 0)] = 1\nlocal v2 = Next(1)\nv2 += v2\n"), "{source}");
     assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
 }
 

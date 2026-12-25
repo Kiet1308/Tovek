@@ -7,11 +7,13 @@
 //! that means two things.
 
 use super::{
-    operands::{CLOSE, COUNTS, EASY, MOVED, SEVERAL},
+    operands::{CLOSE, COUNTS, EASY, MOVED, SEVERAL, STEP},
     webs::Webs,
     *,
 };
-use crate::op_code::OpCode::{LOP_MOVE, LOP_RETURN};
+use crate::op_code::OpCode::{
+    LOP_GETGLOBAL, LOP_GETUPVAL, LOP_LOADK, LOP_LOADN, LOP_MOVE, LOP_RETURN, LOP_SETGLOBAL,
+};
 
 #[derive(Default)]
 pub(super) struct Variables {
@@ -70,6 +72,9 @@ impl Variables {
         self.joined(ir, webs, plan);
         self.inside(ir, operands, plan);
         self.recorded(ir, operands, webs, plan);
+        if program.is_exact(ir.proto()) && !program.function(ir.proto()).has_debug_info {
+            self.parameters(ir, operands, webs);
+        }
         self.direct.clear();
         self.compounds = false;
         if style != Style::Plain {
@@ -238,6 +243,18 @@ impl Variables {
         }
     }
 
+    /// Native code records the types of all variables but the parameters: what is
+    /// stored in the register of one, and is no variable by itself, goes to it.
+    fn parameters(&self, ir: &Ir<'_>, operands: &Operands, webs: &mut Webs) {
+        for (at, value) in ir.values[..ir.joins as usize].iter().enumerate() {
+            let Reading { forced, shared, captured, .. } = operands.of[at];
+            let stored = matches!(value.definition, Definition::Result(_)) && forced && (shared || !captured);
+            if stored && value.reg.0 < ir.parameters && !value.range.known() && operands.used(ir, ValueId(at as u32)) {
+                webs.join(ValueId(value.reg.0.into()), ValueId(at as u32));
+            }
+        }
+    }
+
     /// One variable for all that a register ever holds, but what closures or
     /// loops have and what stands right before its reader.
     fn registers(&mut self, ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, plan: &Plan) {
@@ -329,15 +346,12 @@ impl Variables {
         self.named.clear();
         self.named.extend((0..u32::from(ir.parameters)).map(ValueId));
         let mut backwards = false;
-        // Some variable has several values.
-        let mut joined = webs.any();
         let mut closings = operands.closings.iter().copied().peekable();
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let (range, part) = (ranges.of[at], self.part[at]);
             for join in ir.joins(BlockId(at as u32)) {
                 if !plan.chosen[join.index()].known() || operands.of[join.index()].forced {
                     self.hold(ir, operands, webs, ranges, join, range, keeps, None);
-                    joined = webs.any();
                 }
             }
             let (first, last) = (block.ops.start as usize, block.ops.end as usize - 1);
@@ -350,7 +364,8 @@ impl Variables {
                 // register no variable is in. The registers above it are free.
                 let reg = usize::from(ir.values[value].reg.0);
                 if (told & (CLOSE | EASY) == CLOSE | EASY) & (reg >= usize::from(ir.parameters)) & !keeps
-                    && !(joined && self.held(reg).0.known())
+                    && !self.held(reg).0.known()
+                    && !(told & STEP != 0 && self.goes_on(ir, operands, plan, self.passing[reg].0, ValueId(value as u32)))
                 {
                     self.top = self.top.min(reg);
                     self.passing[reg] =
@@ -370,7 +385,7 @@ impl Variables {
                     operands.of[value].forced |= reader.known() && !self.is_inner(value) && !part;
                 }
                 let maker = ir.maker(ValueId(value as u32)).expect("what an operation makes");
-                if (keeps || told & MOVED != 0 || joined && self.held(reg).0.known())
+                if (keeps || told & (MOVED | STEP) != 0 || self.held(reg).0.known())
                     && self.replaces(program, ir, operands, webs, plan, ranges, maker, range, keeps)
                 {
                     operands.of[value].forced = true;
@@ -389,7 +404,7 @@ impl Variables {
                 }
                 // One that is read once may stand where it is read, and the
                 // registers above such a one are free.
-                if !forced && uses <= 1 && ir.values[value].joined == 0 || self.is_inner(value) {
+                if !header && (!forced && uses <= 1 && ir.values[value].joined == 0 || self.is_inner(value)) {
                     self.top = self.top.min(reg);
                     let statement = !self.is_inner(value) && !part && told & SEVERAL == 0;
                     self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
@@ -399,7 +414,6 @@ impl Variables {
                 // The variables of a `for` are gone behind its body.
                 let range = if header { ranges.of[at + 1] } else { range };
                 self.hold(ir, operands, webs, ranges, ValueId(value as u32), range, keeps, computed);
-                joined = webs.any();
             }
             while let Some(close) = closings.next_if(|close| close.index() <= last) {
                 self.close(ir, close, plan.ends[at]);
@@ -443,7 +457,8 @@ impl Variables {
     ) -> bool {
         let op = ir.op(id);
         let value = op.writes.start as usize;
-        if op.writes.len() != 1 || operands.of[value].uses != 1 || ir.values[value].joined != 0 {
+        let Reading { uses, reader, told, captured, .. } = operands.of[value];
+        if op.writes.len() != 1 || uses == 0 || ir.values[value].joined != 0 {
             return false;
         }
         let reg = usize::from(ir.values[value].reg.0);
@@ -458,39 +473,54 @@ impl Variables {
             ir.op(made).effect == Effect::Call && ir.op(made).writes.len() == 1
         });
         let moved = call.is_some();
-        let (old, around) = if held.0.known() || !moved { held } else { self.passing[reg] };
-        let reader = operands.of[value].reader;
+        let goes_on = |old: ValueId| told & STEP != 0 && self.goes_on(ir, operands, plan, old, ValueId(value as u32));
+        let passing = self.passing[reg];
+        let (old, around) = if held.0.known() || !(moved || goes_on(passing.0)) { held } else { passing };
+        let goes_on = goes_on(old);
         let is_step = || self.is_step(ir, operands, webs, old, ValueId(value as u32));
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
-            && !operands.of[value].captured
+            && !captured
             && !(operands.of[old.index()].captured && !operands.of[old.index()].shared)
             && ranges.encloses(around, range)
             && (ranges.one_loop(ir, old, around, range) || is_step())
-            // `return f(x)`, if that is all the same.
-            && !(ir.op(reader).code == LOP_RETURN
-                && ir.op(reader).reads.len() == 1
-                && call.is_none_or(|call| place::gives_one(program, ir, call)))
-            && ((keeps || moved || is_step()) && self.reads(ir, operands, webs, plan, op, old, 8)
+            // `return f(x)`, if that is all the same. The last of several steps
+            // stays one like the others.
+            && (goes_on && webs.follows(old)
+                || uses != 1
+                || !(ir.op(reader).code == LOP_RETURN
+                    && ir.op(reader).reads.len() == 1
+                    && call.is_none_or(|call| place::gives_one(program, ir, call))))
+            && (self.reads(ir, operands, webs, plan, op, old, 8)
                 // `x = f()`
                 || keeps && moved && held.0.known())
     }
 
+    /// `sum = sum + f()`: whether a value may be the next one of what was read
+    /// once and is still in its register. A copy is no variable worth a step, and
+    /// `count += 1` goes through a register where `count` has none. A constant is
+    /// where several steps start: `1200 * scale` says it at once.
+    fn goes_on(&self, ir: &Ir<'_>, operands: &Operands, plan: &Plan, old: ValueId, value: ValueId) -> bool {
+        let (Some(before), Some(maker)) = (ir.maker(old), ir.maker(value)) else { return false };
+        let next = ir.value(value).reader;
+        let back = |store: OpId, read: OpId| {
+            matches!(plan.acts[store.index()], Act::Compound { read: old } if old == read)
+                || (ir.op(store).code, ir.op(read).code) == (LOP_SETGLOBAL, LOP_GETGLOBAL)
+        };
+        let reg = ir.value(value).reg;
+        let starts = match ir.op(before).code {
+            LOP_MOVE | LOP_GETUPVAL => false,
+            LOP_LOADN | LOP_LOADK => made_of(ir, operands, value).any(|made| ir.value(made).reg == reg),
+            _ => true,
+        };
+        starts && (before..=maker).contains(&ir.value(old).reader) && !(next.known() && back(next, before))
+    }
+
     /// `x += a` above `x = x * b % c`: whether what is made of a value in the
     /// register of a variable is the next value of that.
-    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &Webs, old: ValueId, mut value: ValueId) -> bool {
-        for _ in 0..32 {
-            if webs.one(value, old) {
-                return true;
-            }
-            let reader = operands.of[value.index()].reader;
-            if !reader.known() || ir.op(reader).writes.len() != 1 {
-                return false;
-            }
-            value = ValueId(ir.op(reader).writes.start);
-        }
-        false
+    fn is_step(&self, ir: &Ir<'_>, operands: &Operands, webs: &Webs, old: ValueId, value: ValueId) -> bool {
+        webs.one(value, old) || made_of(ir, operands, value).any(|made| webs.one(made, old))
     }
 
     /// Put a value into its register, and join it with the variable there if
@@ -536,7 +566,8 @@ impl Variables {
     }
 
     /// Whether the expression an operation computes reads a value. What stands
-    /// in a register of its own is a variable, and not part of it.
+    /// in a register of its own is a variable, and not part of it. So is what
+    /// stands on a line above or, where there are lines, on none that is known.
     fn reads(
         &self,
         ir: &Ir<'_>,
@@ -547,11 +578,13 @@ impl Variables {
         wanted: ValueId,
         depth: u32,
     ) -> bool {
+        let line = ir.lines.get(op.pc.index()).copied().unwrap_or(0);
         ir.reads[op.reads.range()].iter().any(|&read| {
             webs.one(read, wanted)
                 || depth != 0
                     && ir.maker(read).is_some_and(|maker| {
                         matches!(plan.acts[maker.index()], Act::Place | Act::Forward)
+                            && (line == 0 || ir.line(maker) >= line)
                             && place::evidence(ir, read, operands.of[read.index()].reader) == place::Frame::Operand
                             && self.reads(ir, operands, webs, plan, ir.op(maker), wanted, depth - 1)
                     })
@@ -733,6 +766,11 @@ impl Variables {
             };
         }
         declare_together(ir, plan);
+        for at in 0..plan.vars.len() {
+            if let Home::Before(below) = plan.vars[at].home {
+                plan.vars[at].home = Home::Before(in_order(ir, plan, plan.vars[at].reg, below));
+            }
+        }
     }
 
     /// Find the innermost range around all that has to do with each variable.
@@ -790,6 +828,38 @@ fn stands(plan: &Plan, joint: &[OpId], op: OpId) -> OpId {
         (_, Some(&last)) if last.known() => last,
         _ => op,
     }
+}
+
+/// A variable that is declared alone stands above the declarations right before
+/// its statement that have registers above its own, as it does in the source.
+/// Not above a function or a table, which are long.
+fn in_order(ir: &Ir<'_>, plan: &Plan, reg: Reg, below: OpId) -> OpId {
+    let Some(op) = ir.ops.get(below.index()) else { return below };
+    let mut first = below;
+    for id in (ir.block(op.block).ops.start..below.0).rev().map(OpId) {
+        match plan.acts[id.index()] {
+            Act::Nothing | Act::Place | Act::Forward => {}
+            Act::Store if !ir.op(id).closure.known() => {
+                let declared = plan.var(ValueId(ir.op(id).writes.start));
+                if !declared.is_some_and(|var| var.home == Home::At(id) && var.reg > reg) {
+                    break;
+                }
+                first = id;
+            }
+            _ => break,
+        }
+    }
+    first
+}
+
+/// What the last reader of a value makes of it, what the last one of that makes,
+/// and so on.
+fn made_of<'x>(ir: &'x Ir<'_>, operands: &'x Operands, value: ValueId) -> impl Iterator<Item = ValueId> + 'x {
+    let next = |value: &ValueId| {
+        let reader = operands.of[value.index()].reader;
+        (reader.known() && ir.op(reader).writes.len() == 1).then(|| ValueId(ir.op(reader).writes.start))
+    };
+    std::iter::successors(next(&value), next).take(31)
 }
 
 /// A `local` takes all targets of an assignment or none.

@@ -9,7 +9,18 @@ use super::{
     order::*,
     *,
 };
-use crate::{builtins, deserializer::constant::Constant, instruction::Word, op_code::OpCode::*};
+use crate::{
+    builtins,
+    deserializer::constant::Constant,
+    engine::{names, program::Codes},
+    instruction::Word,
+    op_code::OpCode::*,
+};
+
+static ARITHMETIC: Codes = Codes::of(&[
+    LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_IDIV, LOP_MOD, LOP_POW, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_IDIVK,
+    LOP_MODK, LOP_POWK, LOP_SUBRK, LOP_DIVRK,
+]);
 
 /// What a register says about the value in it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -23,6 +34,11 @@ pub(super) enum Frame {
 /// statement of up to that many.
 const SHORT: u16 = 8;
 const STATEMENT: u16 = 16;
+/// Of arithmetic one operation: more is a step.
+const ONE: u16 = 3;
+
+/// So many operations are looked at for the end of the next statement.
+const NEAR: usize = 64;
 
 /// Deeper expressions are split.
 pub(super) const DEEP: u8 = 100;
@@ -87,11 +103,11 @@ impl Walk<'_, '_> {
         }
         let mut evidence = self.frame(value, reader, framed);
         // `x = f()` moves the result down to `x`. A function that was copied
-        // moves what it returns as well: `t.Name = f()` needs no name for it.
-        // It has the line of its `return`, too.
+        // moves what it returns as well, wherever that goes, and has the line of
+        // its `return`: neither says anything of the call.
         let put_back = forwards
             && ir.maker(ir.operands(maker)[0]).is_some_and(|made| matches!(ir.op(made).form, Form::Restored(_)));
-        if forwards && evidence == Frame::Open && !(put_back && self.stored_by_name(reader, value)) {
+        if forwards && evidence == Frame::Open && !put_back {
             evidence = Frame::Variable;
         }
         // An argument is copied at once, also for a call Luau copies.
@@ -106,19 +122,17 @@ impl Walk<'_, '_> {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
         let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
-        let above = line != 0 && below != 0 && line < self.first_line(reader, below, maker);
+        let told = line != 0 && below != 0;
+        let above = told && line < self.first_line(reader, below, maker);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
             return Some(false);
         }
-        if evidence == Frame::Variable || above || ir.lines.is_empty() && self.is_held(value, reader) {
+        if evidence == Frame::Variable || above || !told && self.is_held(value, reader) {
             if self.is_snapshot(maker, reader) {
                 return None;
             }
-            let asked = Asked { maker, end, reader, value, from };
-            // Whether a value says what it is takes the longest to find out.
-            let named = ir.op(maker).closure.known();
-            return (self.reads_well(&asked) && (named || !self.has_name(value))).then_some(false);
+            return self.reads_well(&Asked { maker, end, reader, value, from }).then_some(false);
         }
         // A script calls its modules by a name, unless a line tells otherwise.
         (line != 0 || !self.is_module(maker) || self.stored_by_name(reader, value)).then_some(false)
@@ -263,36 +277,43 @@ impl Walk<'_, '_> {
         false
     }
 
-    /// F2, without lines: whether the register is still taken when the next
-    /// statement needs one.
+    /// F2, where no lines tell: whether the register is still taken in the next
+    /// statement that needs any. All a statement uses are above those of the
+    /// variables, and which one is the lowest is known at its end: the arguments
+    /// of a method or of a library call are there before the frame is.
     fn is_held(&self, value: ValueId, reader: OpId) -> bool {
         let ir = self.ir;
         let reg = ir.value(value).reg;
-        // What the reader makes takes its place.
-        if ir.op(reader).writes.range().any(|written| ir.values[written].reg == reg) {
+        let taken = |op: &Op| op.writes.range().any(|written| ir.values[written].reg == reg);
+        if taken(ir.op(reader)) {
             return false;
         }
-        let end = ir.block(ir.op(reader).block).ops.end as usize;
-        let mut lowest = None;
-        for at in (reader.index() + 1..end).take(24) {
-            let op = &ir.ops[at];
-            for written in op.writes.range() {
-                let written = ir.values[written].reg;
-                if written >= reg {
-                    lowest = Some(lowest.map_or(written, |lowest: Reg| lowest.min(written)));
-                }
-            }
-            if lowest == Some(reg) {
+        let end = ir.block(ir.op(reader).block).ops.end;
+        let mut above = false;
+        for id in (reader.0 + 1..end).take(NEAR).map(OpId) {
+            let op = ir.op(id);
+            let frame = match (op.form, op.code) {
+                (Form::Plain, LOP_CALL | LOP_NAMECALL) | (Form::For { .. }, _) => Some(ir.word(id).a),
+                (Form::Plain, LOP_CONCAT) => Some(ir.word(id).b),
+                _ => None,
+            };
+            let closed = matches!(op.effect, Effect::Close(from) if from <= reg);
+            if closed || taken(op) || frame.is_some_and(|frame| frame <= reg.0) {
                 return false;
             }
-            // An entry of a table is no statement: `f({ key = value })` still
-            // comes down to where the function was.
-            let entry = matches!(self.plan.acts[at], Act::Entry(_));
-            if op.writes.is_empty() && op.form != Form::Dead && lowest.is_some() && !entry {
-                break;
+            let waits = match self.plan.acts[id.index()] {
+                // What is left of a call put back tells nothing of the others.
+                Act::Nothing if !CONTROL.has(op.code) => continue,
+                Act::Nothing => self.chooses(op.block),
+                Act::Place | Act::Forward | Act::Literal(_) | Act::Entry(_) => true,
+                _ => false,
+            };
+            above |= frame.is_some() || op.writes.range().any(|written| ir.values[written].reg > reg);
+            if above && !waits {
+                return true;
             }
         }
-        lowest.is_some()
+        false
     }
 
     /// The line a reader starts on. A `return` has the line of what was
@@ -327,7 +348,9 @@ impl Walk<'_, '_> {
         matches!(self.plan.ends[block.index()], End::Operand | End::Header)
     }
 
-    /// P2: whether what may well be a variable reads better in place.
+    /// P2: whether what was a variable in the source reads better in place. Its
+    /// author made a step of it there, so it goes only if it is short and a name
+    /// would say nothing that the expression does not.
     fn reads_well(&mut self, asked: &Asked) -> bool {
         let ir = self.ir;
         let &Asked { maker, end, reader, value, from } = asked;
@@ -344,9 +367,20 @@ impl Walk<'_, '_> {
         if self.is_table(maker) && self.stored_by_name(reader, value) && self.is_next(end, reader) {
             return !self.is_one_of_several(reader);
         }
+        // What is stored at once is a statement already, and has a name there. Any
+        // other call or item of a table is a step.
+        let stored = matches!(
+            ir.op(reader).code,
+            LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUPVAL | LOP_SETGLOBAL
+        ) && ir.operands(reader).last() == Some(&value);
+        let made = self.behind_copies(maker);
+        if !stored && matches!(ir.op(made).code, LOP_CALL | LOP_NAMECALL | LOP_GETTABLE) && matches!(from, From::Op(_)) {
+            return false;
+        }
+        let short = if !stored && ARITHMETIC.has(ir.op(made).code) { ONE } else { SHORT };
         self.look(OpId(end.0 + 1));
         let seen = self.seen(from);
-        if seen.nodes > SHORT || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
+        if seen.nodes > short || seen.holds & (TABLE | FUNCTION | SELECT) != 0 {
             return false;
         }
         // `a.b():C()` is long enough before something else is done with it.
@@ -357,15 +391,18 @@ impl Walk<'_, '_> {
         if seen.holds & ACTS != 0 && self.is_text(reader) {
             return false;
         }
-        self.beside(reader, value, end).fold(seen.nodes, |nodes, other| nodes.saturating_add(other.nodes)) <= STATEMENT
+        self.beside(reader, value, end).fold(seen.nodes, u16::saturating_add) <= STATEMENT
+            // This takes the longest to find out.
+            && self.rank(value) < names::TELLING
     }
 
-    /// The other operands of a reader that are there already and stand in place.
-    fn beside(&self, reader: OpId, value: ValueId, end: OpId) -> impl Iterator<Item = Seen> + '_ {
+    /// How many nodes the other operands of a reader are, as far as they are
+    /// there already. What is still to come, or a variable, is one at least.
+    fn beside(&self, reader: OpId, value: ValueId, end: OpId) -> impl Iterator<Item = u16> + '_ {
         let operands = self.ir.operands(reader);
-        operands.iter().enumerate().filter_map(move |(at, &read)| {
-            let last = self.operands.of[read.index()].reader == reader && read != value && !operands[..at].contains(&read);
-            let from = self.operand(read).1.filter(|_| last)?;
+        operands.iter().enumerate().filter(move |&(_, &read)| read != value).map(move |(at, &read)| {
+            let last = self.operands.of[read.index()].reader == reader && !operands[..at].contains(&read);
+            let Some(from) = self.operand(read).1.filter(|_| last) else { return 1 };
             let whole = match from {
                 From::Op(maker) => match self.plan.acts[maker.index()] {
                     Act::Literal(literal) => self.plan.literals[literal.index()].last,
@@ -373,7 +410,7 @@ impl Walk<'_, '_> {
                 },
                 From::Choice(choice) => self.ir.end(self.plan.choices[choice.index()].last),
             };
-            (whole < end).then(|| self.seen(from))
+            if whole < end { self.seen(from).nodes } else { 1 }
         })
     }
 
@@ -400,15 +437,21 @@ impl Walk<'_, '_> {
             && self.plan.acts[between].iter().all(|act| !matches!(act, Act::Store | Act::Statement | Act::Multiple(_)))
     }
 
-    /// Whether `return` would give more than the one result that is taken.
-    fn gives_many(&self, from: From) -> bool {
-        let ir = self.ir;
-        let From::Op(mut maker) = from else { return false };
+    /// What makes a value, behind all copies of it.
+    fn behind_copies(&self, mut maker: OpId) -> OpId {
         while self.plan.acts[maker.index()] == Act::Forward
-            && let Some(copied) = ir.maker(ir.operands(maker)[0])
+            && let Some(copied) = self.ir.maker(self.ir.operands(maker)[0])
         {
             maker = copied;
         }
+        maker
+    }
+
+    /// Whether `return` would give more than the one result that is taken.
+    fn gives_many(&self, from: From) -> bool {
+        let ir = self.ir;
+        let From::Op(maker) = from else { return false };
+        let maker = self.behind_copies(maker);
         ir.op(maker).effect == Effect::Call
             && matches!(ir.op(maker).code, LOP_CALL | LOP_NAMECALL)
             && !gives_one(self.program, ir, maker)
@@ -493,7 +536,8 @@ impl Walk<'_, '_> {
     fn stored_by_name(&self, reader: OpId, value: ValueId) -> bool {
         match self.ir.op(reader).code {
             LOP_SETTABLEKS => self.ir.operands(reader).last() == Some(&value),
-            code => matches!(code, LOP_SETUPVAL | LOP_SETGLOBAL | LOP_MOVE),
+            LOP_MOVE => self.plan.acts[reader.index()] == Act::Store,
+            code => matches!(code, LOP_SETUPVAL | LOP_SETGLOBAL),
         }
     }
 
@@ -572,6 +616,19 @@ pub(super) fn gives_one(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool 
         }),
         _ => false,
     }
+}
+
+/// Whether a call does nothing but to give a result.
+pub(super) fn only_calculates(program: &Program<'_>, ir: &Ir<'_>, call: OpId) -> bool {
+    let op = ir.op(call);
+    if op.code != LOP_CALL || op.form != Form::Plain {
+        return false;
+    }
+    let path = match op.builtin.and_then(builtins::builtin_paths) {
+        Some([path, ..]) => path.split_once('.').or(Some(("", path))).map(|(of, name)| (of.as_bytes(), name.as_bytes())),
+        _ => ir.maker(ir.operands(call)[0]).and_then(|callee| library(program, ir, callee)),
+    };
+    path.is_some_and(builtins::only_calculates)
 }
 
 /// The library function an import is, if nobody can change it.

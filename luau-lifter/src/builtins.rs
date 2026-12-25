@@ -209,6 +209,21 @@ pub(crate) fn makes((library, name): Path) -> bool {
     }
 }
 
+/// Whether nothing but its result tells that it was called.
+pub(crate) fn only_calculates((library, name): Path) -> bool {
+    match library {
+        b"" => matches!(
+            name,
+            b"type" | b"typeof" | b"tostring" | b"tonumber" | b"rawget" | b"rawequal" | b"rawlen" | b"getmetatable" | b"select"
+        ),
+        b"math" => !matches!(name, b"random" | b"randomseed"),
+        b"string" => name != b"gsub",
+        b"bit32" | b"vector" | b"integer" => true,
+        b"buffer" => name.starts_with(b"read") || matches!(name, b"len" | b"tostring"),
+        _ => false,
+    }
+}
+
 /// How many numbers a function takes that raises unless it gets that many.
 pub(crate) fn takes((library, name): Path) -> Option<usize> {
     match (library, name) {

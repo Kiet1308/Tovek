@@ -97,6 +97,7 @@ mod shared_return_tail;
 mod single_file_usage_errors;
 mod source_layout;
 mod source_locals;
+mod steps_of_the_author;
 mod tables_filled_by_stores;
 mod tables_on_lines;
 mod template_repeated_key;
