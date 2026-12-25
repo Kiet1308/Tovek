@@ -261,7 +261,7 @@ impl Finder<'_, '_> {
                 continue;
             }
             let moves = |id: OpId| ir.op(id).code == LOP_MOVE && ir.op(id).form == Form::Plain;
-            if !moves(copy) || ir.op(copy).block != op.block || !self.stores(copy) {
+            if !moves(copy) || ir.op(copy).block != op.block || !self.stores(copy) || self.is_apart(copy, ValueId(at as u32)) {
                 continue;
             }
             let to = ir.op(copy).writes.start as usize;
@@ -283,6 +283,15 @@ impl Finder<'_, '_> {
                 self.direct.push(copy);
             }
         }
+    }
+
+    /// Whether a copy of a result goes down to a variable that was there, on a line
+    /// below the call: that is another statement. A new variable, above, would be
+    /// a second name for the result.
+    fn is_apart(&self, copy: OpId, result: ValueId) -> bool {
+        let ir = self.ir;
+        let call = ir.maker(result).map_or(0, |call| ir.line(call));
+        call != 0 && ir.line(copy) > call && ir.values[ir.op(copy).writes.start as usize].reg < ir.value(result).reg
     }
 
     /// Where a result of a call is stored, and how many copies stand between.
@@ -309,7 +318,7 @@ impl Finder<'_, '_> {
             let to = ValueId(ir.op(store).writes.start);
             let down = ir.value(to).reg < ir.value(value).reg;
             if self.stores(store) {
-                return down.then_some((store, copies));
+                return (down && !self.is_apart(store, result)).then_some((store, copies));
             }
             if self.plan.acts[store.index()] != Act::Forward {
                 return None;
@@ -317,7 +326,7 @@ impl Finder<'_, '_> {
             let reader = self.operands.of[to.index()].reader;
             let down_again = ir.op(reader).code == LOP_MOVE && self.goes_down(reader);
             if down && !framed(ir, reader, to) && !down_again {
-                return Some((store, copies));
+                return (!self.is_apart(store, result)).then_some((store, copies));
             }
             (value, copies) = (to, copies + 1);
         }

@@ -4,8 +4,11 @@
 
 use luau_lifter::engine::Request;
 
-fn has(parts: &[&str]) {
-    for bytecode in [&include_bytes!("fixtures/steps_of_the_author_g0.luaubc")[..], include_bytes!("fixtures/steps_of_the_author_g1.luaubc")] {
+const BARE: &[u8] = include_bytes!("fixtures/steps_of_the_author_g0.luaubc");
+const LINES: &[u8] = include_bytes!("fixtures/steps_of_the_author_g1.luaubc");
+
+fn each_has(bytecodes: &[&[u8]], parts: &[&str]) {
+    for &bytecode in bytecodes {
         let source = Request::new(bytecode, 1).execute().unwrap_or_else(|failure| panic!("{}", failure.message)).source;
         // Where no lines tell, blank ones stand elsewhere.
         let lines = source.replace("\n\n", "\n");
@@ -13,6 +16,10 @@ fn has(parts: &[&str]) {
             assert!(lines.contains(part), "{part}\n{source}");
         }
     }
+}
+
+fn has(parts: &[&str]) {
+    each_has(&[BARE, LINES], parts);
 }
 
 #[test]
@@ -59,6 +66,25 @@ fn a_result_is_kept_if_nothing_else_tells_of_the_call() {
 #[test]
 fn a_call_put_back_says_nothing_of_the_one_before_it() {
     has(&["(14, callback(1000)) -- inferred equivalent call\n"]);
+}
+
+#[test]
+fn a_variable_that_closures_share_is_updated_as_well() {
+    has(&["\tlocal lock = p.locks[key] or 0\n\tlock += 1\n\tp.locks[key] = lock\n"]);
+}
+
+#[test]
+fn a_result_moved_on_a_line_below_is_another_statement() {
+    each_has(&[LINES], &["\t\tlocal v, v2 = callback()\n\t\tcallback = v\n\t\tif v2 ~= nil then\n"]);
+}
+
+/// What comes next needs the register if that was only an operand.
+#[test]
+fn a_condition_of_several_lines_has_its_operands_in_place() {
+    each_has(&[LINES], &[
+        "\tif bit32.band(p.flags, p3) ~= p2.None then\n",
+        "\tlocal none = bit32.band(p.flags, 4)\n\tif none ~= p2.None then\n",
+    ]);
 }
 
 /// Native code records the types of its variables, but not those of its parameters.

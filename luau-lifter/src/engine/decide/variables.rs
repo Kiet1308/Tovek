@@ -457,7 +457,7 @@ impl Variables {
     ) -> bool {
         let op = ir.op(id);
         let value = op.writes.start as usize;
-        let Reading { uses, reader, told, captured, .. } = operands.of[value];
+        let Reading { uses, reader, told, .. } = operands.of[value];
         if op.writes.len() != 1 || uses == 0 || ir.values[value].joined != 0 {
             return false;
         }
@@ -481,8 +481,7 @@ impl Variables {
         old.known()
             && !self.is_inner(value)
             && !self.part[op.block.index()]
-            && !captured
-            && !(operands.of[old.index()].captured && !operands.of[old.index()].shared)
+            && ![value, old.index()].iter().any(|&at| operands.of[at].captured && !operands.of[at].shared)
             && ranges.encloses(around, range)
             && (ranges.one_loop(ir, old, around, range) || is_step())
             // `return f(x)`, if that is all the same. The last of several steps

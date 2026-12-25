@@ -76,4 +76,41 @@ local function entries(list, number)
 	return last
 end
 
-return { sums, tables, updates, declared, unread, entries }
+local function locked(self, key, later)
+	-- Closures share it, and it is updated before they are made.
+	local id = self.locks[key] or 0
+	id += 1
+	self.locks[key] = id
+	later(function()
+		id -= 1
+		return id
+	end)
+end
+
+local function told(message, data)
+	-- On a line below the call it is another statement.
+	if type(message) == "function" then
+		local text, more = message()
+		message = text
+		if more ~= nil then
+			data = more
+		end
+	end
+	print(message, data, data)
+end
+
+local function walked(node, kinds, change)
+	-- An operand may stand on a line above the rest of its condition.
+	if
+		bit32.band(node.flags, change)
+		~= kinds.None
+	then
+		node.first(kinds)
+	end
+	local kind = bit32.band(node.flags, 4)
+	if kind ~= kinds.None then
+		node.first(kinds)
+	end
+end
+
+return { sums, tables, updates, declared, unread, entries, locked, told, walked }

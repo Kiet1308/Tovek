@@ -123,7 +123,7 @@ impl Walk<'_, '_> {
         }
         let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
         let told = line != 0 && below != 0;
-        let above = told && line < self.first_line(reader, below, maker);
+        let above = told && line < self.first_line(reader, below, maker) && !self.is_free(value, reader);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
             return Some(false);
@@ -314,6 +314,21 @@ impl Walk<'_, '_> {
             }
         }
         false
+    }
+
+    /// Whether something else is made in the register right behind a test. Then
+    /// it was an operand, on an earlier line of a long condition.
+    fn is_free(&self, value: ValueId, test: OpId) -> bool {
+        let ir = self.ir;
+        let reg = ir.value(value).reg;
+        let code = ir.op(test).code;
+        let behind = || ir.blocks.get(ir.op(test).block.index() + 1);
+        CONTROL.has(code)
+            && code != LOP_RETURN
+            && behind().is_some_and(|next| {
+                let ops = &ir.ops[next.ops.range()];
+                ops.iter().flat_map(|op| op.writes.range()).any(|made| ir.values[made].reg == reg)
+            })
     }
 
     /// The line a reader starts on. A `return` has the line of what was
