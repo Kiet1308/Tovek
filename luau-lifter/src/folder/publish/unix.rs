@@ -4,8 +4,9 @@
 use super::*;
 use std::ffi::{CString, OsStr};
 use std::io;
-use std::os::fd::{AsRawFd, FromRawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd};
 use std::os::unix::{ffi::OsStrExt, fs::MetadataExt};
+use std::sync::{Once, RwLock, atomic::AtomicI32};
 
 fn done(result: libc::c_int) -> io::Result<libc::c_int> {
     if result < 0 { Err(io::Error::last_os_error()) } else { Ok(result) }
@@ -14,8 +15,7 @@ fn done(result: libc::c_int) -> io::Result<libc::c_int> {
 /// Opens `name` in `parent`. If that is a link, it fails.
 fn open_at(parent: &File, name: &OsStr, flags: libc::c_int) -> io::Result<File> {
     let name = CString::new(name.as_bytes())?;
-    // SAFETY: `name` ends with a zero, and whoever opens a file for writing says
-    // with which rights.
+    // SAFETY: `name` ends with a zero. The mode counts only where a file is made.
     let opened = || done(unsafe {
         libc::openat(parent.as_raw_fd(), name.as_ptr(), flags | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o666 as libc::c_uint)
     });
@@ -55,8 +55,52 @@ pub(super) fn open_child(parent: &File, name: &OsStr, make: bool) -> io::Result<
     }
 }
 
-/// A file is made in one step or not at all, but nobody waits for that here.
-pub(super) fn begin_file() {}
+/// Shared by the threads that make a file.
+static WRITING: RwLock<()> = RwLock::new(());
+
+/// The mark of a file that is being made: nobody ends the run before it is whole.
+pub(super) fn begin_file() -> impl Sized {
+    WRITING.read()
+}
+
+/// From now on a run that is ended by a signal (Ctrl+C, a closed terminal, `kill`
+/// without a number) ends between two files: those that are being made are
+/// finished first, which takes a few milliseconds.
+pub(super) fn end_between_files() {
+    static TOLD: AtomicI32 = AtomicI32::new(-1);
+    extern "C" fn ended(signal: libc::c_int) {
+        // A handler may do no more than this. A thread does the rest.
+        // SAFETY: the pipe is never closed.
+        unsafe { libc::write(TOLD.load(Ordering::Relaxed), (&raw const signal).cast(), size_of_val(&signal)) };
+    }
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let Ok((mut news, told)) = io::pipe() else { return };
+        TOLD.store(told.into_raw_fd(), Ordering::Relaxed);
+        std::thread::spawn(move || {
+            let mut signal = [0; size_of::<libc::c_int>()];
+            if news.read_exact(&mut signal).is_ok() {
+                // Never given back, so no other file is begun.
+                std::mem::forget(WRITING.write());
+                let signal = libc::c_int::from_ne_bytes(signal);
+                // SAFETY: now it ends the process, as if there had been no handler.
+                unsafe {
+                    libc::signal(signal, libc::SIG_DFL);
+                    libc::raise(signal);
+                }
+            }
+        });
+        for signal in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
+            // SAFETY: `ended` calls nothing but `write`. One that is ignored, as
+            // under `nohup`, stays so.
+            unsafe {
+                if libc::signal(signal, libc::SIG_IGN) != libc::SIG_IGN {
+                    libc::signal(signal, ended as extern "C" fn(libc::c_int) as libc::sighandler_t);
+                }
+            }
+        }
+    });
+}
 
 pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, File)> {
     let root = open_root(root)?;

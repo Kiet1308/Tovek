@@ -143,8 +143,7 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
         .map_err(|error| format!("open output generation lock: {error}"))?;
     file.lock()
         .map_err(|error| format!("lock output generation: {error}"))?;
-    #[cfg(windows)]
-    windows::end_between_files();
+    system::end_between_files();
     Ok(GenerationLock {
         _held: HeldFolders::new(&canonical_root),
         _file: file,
@@ -375,6 +374,7 @@ pub(super) fn check_folders(work: &[Work]) -> Result<(), i32> {
         {
             let link = std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_symlink());
             let why = if link { "it is a link".to_string() } else { error.to_string() };
+            let dir = dir.strip_prefix(root).ok().filter(|below| *below != Path::new("")).unwrap_or(dir);
             eprintln!("error: output folder {}: {why}", dir.display());
             refused.store(true, Ordering::Relaxed);
         }

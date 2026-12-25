@@ -58,7 +58,7 @@ is the lifter for Lua 5.1.
 - Scripts are read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64, with
   the key each one tells, from bytecode version 3 on.
 - A folder run reads and writes files beside the decompiling, on threads of their own. No source is
-  left in part by a full disk or by Ctrl+C on Windows.
+  left in part by a full disk or by Ctrl+C.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
@@ -264,9 +264,8 @@ any of these, all scripts are taken for those of one. `--no-game-names` turns it
 Files are read and written by threads of their own, since they mostly wait; `-t 1` has them
 too. The sources are the same for any number.
 
-A source is written whole or not at all, also on a full disk. On Windows, Ctrl+C ends a run
-between two files. A run that is killed, or stopped with Ctrl+C on Linux or macOS, may leave a
-few new files in part. The next run writes them again.
+A source is written whole or not at all, also on a full disk, and Ctrl+C ends a run between two
+files. Only a run that is killed may leave a few new files in part. The next run writes them again.
 
 On Windows most of that waiting is for Microsoft Defender. It looks at every script the
 first time somebody reads it, and at every source that is written, and needs some 5 ms of

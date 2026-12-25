@@ -62,10 +62,9 @@ fn interrupt(run: &mut Child) -> bool {
         // Ctrl+Break: only that can be sent to one program. None without a console.
         GenerateConsoleCtrlEvent(1, run.id()) != 0
     }
-    #[cfg(not(windows))]
-    {
-        let _ = run;
-        false
+    #[cfg(unix)]
+    unsafe {
+        libc::kill(run.id() as libc::pid_t, libc::SIGINT) == 0
     }
 }
 
