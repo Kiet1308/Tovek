@@ -6,6 +6,9 @@
 //!
 //! What says nothing is not written: `nil` as the only result, and that
 //! something is an instance.
+//!
+//! And `any`, where Luau would take a variable for a number and turn `2 * x`
+//! round, which the bytecode did not.
 
 use std::{
     borrow::Cow,
@@ -27,7 +30,7 @@ use crate::{
 
 #[derive(Default)]
 pub(super) struct Annotations {
-    pub parameters: Vec<(Local, Word)>,
+    pub variables: Vec<(Local, Word)>,
     pub results: Vec<(FnId, Word)>,
 }
 
@@ -52,7 +55,7 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
                 });
                 if let Some((name, optional)) = written {
                     let name = if optional { namer.pool.word(&format!("{name}?")) } else { namer.pool.word(name) };
-                    annotations.parameters.push((local, name));
+                    annotations.variables.push((local, name));
                 }
             }
         }
@@ -62,6 +65,9 @@ pub(super) fn annotations(namer: &mut Namer<'_>, spelled: &spell::Workspace) -> 
         if index != 0 && (Proof { namer, environment: &environment, steps: Cell::new(0) }).results(id, &mut text).is_some() {
             annotations.results.push((id, namer.pool.word(&text)));
         }
+    }
+    for local in (Proof { namer, environment: &environment, steps: Cell::new(0) }).misjudged() {
+        annotations.variables.push((local, namer.pool.word("any")));
     }
     annotations
 }
@@ -562,6 +568,77 @@ impl Proof<'_, '_> {
         }
         locals.sort_unstable();
         locals
+    }
+
+    /// The variables that begin as a number and may hold something else later,
+    /// where a number stands in front of one: `local x = 1 x = f() y = 2 * x`. Luau
+    /// goes by how it begins, and turns that round at `-O2`. As the bytecode has it
+    /// the other way, the source did not say so, and what `x` holds then may see
+    /// the difference, as does who reads the error.
+    fn misjudged(&self) -> Vec<Local> {
+        let Namer { tree, census, .. } = *self.namer;
+        let mut locals = Vec::new();
+        for &id in &census.first {
+            let Expr::Binary { right, .. } = tree.expr(id) else { continue };
+            let mut found = Vec::new();
+            if self.seems_number(right, &mut found, 0) {
+                locals.extend(found);
+            }
+        }
+        locals.sort_unstable();
+        locals.dedup();
+        locals
+    }
+
+    /// Whether Luau takes a value for a number: a variable is what it is declared
+    /// with. `found`: those it is wrong about, as far as anybody knows.
+    fn seems_number(&self, id: Id, found: &mut Vec<Local>, depth: u32) -> bool {
+        let Namer { tree, census, .. } = *self.namer;
+        if depth == 64 {
+            return false;
+        }
+        let mut all = |ids: &[Id]| ids.iter().all(|&id| self.seems_number(id, found, depth + 1));
+        match tree.expr(id) {
+            Expr::Number(_) | Expr::Unary { op: Unary::Length, .. } => true,
+            Expr::One(value) | Expr::Unary { op: Unary::Minus, value } => all(&[value]),
+            Expr::Binary { op, left, right } => {
+                use Binary::*;
+                matches!(op, Add | Sub | Mul | Div | IDiv | Mod | Pow) && all(&[left, right])
+            }
+            Expr::Select { arms, other } => {
+                let values: Vec<Id> = tree.list(arms).iter().skip(1).step_by(2).copied().chain([other]).collect();
+                all(&values)
+            }
+            Expr::Call { callee, .. } => {
+                matches!(self.library(callee), Some((b"math" | b"bit32", _))) && self.known(id) == Some(NUMBER)
+            }
+            Expr::Local(local) => match (self.namer.binding(local).home, census.uses(local).first()) {
+                // The type that is written tells.
+                _ if tree.locals[local.index()].annotation != 0 => false,
+                (Home::Counter(_), _) => true,
+                (Home::Parameter(_), _) => self.namer.annotation(local) == Some(("number", false)),
+                (Home::Local { .. }, Some(&Use { kind: Kind::Set, node, flags, .. }))
+                    if node != NONE && flags & (uses::DECLARED | uses::RESULT) == uses::DECLARED && all(&[node]) =>
+                {
+                    // Without a later store it is wrong only about what this is made of.
+                    if self.namer.binding(local).has(uses::LATER) && !self.is_number(local) {
+                        found.push(local);
+                    }
+                    true
+                }
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+
+    /// Whether all that is ever stored in a variable is a number.
+    fn is_number(&self, local: Local) -> bool {
+        self.namer.census.uses(local).iter().all(|used| match used.kind {
+            Kind::Set => used.node != NONE && used.flags & uses::RESULT == 0 && self.known(used.node) == Some(NUMBER),
+            Kind::Update => used.slot != CONCAT && self.known(used.node) == Some(NUMBER),
+            _ => true,
+        })
     }
 
     /// The value of a variable nothing is stored in after its declaration.

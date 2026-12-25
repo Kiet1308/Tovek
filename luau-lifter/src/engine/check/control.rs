@@ -312,12 +312,13 @@ impl Checker<'_, '_> {
         self.fault(last, "a `do` that ends in another statement")
     }
 
-    /// Whether this is a statement above the condition of the `repeat` the walk
-    /// is in, if it is in that.
+    /// Whether this is above the condition of the `repeat` the walk is in, if it
+    /// is in that: a statement stands there or behind it.
     fn ends_above_until(&self, last: OpId) -> bool {
         self.work.rounds.last().is_none_or(|round| match round.at.kind {
             LoopKind::Repeat { from, .. } if round.stage == Stage::Until => {
-                self.ir.op(last).block == from && !matches!(self.plan.acts[last.index()], Act::Nothing | Act::Place | Act::Forward)
+                let stands = |at: usize| !matches!(self.plan.acts[at], Act::Nothing | Act::Place | Act::Forward);
+                self.ir.op(last).block == from && (last.index()..self.ir.block(from).ops.end as usize).any(stands)
             }
             _ => true,
         })
@@ -670,7 +671,8 @@ impl Checker<'_, '_> {
                 }
                 if !self.plan.variable[self.plan.choices[id.index()].output.index()].known() {
                     let next = self.skip(id)?;
-                    let looped = self.top_loop();
+                    let list = self.work.frames.iter().rev().find(|frame| !matches!(frame.kind, Kind::Scope(_)));
+                    let looped = list.is_some_and(|list| list.kind == Kind::Loop);
                     let end = match self.work.rounds.last() {
                         // Nothing is between the statements of a `repeat` and its
                         // condition if nothing continues there.

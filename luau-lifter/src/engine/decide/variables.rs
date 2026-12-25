@@ -335,7 +335,11 @@ impl Variables {
         plan: &Plan,
         ranges: &Ranges,
     ) {
-        let keeps = style == Style::Tight || program.keeps_registers && !program.proto(ir.proto()).shares_lines;
+        let keeps = match style {
+            Style::Tight => true,
+            Style::Apart => false,
+            _ => program.keeps_registers && !program.proto(ir.proto()).shares_lines,
+        };
         let width = usize::from(program.function(ir.proto()).max_stack_size);
         if self.held.len() < width {
             self.held.resize(width, (ValueId::NONE, 0));

@@ -8,6 +8,7 @@
 //! stands at one operation: a store, a call for nothing, the operation whose
 //! results it keeps, the last entry of a literal, the first test of a choice.
 
+pub(in crate::engine) use limits::CROWDED;
 pub(in crate::engine) use operands::framed;
 
 use super::{program::Program, ssa::*};
@@ -21,6 +22,7 @@ mod literals;
 mod operands;
 mod order;
 mod place;
+mod registers;
 mod variables;
 mod webs;
 
@@ -280,6 +282,10 @@ pub(in crate::engine) struct Plan {
 pub(in crate::engine) enum Style {
     #[default]
     Readable,
+    /// A register that is used again is another variable, also where the compiler
+    /// keeps it for one as long as that is in scope: a function with more of them
+    /// than Luau has room for had blocks, and one ended there.
+    Apart,
     /// A register that is used again is one variable for all it holds: for a
     /// function that has more names than Luau has room for.
     Tight,
@@ -498,7 +504,7 @@ pub(in crate::engine) fn decide(
         work.variables.together(program, ir, &mut plan);
     }
     let size = program.function(ir.proto()).max_stack_size;
-    limits::scopes(ir, style, size, &work.operands, &work.variables, &work.ranges, &mut plan)?;
+    limits::scopes(program, ir, style, size, &work.operands, &work.variables, &work.ranges, &mut plan)?;
     plan.make_flags();
     Ok(plan)
 }

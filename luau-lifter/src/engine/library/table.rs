@@ -1,9 +1,9 @@
-//! Makes the [`Table`] from libraries whose sources were compiled with all they
+//! Makes the [`super::Table`] from libraries whose sources were compiled with all they
 //! record (`-O2 -g2`), or holds the one of this program against them:
 //! `scripts/library_table.py` runs both. A source is planned as if nothing had
 //! been recorded, as a script that uses it will be; the names come after.
 
-use super::{HEADS, PUBLIC, SMALLEST, Table, Walk, Workspace, bits};
+use super::{HEADS, SMALLEST, Walk, Workspace, bits, public};
 use crate::{
     deserializer::{
         chunk::Chunk,
@@ -34,9 +34,9 @@ pub struct Source {
 pub(super) struct Row {
     pub key: u64,
     file: usize,
-    /// For [`Table::heads`].
+    /// For [`super::Table::heads`].
     heads: [u64; 2],
-    /// As [`Table::names`] has them; empty for one that is not known.
+    /// As [`super::Table::names`] has them; empty for one that is not known.
     names: Vec<String>,
 }
 
@@ -81,7 +81,7 @@ pub fn make(sources: &[Source]) -> Result<Vec<u8>, String> {
 /// The functions of these sources that the table of this program does not have
 /// under their library with the same names, and how many there are in all.
 pub fn missing(sources: &[Source]) -> Result<(Vec<String>, usize), String> {
-    let table = Table::read(PUBLIC.ok_or("this program has no table")?);
+    let table = public().ok_or("this program has no table")?;
     let rows = rows(sources)?;
     let missing = rows.iter().filter(|row| {
         !table.same(row.key).any(|same| {

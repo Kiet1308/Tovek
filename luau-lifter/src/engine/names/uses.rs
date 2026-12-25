@@ -117,6 +117,9 @@ pub(super) const ELEMENT: u8 = 16;
 
 const NO_NAME: Text = Text(u32::MAX);
 
+/// Behind so many arms a place is far away, see [`Census::reaches`].
+const FAR: usize = 64;
+
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Use {
     pub node: Id,
@@ -273,6 +276,12 @@ pub(super) struct Census {
     returns: Vec<(u32, List)>,
     /// When each counting loop starts.
     pub counters: Vec<u32>,
+    /// `2 * x` and `2 + x`: a number stands first.
+    pub first: Vec<Id>,
+    /// What is stored from the first time on and before the second is not there
+    /// from the second to the third: one arm of an `if` does not see another, and
+    /// nothing sees what was stored before a `return`. By the second time.
+    apart: Vec<[u32; 3]>,
     pub vectors: bool,
     /// Something names a variable where none is declared.
     pub outside: bool,
@@ -321,6 +330,8 @@ impl Census {
         self.defined.clear();
         self.returns.clear();
         self.counters.clear();
+        self.first.clear();
+        self.apart.clear();
         self.vectors = false;
         self.outside = false;
         self.open.clear();
@@ -372,6 +383,14 @@ impl Census {
         }
         self.returns.sort_by_key(|&(function, _)| function);
         self.counters.sort_unstable();
+    }
+
+    /// Whether what is stored at one time may still be there at a later one, which
+    /// is said of no place far behind and of none in the next turn of a loop.
+    pub fn reaches(&self, store: u32, later: u32) -> bool {
+        let up_to = |time: u32| self.apart.partition_point(|&[_, to, _]| to <= time);
+        let between = &self.apart[up_to(store)..up_to(later)];
+        between.len() <= FAR && !between.iter().any(|&[from, _, end]| from <= store && later <= end)
     }
 
     /// What the `return`s of a function give, in their order.
@@ -467,6 +486,22 @@ impl Walk<'_> {
         let falls = self.statements(body);
         self.close(depth);
         self.top = top;
+        falls
+    }
+
+    /// An arm of an `if` that began at `first`.
+    fn arm(&mut self, first: u32, walk: impl FnOnce(&mut Self) -> bool) -> bool {
+        let (start, own) = (self.clock + 1, self.out.apart.len());
+        if first != start {
+            self.out.apart.push([first, start, start]);
+        }
+        let falls = walk(self);
+        if first != start {
+            self.out.apart[own][2] = self.clock;
+        }
+        if !falls {
+            self.out.apart.push([start, self.clock + 1, u32::MAX]);
+        }
         falls
     }
 
@@ -593,15 +628,18 @@ impl Walk<'_> {
             }
             Stmt::Call(call) => self.value(call),
             Stmt::If { arms, other } => {
+                let first = self.clock + 1;
                 let mut falls = other.is_empty();
                 for arm in &tree.arms[arms.range()] {
                     let leaves = arm.body.len == 1
                         && matches!(tree.block(arm.body)[0], Stmt::Return(_) | Stmt::Break | Stmt::Continue);
-                    self.condition(arm.test, node, if leaves { LEAVES } else { 0 }, 0);
-                    falls |= self.block(arm.body);
+                    falls |= self.arm(first, |walk| {
+                        walk.condition(arm.test, node, if leaves { LEAVES } else { 0 }, 0);
+                        walk.block(arm.body)
+                    });
                 }
                 if !other.is_empty() {
-                    falls |= self.block(other);
+                    falls |= self.arm(first, |walk| walk.block(other));
                 }
                 return falls;
             }
@@ -960,6 +998,8 @@ impl Walk<'_> {
                 if matches!(op, Binary::Equal | Binary::NotEqual) {
                     self.type_test(left, right);
                     self.type_test(right, left);
+                } else if matches!(op, Binary::Add | Binary::Mul) && matches!(self.tree.expr(left), Expr::Number(_)) {
+                    self.out.first.push(id);
                 }
                 let left = self.leaf(left, Use::new(Kind::Operand, id));
                 let right = self.leaf(right, Use { slot: 1, ..Use::new(Kind::Operand, id) });

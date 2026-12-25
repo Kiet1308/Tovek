@@ -206,6 +206,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 && namer.binding(local).stores <= 1
                 && !guess
                 && named.rank > TYPE
+                && named.why != Reason::Habit
                 && sure(named)
             {
                 links.of(local)[2].hear(WRITTEN, Some(named), namer.pool);
@@ -347,6 +348,7 @@ impl Namer<'_> {
     /// The name of an argument.
     fn argument_name(&mut self, value: Id) -> Option<Named> {
         if let Some(local) = self.local(value) {
+            let local = self.known_as(local);
             let binding = self.binding(local);
             if binding.home == Home::Parameter(0)
                 && self.on.receivers[binding.function as usize] != Receiver::None
@@ -356,7 +358,7 @@ impl Namer<'_> {
                 return self.pool.camel(class).map(|name| Named { name, rank: 45, noun: true, why: Reason::Call });
             }
             let named = self.on.named[local.index()];
-            if named.rank == 0 || !named.noun || says_nothing(named.name) {
+            if named.rank == 0 || !named.noun || named.why == Reason::Habit || says_nothing(named.name) {
                 return None;
             }
             // Only the head of a script spells `Humanoid` like that.
@@ -480,7 +482,7 @@ impl Namer<'_> {
         }
         match agreed.on()? {
             (Some(local), _) if !self.binding(local).home.is_parameter() => {
-                let (name, rank) = self.name(local);
+                let (name, rank) = self.name(self.known_as(local));
                 (rank > TYPE && !matches!(name, w::SELF | w::UNREAD)).then_some((name, rank))
             }
             (_, Some(name)) => {

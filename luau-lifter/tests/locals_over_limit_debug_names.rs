@@ -23,7 +23,8 @@ fn locals_of_one_name_keep_that_name_in_do_blocks() {
     let source = decompile(SAME_NAME);
     assert!(top_level_declarations(&source) < 200, "{source}");
     assert!(source.contains("\ndo\n\tlocal a = f(1)\n\tt[1] = g(1) + a\nend\n"), "{source}");
-    assert!(source.contains("\ndo\n\tlocal a = f(219)\n"), "{source}");
+    // Nothing takes room behind the last one: it ends with the script.
+    assert!(source.contains("\ndo\n\tlocal a = f(218)\n\tt[218] = g(218) + a\nend\nlocal a = f(219)\n"), "{source}");
 }
 
 #[test]
@@ -39,7 +40,8 @@ fn locals_of_many_names_keep_their_names_in_do_blocks() {
 fn a_block_takes_all_a_statement_declares() {
     let source = decompile(include_bytes!("fixtures/results_above_many_locals.luaubc"));
     assert!(source.contains("local v, v2 = make()\nprint(v2)\n\ndo\n\tlocal result = make()\n"), "{source}");
-    assert!(source.ends_with("end\n\nprint(v)"), "{source}");
+    assert_eq!(source.matches("do\n").count(), 1, "{source}");
+    assert!(source.ends_with("\n)\nprint(v)"), "{source}");
 }
 
 #[test]

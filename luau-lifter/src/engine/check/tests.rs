@@ -150,6 +150,17 @@ fn a_block_in_a_repeat_ends_above_the_condition() {
     assert_eq!(blocks(0, 3), Err("a variable that is read where it is not in scope"));
     assert_eq!(blocks(3, 4), Err("a `do` that begins in another statement"));
     assert_eq!(blocks(1, 4), Err("a `do` that ends in another statement"));
+    // `kept` is there with the word behind its tests, a copy that says nothing.
+    let around = |name, last: fn(&Ir, BlockId) -> OpId| {
+        said(BLOCKS, name, |ir, plan| {
+            let Choice { head, last: tests, .. } = plan.choices[0];
+            plan.scopes.push(Scope { first: head, last: last(ir, tests) });
+        })
+    };
+    assert_eq!(around("copied", |ir, tests| OpId(ir.block(tests).ops.end)), Ok(()));
+    assert_eq!(around("copied", |ir, _| nth(ir, LOP_LOADN, 2)), Err("a `do` that ends in another statement"));
+    // The store reads what the tests choose, in the block of the condition.
+    assert_eq!(around("stored", |ir, _| nth(ir, LOP_SETTABLEKS, 0)), Ok(()));
 }
 
 #[test]

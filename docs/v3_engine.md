@@ -47,9 +47,13 @@ Windows and one for Linux and macOS). What was tried in vain there is in
 `run.rs` drives the stages. It plans a few functions at once, one stage after the other for
 all of them, so that the code of a stage is at hand. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,
-the script is refused. `request.rs` and `report.rs` are what a caller sees: options,
-limits, statistics and the sidecars. `schedule.rs` spreads files and the functions
-of large files over threads; the text does not depend on it.
+the script is refused. Luau has room for 200 variables and 255 registers: a function near
+that gets blocks (`decide/limits.rs`), and `decide/registers.rs` counts what each statement
+takes, from the text that will be printed and as Luau gives registers out.
+
+`request.rs` and `report.rs` are what a caller sees: options, limits, statistics and the
+sidecars. `schedule.rs` spreads files and the functions of large files over threads; the
+text does not depend on it.
 
 ## What does not stand where the source had it
 
@@ -94,7 +98,9 @@ In `build`, on the finished statements:
 * **Recorded types** (`types.rs`). Native code records the types of its variables: what the
   source said, and what the compiler works out by itself. The first is written where the
   value does not tell it, `local size: vector = p.size`; the second is wrong for some
-  fields and is left out.
+  fields and is left out. One type is written for the compiler alone (`names/types.rs`):
+  Luau takes a variable that begins as a number for one and turns `2 * x` round, as an
+  object in `x` or an error may tell. `local x: any = 1` keeps it as the bytecode has it.
 
 ## Variables where the author had them
 
@@ -126,8 +132,9 @@ no goal by itself: `count += 1` stays, whatever the source says.
 `library.rs` gives every function a key: a hash of what the finished tree says, without
 names, types and lines. `library/public.table` has the keys of the functions of public
 libraries and what their variables are called there. The names go in as if the bytecode
-had recorded them, so nothing behind it knows of the table but the reports and the line
-at the top.
+had recorded them, so nothing behind it knows of the table but the reports, the line at
+the top and one rule of the names: a single letter of theirs (`v`, `t`) gives way where
+the script itself says a word (`names/letters.rs`).
 
 A function alone says little, small ones are alike by chance. So it counts if 40 tokens of
 other functions of its file are in the script too. Helpers of a few lines like `keys` and
@@ -142,6 +149,10 @@ Most scripts hold none of it and should not pay for it. So first come the functi
 name the table knows, and those without a name only if none of these is large enough to
 tell. A look at one ends after its first twelve tokens if none in the table begins like it.
 Once a function is found, all others of the script are looked at.
+
+The programs have the table in them. The module of the website would be a third larger with
+it, so `docs/assets/v3/tovek/worker.js` fetches `library.table` once the module runs and hands
+it over (`library::give`); a script that is there first waits for it a quarter of a second.
 
 The keys depend on how `decide` and `build` shape a program. After a change there the
 table is stale: scripts lose names, and no name becomes wrong. `tests/library.rs` or the
@@ -271,9 +282,9 @@ What finds mistakes nobody thought of, in the order of what they cost:
 |---|---|
 | `scripts/semantic_roundtrip.py` | Runs each program in `docs/failure_fixtures/semantic_roundtrip` before and after, at `-O0` to `-O2`, any `-g`, as version 9 (public Luau) or 14 (Roblox); `--newest`: by the newest Luau with all its features on. |
 | `scripts/check_deep_review.py` | The same for programs with a driver around them, and for patched bytecode that has to be refused. |
-| `scripts/check_annotations.py` | Compiles the outputs of the first with and without the types they carry: the code has to be the same. |
+| `scripts/check_annotations.py` | Compiles the outputs of the first with and without the types they carry, but for `any`: the code has to be the same. |
 | `scripts/mock_sources.py`, `scripts/mock_world` | Runs a script and its output in a made-up Roblox and compares every call, store and error in order. Works for any script, also for one that prints nothing. |
-| `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
+| `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. `--crowded`: functions with almost too many registers or variables for Luau. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
 | `scripts/public_source_roundtrip.py` | 1,383 pinned builds of open source modules: all of them decompile, parse and compile, and what was once proven equal stays so ([source-validation.md](engine-v3/source-validation.md)). |
 | `scripts/library_table.py --check` | Compiles the pinned sources and finds each of their functions in the table of public libraries. |
 | `scripts/check_inline_corpus.py`, `scripts/check_engine_calls.py` | Holds the calls that were put back against what a labeled compiler says it copied. |

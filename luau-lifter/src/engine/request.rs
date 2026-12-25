@@ -55,7 +55,7 @@ fn begin<'a>(request: Request<'a>, limits: Limits, prepared: Prepared<'a>) -> Re
         unique: options.dont_reuse_var,
         compact: options.compact_style,
         longest: limits.output_bytes,
-        library: library::PUBLIC.filter(|_| !request.settings.no_library_names).map(library::Table::read),
+        library: library::public().filter(|_| !request.settings.no_library_names),
         game: request.game,
     }))
 }

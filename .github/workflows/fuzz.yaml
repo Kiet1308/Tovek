@@ -48,18 +48,23 @@ jobs:
           cmake --build "$RUNNER_TEMP/program-fuzz" --target program-fuzz --parallel 4
 
       # All levels of -O and -g, by seed. Half of the seeds with all flags of
-      # Luau on, which makes other bytecode.
+      # Luau on, which makes other bytecode. A tenth as many programs are of the
+      # sort that has hardly room for its registers.
       - name: Fuzz a new seed range
         env:
           SEEDS: ${{ github.event.inputs.seeds || '20000' }}
         run: |
           from=$(( 10000000 + ${{ github.run_number }} * SEEDS ))
           failed=0
-          for flags in 0 1; do
+          fuzz() {
             python3 scripts/program_fuzz.py \
               --lifter target/release/luau-lifter --runner "$RUNNER_TEMP/program-fuzz/program-fuzz" \
-              --start $(( from + flags * SEEDS / 2 )) --seeds $(( SEEDS / 2 )) --flags $flags \
-              --work "$RUNNER_TEMP/fuzz" || failed=1
+              --work "$RUNNER_TEMP/fuzz" "$@" || failed=1
+          }
+          for flags in 0 1; do
+            start=$(( from + flags * SEEDS / 2 ))
+            fuzz --start $start --seeds $(( SEEDS / 2 )) --flags $flags
+            fuzz --start $start --seeds $(( SEEDS / 20 )) --flags $flags --crowded
           done
           exit $failed
 

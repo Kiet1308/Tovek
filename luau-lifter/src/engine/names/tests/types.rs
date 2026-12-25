@@ -2,7 +2,7 @@
 //! its own (`value!`), so that a program says what it is about; `p: vector3` is
 //! not used, a recorded type is given beside the program.
 
-use super::{Done, check_returns, run, run_typed};
+use super::{Done, check_returns, parse::parse, run, run_parsed, run_typed};
 use crate::{
     deserializer::function::*,
     engine::tree::{FnId, Text},
@@ -57,6 +57,61 @@ fn a_variable_with_one_value_has_its_type() {
         ("function f(x) for i = 1, 5 do if x[i] then return i end end return nil end", "number?"),
         ("function f(x) for k, v in x do return k end return nil end", ""),
     ]);
+}
+
+/// Which variables have a type, by when they are declared: Luau would take them
+/// for numbers by how they begin, and turn `2 * a` round.
+#[test]
+fn a_variable_that_only_begins_as_a_number_is_any() {
+    let cases: &[(&str, &[usize])] = &[
+        ("local a = 1 a = x() y = 2 * a", &[0]),
+        ("local a = 1 a = x() y = 2 + a", &[0]),
+        ("local a = 1 local function f() a = x() end y = 2 * a", &[0]),
+        ("local a = 1 a = x() y = 2 * -(a + 1)", &[0]),
+        ("local a = 1 a = x() local b = a y = 2 * b", &[0]),
+        ("local a, b = 1, 2 a, b = x() y = 2 * (a * b)", &[0, 1]),
+        ("local a = 1 a *= x y = 2 * a", &[0]),
+        ("local a = 1 a ..= x y = 2 * a", &[0]),
+        ("local a = #x a = nil y = 2 * a", &[0]),
+        ("local a = math.floor(x) a = nil y = 2 * a", &[0]),
+        ("local a = if x then 1 else 2 a = x() y = 2 * a", &[0]),
+        ("for i = 1, 5 do local a = i a = x() y = 2 * (a * i) end", &[1]),
+        // One of two results, what is left empty, and text of numbers.
+        ("local a = 1 x, a = math.floor(z) y = 2 * a", &[0]),
+        ("local a = 1 x, a = 2 y = 2 * a", &[0]),
+        ("local a = 1 a ..= 2 y = 2 * a", &[0]),
+        // The other way round, or worked out in one operation, it stays as it is.
+        ("local a = 1 a = x() y = a * 2 z = 2 - a", &[]),
+        // It is a number whatever happens.
+        ("local a = 1 a = 5 a += 1 a = math.max(a, x) y = 2 * a", &[]),
+        ("local a = #x local b = a + 1 y = 2 * b", &[]),
+        // Luau knows nothing of these, or not of all that is multiplied.
+        ("local a a = 1 a = x() y = 2 * a", &[]),
+        ("local a = 1 or x a = x() y = 2 * a", &[]),
+        ("local a = x() a = 1 y = 2 * a", &[]),
+        ("local a = if x then 1 else z a = x() y = 2 * a", &[]),
+        ("local a = 1 a = x() y = 2 * (a + x)", &[]),
+        ("local a = (x()) a = 1 y = 2 * a", &[]),
+        ("local a = os.clock() a = x() y = 2 * a", &[]),
+        ("local a = math.nothing(x) a = x() y = 2 * a", &[]),
+        ("local a, b = math.floor(x) b = x() y = 2 * b", &[]),
+        ("local a = 1 a = x() y = 2 * (a .. 1)", &[]),
+    ];
+    let any = |done: &Done| -> Vec<usize> {
+        let locals = done.program.tree.locals.iter().enumerate();
+        locals.filter(|(_, local)| local.annotation != 0 && done.text(Text(local.annotation - 1)) == "any").map(|local| local.0).collect()
+    };
+    for (source, expected) in cases {
+        assert_eq!(any(&run(source, None, false)), *expected, "{source}");
+    }
+    // Of a parameter the source tells, and of a variable it may.
+    let source = "function f(p) local a = 1 a = x() y = 2 * (a * p) end";
+    assert_eq!(any(&run_typed(source, None, false, &[&[LBC_TYPE_NUMBER]])), [1]);
+    assert_eq!(any(&run_typed(source, None, false, &[&[LBC_TYPE_NUMBER | LBC_TYPE_OPTIONAL_BIT]])), [0; 0]);
+    let source = "local a = 1 a = x() y = 2 * a";
+    let mut program = parse(source);
+    program.tree.locals[0].annotation = 1;
+    assert_eq!(any(&run_parsed(program, source, None, false, &[])), [0; 0]);
 }
 
 /// Each asks for the one before it twice.

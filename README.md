@@ -425,7 +425,8 @@ Fusion, Vide, Iris, Cmdr, TopbarPlus, Sift, Trove. Tovek knows about 12,000 func
 of 70 such libraries, in the versions that games hold, by a hash of what they do. Where
 enough functions of a script are the same as in one source file of a library, or the
 script is one such file and nothing else, their variables get the names the author gave
-them, and a line at the top says so and names the functions that are not the same:
+them, and a line at the top says so and names the functions that are not the same. An
+author's `v` or `t` is `item` or `list` where Tovek can tell what it is:
 
 ```lua
 -- 41 of 44 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemove
@@ -433,7 +434,8 @@ them, and a line at the top says so and names the functions that are not the sam
 
 Nothing but names and that line depends on it, and nothing is loaded: the table is in
 the program. `--no-library-names` turns it off, for a tool that compares names with a
-source, say. The Worker and the browser build do without the table for now.
+source, say. The website loads the table once the decompiler runs (0.4 MB); the Worker does
+without.
 [docs/library/NOTICES.md](docs/library/NOTICES.md) lists the libraries, their
 authors and licences.
 
@@ -685,7 +687,9 @@ cmake --build out/program-fuzz --target program-fuzz --parallel 4
 python scripts/program_fuzz.py --lifter target/release/luau-lifter --runner out/program-fuzz/program-fuzz --start 1000 --seeds 2000 --work out/fuzz
 ```
 
-`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn.
+`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn,
+`--crowded` sinh hàm gần hết chỗ của Luau: 255 thanh ghi, hay 200 biến mà nhiều biến đã hết
+phạm vi. Ở đó output cần khối `do` của riêng nó, và một thanh ghi đếm thiếu là hỏng cả script.
 
 Manifest phân tích batch dùng `corpus_hash_algorithm: ordered-content-sha256-v2`:
 băm đường dẫn theo thứ tự cùng SHA-256 của chính dữ liệu mỗi worker đã đọc.
