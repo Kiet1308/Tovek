@@ -35,6 +35,28 @@ fn outputs_are_written_only_where_they_differ() {
 }
 
 #[test]
+fn every_output_is_written_whoever_sends_it() {
+    let temp = TestDir::new("many-outputs");
+    let root = std::fs::canonicalize(&temp.0).unwrap();
+    let path = |at: usize| root.join(format!("{}/{}/{at}.luau", at % 7, at % 3));
+    // None is there, all are, and half of them are others.
+    for round in 0..3 {
+        let text = |at: usize| format!("return {}\n", if round == 2 { at / 2 * 2 } else { at }).repeat(at % 40).into_bytes();
+        let ((), failed) = OutputWriter::scope(&root, |writer| {
+            std::thread::scope(|scope| {
+                for first in 0..4 {
+                    scope.spawn(move || (first..800).step_by(4).for_each(|at| writer.write(&path(at), text(at))));
+                }
+            });
+        });
+        assert!(failed.is_empty(), "{failed:?}");
+        for at in 0..800 {
+            assert_eq!(std::fs::read(path(at)).unwrap(), text(at), "round {round}, {at}");
+        }
+    }
+}
+
+#[test]
 fn concurrent_atomic_writes_prepare_before_serialized_publication() {
     let directory = TestDir::new("parallel-publication");
     let root = std::fs::canonicalize(&directory.0).unwrap();
@@ -548,7 +570,7 @@ fn a_folder_that_is_swapped_for_a_link_is_never_followed() {
     std::fs::rename(&folder, &parked).unwrap();
     std::os::unix::fs::symlink(&outside, &folder).unwrap();
 
-    write_into(&open, &folder.join("A.luau"), b"a", true, false, || (), || Ok(())).unwrap();
+    write_into(&open, &folder.join("A.luau"), b"a", true, false, || Ok(())).unwrap();
     assert_eq!(std::fs::read(parked.join("A.luau")).unwrap(), b"a");
     for name in ["B.luau", "Below/C.luau"] {
         assert!(write_fresh(&root, &folder.join(name), b"b").is_err(), "{name}");

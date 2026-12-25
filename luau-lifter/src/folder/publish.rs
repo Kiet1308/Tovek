@@ -29,6 +29,11 @@ use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
+/// Whether the last file that was to be written was there. To make one that is
+/// there takes as long to fail as to open it, and the other way round. So what was
+/// right for the last one goes first.
+static THERE: AtomicBool = AtomicBool::new(false);
+
 /// Of each root that is being written into: the folders opened and checked so
 /// far. What is written goes by these and not by its path, so it lands there
 /// whatever somebody puts in the place of a folder meanwhile, and the way from the
@@ -229,9 +234,6 @@ pub(super) struct OutputWriter<'a> {
     news: Condvar,
     /// Less waits than [`OutputWriter::PENDING_LIMIT`].
     room: Condvar,
-    /// So many make files at once: more gain nothing, and it is work for the
-    /// system. All of them look at what is there.
-    turns: [Mutex<()>; 8],
     failed: Mutex<FxHashMap<PathBuf, std::io::Error>>,
 }
 
@@ -240,13 +242,22 @@ struct Queue {
     /// What waits, by its folder. A folder that is here waits or somebody is at it.
     files: FxHashMap<PathBuf, Vec<(PathBuf, Vec<u8>)>>,
     folders: VecDeque<PathBuf>,
+    /// How many writers are at work.
+    busy: usize,
     bytes: usize,
     closed: bool,
 }
 
+/// So many writers are of use: for making files eight, more only are more work for
+/// the system. To compare is a third of all there is to do in a run that finds the
+/// sources as they should be.
+fn writers() -> usize {
+    if THERE.load(Ordering::Relaxed) { (FILES.current_num_threads() * 2 / 3).max(8) } else { 8 }
+}
+
 impl OutputWriter<'_> {
-    /// Output bytes that may wait. Who has more waits as well.
-    const PENDING_LIMIT: usize = 64 << 20;
+    /// Output bytes that may wait. Who has more waits as well, in tests at once.
+    const PENDING_LIMIT: usize = if cfg!(test) { 1 << 10 } else { 64 << 20 };
 
     /// Run `work` and return its result, and the outputs below `root` that
     /// could not be written.
@@ -264,15 +275,13 @@ impl OutputWriter<'_> {
             queue: Default::default(),
             news: Default::default(),
             room: Default::default(),
-            turns: Default::default(),
             failed: Default::default(),
         };
         let result = FILES.in_place_scope(|scope| {
             // They wait for the queue, not for tasks of the pool: that would look
             // around for a while before it sleeps, after each output.
-            for number in 0..FILES.current_num_threads() {
-                let writer = &writer;
-                scope.spawn(move |_| writer.write_folders(&writer.turns[number % writer.turns.len()]));
+            for _ in 0..FILES.current_num_threads() {
+                scope.spawn(|_| writer.write_folders());
             }
             let _close = Close(&writer);
             work(&writer)
@@ -291,16 +300,25 @@ impl OutputWriter<'_> {
         }
         queue.files.insert(folder.to_path_buf(), vec![file]);
         queue.folders.push_back(folder.to_path_buf());
+        let more = queue.busy < writers();
         // Whoever wakes up needs the queue.
         drop(queue);
-        self.news.notify_one();
+        if more {
+            self.news.notify_one();
+        }
     }
 
-    fn write_folders(&self, turn: &Mutex<()>) {
+    fn write_folders(&self) {
         let mut queue = self.queue.lock().unwrap();
         loop {
-            queue = self.news.wait_while(queue, |queue| queue.folders.is_empty() && !queue.closed).unwrap();
-            let Some(folder) = queue.folders.pop_front() else { return };
+            let waits = |queue: &mut Queue| if queue.folders.is_empty() { !queue.closed } else { queue.busy >= writers() };
+            queue = self.news.wait_while(queue, waits).unwrap();
+            let Some(folder) = queue.folders.pop_front() else {
+                // Those that were too many wait until somebody tells them.
+                self.news.notify_all();
+                return;
+            };
+            queue.busy += 1;
             loop {
                 let files = std::mem::take(queue.files.get_mut(&folder).expect("nobody else is at it"));
                 if files.is_empty() {
@@ -308,7 +326,7 @@ impl OutputWriter<'_> {
                 }
                 drop(queue);
                 let bytes: usize = files.iter().map(|file| file.1.len()).sum();
-                self.write_files(&folder, files, turn);
+                self.write_files(&folder, files);
                 queue = self.queue.lock().unwrap();
                 let full = queue.bytes > Self::PENDING_LIMIT;
                 queue.bytes -= bytes;
@@ -317,15 +335,15 @@ impl OutputWriter<'_> {
                 }
             }
             queue.files.remove(&folder);
+            queue.busy -= 1;
         }
     }
 
-    fn write_files(&self, folder: &Path, files: Vec<(PathBuf, Vec<u8>)>, turn: &Mutex<()>) {
+    fn write_files(&self, folder: &Path, files: Vec<(PathBuf, Vec<u8>)>) {
         let parent = open_folder(self.root, folder, true);
-        let mut mine = None;
         for (path, bytes) in files {
             let written = match &parent {
-                Ok(parent) => write_into(parent, &path, &bytes, true, false, || _ = mine.get_or_insert_with(|| turn.lock()), || Ok(())),
+                Ok(parent) => write_into(parent, &path, &bytes, true, false, || Ok(())),
                 Err(error) => Err(std::io::Error::new(error.kind(), format!("open its folder: {error}"))),
             };
             if let Err(error) = written {
@@ -499,35 +517,28 @@ fn atomic_write_contained_flushing<G>(
     system::contained_components(root, path)?;
     let parent = open_folder(root, path.parent().unwrap_or(root), true)
         .map_err(|error| contextual("open contained parent", error))?;
-    write_into(&parent, path, bytes, replace_existing, flush, || (), before_publish)
+    write_into(&parent, path, bytes, replace_existing, flush, before_publish)
 }
 
 fn contextual(context: &str, error: std::io::Error) -> std::io::Error {
     std::io::Error::new(error.kind(), format!("{context}: {error}"))
 }
 
-/// Writes `bytes` to `path`, which is in the open folder `parent`. `before_making`
-/// is called once if there is something to do.
+/// Writes `bytes` to `path`, which is in the open folder `parent`.
 fn write_into<G>(
     parent: &File,
     path: &Path,
     bytes: &[u8],
     replace_existing: bool,
     flush: bool,
-    before_making: impl FnOnce(),
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
     let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
-    // To make a file that is there takes as long to fail as to open it, and the
-    // other way round. So what was right for the last one goes first.
-    static THERE: AtomicBool = AtomicBool::new(false);
     let look = !flush && replace_existing && THERE.load(Ordering::Relaxed);
     let mut same = if look { system::holds(parent, name, bytes) } else { None };
     if same == Some(true) {
         return before_publish();
     }
-    // First: who waits there must not keep the run from ending.
-    before_making();
     let _whole = system::begin_file();
     // A new file needs no temporary when the manifest of the run, written last,
     // vouches for it. None is made through a link, and none is written through.
