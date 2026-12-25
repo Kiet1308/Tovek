@@ -1,8 +1,8 @@
 -- Compiled with `luau-compile --binary -O0 -g1`, then the `JUMPIFNOT` of
 -- `if true then return end` was patched into a `NOP` (byte 102 of the
 -- .luaubc): the function always returns there and the code after it is
--- code no jump reaches, as Roblox's compiler leaves in some game scripts
--- (Blox Fruits CannonController's `targetAdded`).
+-- code no jump reaches, as Roblox's compiler leaves in some scripts of
+-- games.
 local state = {}
 local function targetAdded(target)
 	if state.enabled then end
