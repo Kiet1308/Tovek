@@ -116,6 +116,9 @@ impl Bits {
     }
 }
 
+/// So many lines a run of words can be on: an offset is a byte.
+const NEAR: usize = 256;
+
 struct Walk<'c> {
     chunk: &'c Chunk<'c>,
     facts: Facts,
@@ -372,19 +375,25 @@ impl<'c> Walk<'c> {
                 continue;
             }
             let first = base as usize;
-            if facts.last_on_line.len() <= first + usize::from(u8::MAX) {
-                facts.last_on_line.resize(first + usize::from(u8::MAX) + 1, 0);
+            if facts.last_on_line.len() < first + NEAR {
+                facts.last_on_line.resize(first + NEAR, 0);
             }
+            let near: &mut [u32; NEAR] = facts.last_on_line[first..].first_chunk_mut().expect("room for every offset");
+            let mut distinct = 0;
             facts.lines.extend(words.iter().map(|&delta| {
                 offset = offset.wrapping_add(delta);
-                let line = first + usize::from(offset);
-                let last = std::mem::replace(&mut facts.last_on_line[line], own);
-                let (new, other) = (last == 0 && line != 0, last != own && line != 0);
-                facts.distinct_lines += u32::from(new);
-                shares |= other && !new;
-                self.lends[last as usize] |= other;
-                line as u32
+                let line = base as u32 + u32::from(offset);
+                let last = std::mem::replace(&mut near[usize::from(offset)], own);
+                distinct += u32::from((last == 0) & (line != 0));
+                // One of the functions before this, which come in order: that is
+                // seldom so, and one test tells it.
+                if last.wrapping_sub(1) < own - 1 && line != 0 {
+                    shares = true;
+                    self.lends[last as usize] = true;
+                }
+                line
             }));
+            facts.distinct_lines += distinct;
         }
         (Span::between(start, facts.lines.len()), shares)
     }
