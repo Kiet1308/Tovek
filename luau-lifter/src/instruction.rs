@@ -77,20 +77,22 @@ impl Word {
     /// The words of a function, each opcode multiplied with `key`. Nobody can guess
     /// which operation comes next, so all words are treated alike: each may be
     /// the second one of what was read before it. What it says as an operation is
-    /// looked up in any case: then the look at one word waits for no other.
+    /// looked up in any case: then the look at one word waits for no other. And its
+    /// code is looked up again, not chosen: a choice may become a branch.
     pub fn read_all(words: &[[u8; 4]], key: u8) -> Result<Vec<Self>, &'static &'static str> {
         let Some((&first, rest)) = words.split_first() else { return Ok(Vec::new()) };
         // All bits if the next word is a second one.
         let mut second = 0;
         let mut known = true;
-        let mut read = |word: [u8; 4]| {
-            let said = SAID[usize::from(word[0].wrapping_mul(key))];
+        let mut read = |[code, a, b, c]: [u8; 4]| {
+            let code = code.wrapping_mul(key);
+            let said = SAID[usize::from(code)];
             let own = !second;
             second = said.second & own;
             known &= said.known | (own == 0);
             // As a word of its own a second one is all zeros, which is a NOP.
-            let [_, a, b, c] = (u32::from_le_bytes(word) & own).to_le_bytes();
-            (Self::bc(if own == 0 { LOP_NOP } else { said.code }, a, b, c), second)
+            let [code, a, b, c] = (u32::from_le_bytes([code, a, b, c]) & own).to_le_bytes();
+            (Self::bc(SAID[usize::from(code)].code, a, b, c), second)
         };
         let mut all = Vec::with_capacity(words.len());
         let (mut before, mut takes) = read(first);
