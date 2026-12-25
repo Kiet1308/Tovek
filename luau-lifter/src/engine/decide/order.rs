@@ -664,9 +664,8 @@ impl<'x, 'a> Walk<'x, 'a> {
         }
         // A closure takes variables, not what is in them.
         let count = ir.evaluated(op);
-        for index in (0..op.reads.len()).filter(|&index| index < from || index >= count) {
-            self.plan.reads[reads.start + index] = self.operand(ir.operands(id)[index]).0;
-        }
+        self.look_through(reads.start..reads.start + from);
+        self.look_through(reads.start + count..reads.end);
         if count == 2 && RELATIONS.has(op.code) {
             self.plan.reversed[id.index()] = self.is_turned(ir.operands(id));
         }
@@ -677,16 +676,18 @@ impl<'x, 'a> Walk<'x, 'a> {
         // The first variable the operation reads in its register: it does that
         // itself, behind all the operands.
         let mut late = (u32::MAX, From::Op(id));
-        let mut last = None;
+        let (several, mut last) = (ir.takes_rest(id), None);
         for index in (from + behind..count).chain(from..from + behind.min(count)) {
             let index = if turned { 1 - index } else { index };
             // `in f()` is one call for all the operands, `helper(a, f())` for the last.
-            let made = self.operand(ir.operands(id)[index]).1;
-            if made.is_some() && made == last && ir.takes_rest(id) {
-                self.plan.reads[reads.start + index] = ir.operands(id)[index];
-                continue;
+            if several {
+                let made = self.operand(ir.operands(id)[index]).1;
+                if made.is_some() && made == last {
+                    self.plan.reads[reads.start + index] = ir.operands(id)[index];
+                    continue;
+                }
+                last = made;
             }
-            last = made;
             let copied = in_frame && ir.copies_operand(id, index) || act == Act::Forward;
             self.follow(id, index, copied, &mut all, &mut late)?;
         }
