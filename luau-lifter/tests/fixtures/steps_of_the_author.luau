@@ -186,4 +186,19 @@ local function waiting(old, new, lanes)
 	return new.child
 end
 
-return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved, asked, scaled, waiting }
+local function checked(expect, value, run)
+	-- A field behind a call that goes on for some lines stands on the last of them.
+	expect(
+		run(value, 5)
+	).never.fails()
+	run(function()
+		value.done = run
+	end).ended = value
+	-- One of a variable is another statement.
+	local made = expect(
+		run(value, 6)
+	)
+	made.never.fails()
+end
+
+return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved, asked, scaled, waiting, checked }

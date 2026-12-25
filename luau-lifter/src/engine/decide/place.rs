@@ -119,7 +119,10 @@ impl Walk<'_, '_> {
         }
         let (line, below) = (ir.line(maker), ir.line(reader));
         let told = line != 0 && below != 0;
-        let above = told && line < self.first_line(reader, below, maker) && !self.is_free(value, reader);
+        let above = told
+            && line < self.first_line(reader, below, maker)
+            && !self.is_free(value, reader)
+            && !self.is_chain(value, reader);
         // A condition holds no statement but in its first block.
         if self.in_condition(made) {
             return Some(false);
@@ -347,6 +350,17 @@ impl Walk<'_, '_> {
                 let ops = &ir.ops[next.ops.range()];
                 ops.iter().flat_map(|op| op.writes.range()).any(|made| ir.values[made].reg == reg)
             })
+    }
+
+    /// `f(..).field`, where the lines tell nothing: the call may go on for some, and
+    /// the field stands on the last. A field of a variable is read into another
+    /// register, but for `x = x.field`, which says no more than that.
+    fn is_chain(&self, value: ValueId, reader: OpId) -> bool {
+        let ir = self.ir;
+        let op = ir.op(reader);
+        matches!(op.code, LOP_GETTABLE | LOP_GETTABLEKS | LOP_GETTABLEN)
+            && ir.operands(reader).first() == Some(&value)
+            && ir.values[op.writes.start as usize].reg == ir.value(value).reg
     }
 
     /// Whether `reader` is a test of one value that chooses nothing. It is not

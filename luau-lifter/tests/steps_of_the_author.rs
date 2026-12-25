@@ -69,6 +69,15 @@ fn a_call_put_back_says_nothing_of_the_one_before_it() {
 }
 
 #[test]
+fn a_field_on_the_last_line_of_a_call_belongs_to_it() {
+    has(&[
+        "\tcallback(done(ended, 5)).never.fails()\n",
+        "\tend).ended = ended\n",
+        "\tlocal result = callback(done(ended, 6))\n\tresult.never.fails()\n",
+    ]);
+}
+
+#[test]
 fn an_argument_of_a_call_put_back_has_no_line_but_a_register() {
     has(&["\tlocal children = p2.waiting.children\n", "(p, p2, children, callback) -- inferred equivalent call\n"]);
 }
