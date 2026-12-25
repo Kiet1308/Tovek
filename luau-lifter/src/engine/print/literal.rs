@@ -102,7 +102,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     pub(super) fn string(&mut self, text: &[u8]) -> Print {
         let plain = is_plain(text);
         // Most others are of another language, and stand as they are as well.
-        if plain || !text.iter().fold(false, |any, &byte| any | stops(byte)) && std::str::from_utf8(text).is_ok() {
+        if plain || !text.iter().fold(false, |any, &byte| any | stops(byte)) && (self.trusts || std::str::from_utf8(text).is_ok()) {
             self.has_room(text)?;
             self.byte(b'"');
             write(&mut self.out, text, self.bytes);
