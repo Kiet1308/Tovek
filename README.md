@@ -421,7 +421,8 @@ Fusion, Vide, Iris, Cmdr, TopbarPlus, Sift, Trove. Tovek knows about 12,000 func
 of 70 such libraries, in the versions that games hold, by a hash of what they do. Where
 enough functions of a script are the same as in one source file of a library, or the
 script is one such file and nothing else, their variables get the names the author gave
-them, and a line at the top says so and names the functions that are not the same:
+them, and a line at the top says so and names the functions that are not the same. An
+author's `v` or `t` is `item` or `list` where Tovek can tell what it is:
 
 ```lua
 -- 41 of 44 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemove

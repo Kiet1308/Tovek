@@ -6,7 +6,8 @@
 //! strongest evidence gives, strongest first: what the bytecode recorded, what
 //! its value calls itself ([`own`]), what is done with it ([`roles`],
 //! [`state`]), what calls say of each other ([`links`]), what other sources
-//! call such a variable ([`learned`]). In a run over a whole game the other
+//! call such a variable ([`learned`]). Only then those of a public library that
+//! are one letter ([`letters`]). In a run over a whole game the other
 //! scripts of it are asked too ([`game`]). None takes one that says it is of
 //! another kind than it is ([`kinds`]). At last each name is spelled so that it
 //! means its variable wherever it is printed ([`spell`]); this alone could
@@ -22,6 +23,7 @@ pub(in crate::engine) mod game;
 mod host;
 mod kinds;
 mod learned;
+mod letters;
 mod links;
 mod methods;
 mod own;
@@ -141,6 +143,7 @@ pub(in crate::engine) fn assign(tree: &mut Tree, input: &Input<'_>, work: &mut W
     learned::fill(&mut namer);
     // What waited for a name only other sources know.
     namer.decide_again();
+    namer.letters();
     let methods = spell::spell(&mut namer, speller, input.unique, input.vector3).ok_or("a class that hides what its methods read")?;
     let types = types::annotations(&mut namer, speller);
     let mut said = Vec::new();
@@ -253,9 +256,10 @@ struct Notes {
     renamed: Vec<u32>,
     now: u32,
     /// Variables in the order they are declared: those the bytecode names, those
-    /// that are still without a good name, and those that are one of the things
-    /// in a collection.
+    /// a library calls by one letter, those that are still without a good name,
+    /// and those that are one of the things in a collection.
     recorded: Vec<(Local, Text)>,
+    letters: Vec<(Local, Text)>,
     open: Vec<Local>,
     elements: Vec<Local>,
     /// Beside them: parameters some call passes a literal string.
@@ -511,6 +515,7 @@ impl<'w> Namer<'w> {
     /// Names nobody has to guess, and that of the table a script returns.
     fn facts(&mut self) {
         self.on.recorded.clear();
+        self.on.letters.clear();
         for &local in &self.census.order {
             let Variable { debug, class, exported, .. } = self.tree.locals[local.index()];
             let recorded = if debug != 0 && !exported { debug } else { class };
@@ -527,6 +532,11 @@ impl<'w> Namer<'w> {
                 continue;
             };
             if let Some(name) = self.pool.spelled(self.source, text).filter(|name| *name != w::UNREAD) {
+                // Something else may say it better.
+                if why == Reason::Library && self.pool.str(name).len() == 1 {
+                    self.on.letters.push((local, text));
+                    continue;
+                }
                 self.rename(local, Named { name, rank, noun: rank == RECORDED, why });
                 self.on.recorded.push((local, text));
             }

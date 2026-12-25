@@ -16,7 +16,9 @@ fn a_public_library_is_told_and_gives_its_names() {
     let heading = "-- 12 of 12 functions are the same as in timer 2.0.0 (Sleitnick/RbxUtil, MIT) and take their names from there\n\n";
     assert!(text.starts_with(heading), "{text}");
     assert!(text.contains("function Timer.simple(interval, callback, startNow, updateSignal, timeFn)\n"), "{text}");
-    assert!(text.contains("\t\t\tnextTick = start + self.Interval * n\n"), "{text}");
+    // There it says `n`, and `t` for the function that is called.
+    assert!(text.contains("\t\t\tnextTick = start + self.Interval * count\n"), "{text}");
+    assert!(text.contains("\tlocal timeFunction = self.TimeFunction\n"), "{text}");
 }
 
 /// A manifest of `scripts/library_table.py` has four kinds of sources. Here is a

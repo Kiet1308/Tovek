@@ -27,7 +27,10 @@ fn run(source: &'static str, script: Option<&str>, unique: bool) -> Done {
 
 /// With the recorded types of the parameters of the first functions.
 fn run_typed(source: &'static str, script: Option<&str>, unique: bool, types: &[&[u8]]) -> Done {
-    let mut program = parse(source);
+    run_parsed(parse(source), source, script, unique, types)
+}
+
+fn run_parsed(mut program: Parsed, source: &str, script: Option<&str>, unique: bool, types: &[&[u8]]) -> Done {
     for (index, function) in program.tree.functions.iter_mut().skip(1).take(types.len()).enumerate() {
         function.proto = index as u32;
     }

@@ -97,8 +97,9 @@ In `build`, on the finished statements:
 `library.rs` gives every function a key: a hash of what the finished tree says, without
 names, types and lines. `library/public.table` has the keys of the functions of public
 libraries and what their variables are called there. The names go in as if the bytecode
-had recorded them, so nothing behind it knows of the table but the reports and the line
-at the top.
+had recorded them, so nothing behind it knows of the table but the reports, the line at
+the top and one rule of the names: a single letter of theirs (`v`, `t`) gives way where
+the script itself says a word (`names/letters.rs`).
 
 A function alone says little, small ones are alike by chance. So it counts if 40 tokens of
 other functions of its file are in the script too. Helpers of a few lines like `keys` and

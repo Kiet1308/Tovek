@@ -1,7 +1,7 @@
 //! What the script says of a name itself: that it is the module it returns, and
 //! of what kind a variable is.
 
-use super::{check_all, run, run_typed};
+use super::{check_all, parse, run, run_parsed, run_typed};
 use crate::deserializer::function::*;
 
 /// The names in a script that is called so.
@@ -38,6 +38,76 @@ fn a_returned_function_is_spelled_as_the_script() {
     check_in("hooks/theme.lua", "local a = {} function a.f() end return a", "Theme");
     // One with a name of its own keeps it.
     check_in("Lamp.lua", "local function light(b) return b.z end return light", "light p");
+}
+
+/// The names in scripts whose recorded names (`x!`) are those of a public library.
+#[track_caller]
+fn check_library(cases: &[(&'static str, &str)]) {
+    for (source, expected) in cases {
+        let mut program = parse(source);
+        program.tree.borrowed = 1;
+        assert_eq!(run_parsed(program, source, None, false, &[]).names(), *expected, "{source}");
+    }
+}
+
+#[test]
+fn a_word_is_better_than_a_letter_of_a_library() {
+    check_library(&[
+        ("function f(t!) for k!, v! in ipairs(t) do y(v.z, k) end end", "list k item"),
+        ("function f(s!) y.Text = s end", "text"),
+        // The library has a word itself.
+        ("function f(words!) for _, one! in ipairs(words) do y(one.z) end end", "words _ one"),
+        // Nothing reads it, and nothing is said of it.
+        ("function f(v!) for k! in x do y() end end", "_ _"),
+        ("function f(t!, q!) y(t, q) end", "t q"),
+        // `a` prints as `p` if it is alone.
+        ("function f(t!, a!) y(a) y.Text = t end", "text a"),
+    ]);
+}
+
+#[test]
+fn a_letter_that_is_a_word_stays() {
+    check_library(&[
+        ("function f(x!, z!) y.Text = x y.Name = z end", "x z"),
+        ("function f(X!) y.Text = X end", "X"),
+        // Of a loop that counts, also where nothing reads it.
+        ("for j! = 1, 3 do y(j) end for j! = 1, 3 do y() end", "j j"),
+        // The parts of a color, and one letter of them.
+        ("function f(r!, g!, b!) y.Text = r y(g, b) end", "r g b"),
+        ("function f(R!, G!, B!) y.Text = R y(G, B) end", "R G B"),
+        ("function f(b!, c!) y.Text = b y(c) end", "text c"),
+        ("function f(g!, B!, r!) y.Text = g y(B, r) end", "text B r"),
+        ("function f(R!, G!, b!) y.Text = R y(G, b) end", "text G b"),
+        // Two of a kind.
+        ("function f(a!, b!) y.Text = a y(b) end", "a b"),
+        ("function f(a!, b!) y(a) y.Text = b end", "a b"),
+        ("function f(b!, a!) y.Text = a y(b) end", "b a"),
+        ("function f(a!, b!) y.Text = a y.Name = b end", "text name"),
+        // What the rules call by that letter yields to it, whatever has it behind.
+        ("function f(p) for k, v in p do y(k) local k! = v.q y(k, v) end end local function k() end y(k)", "items k2 item k k"),
+    ]);
+}
+
+/// Neither how a value is made nor another letter is better than the letter.
+#[test]
+fn a_letter_stays_beside_a_word_that_says_nothing() {
+    check_library(&[
+        ("local l! = x.a * 2 + x.b * 3 local m! = x.a * 4 + x.b * 5 y(l, m)", "l m"),
+        ("function f(h1!) local a! = h1 for _ = 1, 9 do a = y(a, h1) end return a, h1 end", "h1 a _"),
+    ]);
+}
+
+/// What calls such a function calls its variables like that, if nothing says more.
+#[test]
+fn a_letter_that_stays_names_what_is_passed_there() {
+    check_library(&[
+        ("local function f(s!, q!) y(s, q) end local a, b = z.a1, z.b1 f(a, b)", "f s q a1 b1"),
+        ("local function f(s!, q!) y(s, q) end function g(c) f(c, 1) end", "f s q s"),
+        ("local function f(s!, q!) y(s, q) end function g(c, d) f(c, d) end", "f s q s q"),
+        // A guess is not passed on, in neither direction.
+        ("local function f(q!) y(q) end local function playEmote(c) y(c) end function g(d) playEmote(d) f(1) end", "f q playEmote emoteAnim p"),
+        ("local function f(q!, d) y(q, d) end local function playEmote(c) y(c) f(1, c) end", "f q p playEmote emoteAnim"),
+    ]);
 }
 
 /// The names of the parameters of one function with these types.

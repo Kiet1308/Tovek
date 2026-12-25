@@ -206,6 +206,7 @@ pub(super) fn follow(namer: &mut Namer<'_>) -> bool {
                 && namer.binding(local).stores <= 1
                 && !guess
                 && named.rank > TYPE
+                && named.why != Reason::Habit
                 && sure(named)
             {
                 links.of(local)[2].hear(WRITTEN, Some(named), namer.pool);
@@ -356,7 +357,7 @@ impl Namer<'_> {
                 return self.pool.camel(class).map(|name| Named { name, rank: 45, noun: true, why: Reason::Call });
             }
             let named = self.on.named[local.index()];
-            if named.rank == 0 || !named.noun || says_nothing(named.name) {
+            if named.rank == 0 || !named.noun || named.why == Reason::Habit || says_nothing(named.name) {
                 return None;
             }
             // Only the head of a script spells `Humanoid` like that.
