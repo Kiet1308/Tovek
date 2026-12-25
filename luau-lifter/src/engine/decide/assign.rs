@@ -204,12 +204,20 @@ impl Finder<'_, '_> {
         if count == 0 || op.writes.range().skip(count).any(used) {
             return call;
         }
+        // Which of two values one variable gets nobody can tell.
+        let target = |store: OpId| match ir.op(store).code {
+            LOP_MOVE => Some((LOP_MOVE, ir.values[ir.op(store).writes.start as usize].reg.0)),
+            LOP_SETUPVAL => Some((LOP_SETUPVAL, ir.word(store).b)),
+            _ => None,
+        };
         // Behind a call put back the results go to a frame first.
         let start = self.plan.stores.len();
         let mut last = call;
         let mut copies = 0;
         for value in op.writes.range().take(count) {
-            let Some((store, between)) = self.result(ValueId(value as u32)).filter(|&(store, _)| store > last) else {
+            let another = |store| self.plan.stores[start..].iter().all(|&other| target(store).is_none() || target(other) != target(store));
+            let store = self.result(ValueId(value as u32)).filter(|&(store, _)| store > last && another(store));
+            let Some((store, between)) = store else {
                 self.plan.stores.truncate(start);
                 return call;
             };

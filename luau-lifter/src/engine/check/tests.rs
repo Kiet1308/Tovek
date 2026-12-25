@@ -336,6 +336,15 @@ fn swapped(ir: &Ir, plan: &mut Plan) {
     see_through(ir, plan);
 }
 
+/// `a, a = f()` does not say which result stays: these are two statements.
+#[test]
+fn two_results_for_one_variable_are_two_statements() {
+    let results = include_bytes!("../../../tests/fixtures/results_for_one_variable.luaubc");
+    for name in ["shared", "above"] {
+        assert_eq!(said(results, name, |_, _| {}), Ok(()), "{name}");
+    }
+}
+
 #[test]
 fn several_targets_take_their_values_first() {
     assert_eq!(said(PLANS, "swap", swapped), Ok(()));
