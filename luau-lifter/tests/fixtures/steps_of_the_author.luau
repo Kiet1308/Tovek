@@ -171,4 +171,19 @@ local function scaled(quest, cell, find)
 	return best, best, far, far
 end
 
-return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved, asked, scaled }
+local function filled(old, new, inside, lanes)
+	if old == nil then
+		new.child = lanes(new, nil, inside)
+	else
+		new.child = lanes(new, old.child, inside)
+	end
+end
+
+local function waiting(old, new, lanes)
+	-- What is part of a call put back has no line of its own.
+	local children = new.waiting.children
+	filled(old, new, children, lanes)
+	return new.child
+end
+
+return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved, asked, scaled, waiting }

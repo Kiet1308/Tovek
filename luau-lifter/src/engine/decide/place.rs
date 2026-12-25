@@ -149,8 +149,7 @@ impl Walk<'_, '_> {
             Frame::Variable => None,
             Frame::Open => {
                 let (line, below) = (ir.line(maker), ir.line(reader));
-                let above = line != 0 && below != 0 && line < below;
-                (!above && !ir.lines.is_empty()).then_some(false)
+                (below != 0 && line >= below).then_some(false)
             }
         }
     }

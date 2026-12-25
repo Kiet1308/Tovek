@@ -69,6 +69,11 @@ fn a_call_put_back_says_nothing_of_the_one_before_it() {
 }
 
 #[test]
+fn an_argument_of_a_call_put_back_has_no_line_but_a_register() {
+    has(&["\tlocal children = p2.waiting.children\n", "(p, p2, children, callback) -- inferred equivalent call\n"]);
+}
+
+#[test]
 fn a_variable_that_closures_share_is_updated_as_well() {
     has(&["\tlocal lock = p.locks[key] or 0\n\tlock += 1\n\tp.locks[key] = lock\n"]);
 }
