@@ -6,7 +6,7 @@
 //! `crowded_restored` with `-g0`, `crowded_loops`, `crowded_blocks`,
 //! `crowded_registers`, `crowded_exactly`, `crowded_nested`, `crowded_leaving` and
 //! `refused/crowded_beside` with `-O1 -g0`,
-//! `crowded_together` with `-O1 -g1`.
+//! `crowded_together` with `-O1 -g1`, `crowded_constants` with `-O0 -g0`.
 //! `crowded_restored` went through `scripts/roblox_opcodes.py`.
 
 fn decompile(bytecode: &[u8]) -> String {
@@ -128,6 +128,13 @@ fn what_is_worked_out_beside_its_variable_takes_a_register() {
     let bytecode = include_bytes!("fixtures/refused/crowded_beside.luaubc");
     let refused = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default());
     assert!(refused.is_err_and(|why| why.contains("more variables at once than Luau has room for")));
+}
+
+/// `"a" and f() and p` is written without its constant, and counted like that.
+#[test]
+fn constants_that_decide_nothing_are_not_counted_either() {
+    let source = decompile(include_bytes!("fixtures/crowded_constants.luaubc"));
+    assert_eq!(blocks(&source), [0, 1], "{source}");
 }
 
 /// The constants a call passes on have registers when it is put back, and none in

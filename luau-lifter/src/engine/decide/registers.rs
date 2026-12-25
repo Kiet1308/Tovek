@@ -126,11 +126,14 @@ pub(super) fn needs(program: &Program<'_>, ir: &Ir<'_>, ranges: &Ranges, plan: &
                 }),
         );
     }
+    let written = written(ir, plan);
     let mut count = Count {
         program,
         ir,
         ranges,
         plan,
+        gives_truth: gives_truth(ir, plan, &written),
+        written,
         hidden,
         values: vec![None; ir.values.len()],
         packs: vec![None; ir.packs.len()],
@@ -152,11 +155,66 @@ pub(super) fn needs(program: &Program<'_>, ir: &Ir<'_>, ranges: &Ranges, plan: &
     count.needs
 }
 
+/// Whether a value is a constant, and which way a test of it goes.
+fn truth(ir: &Ir<'_>, plan: &Plan, value: ValueId) -> Option<bool> {
+    let maker = ir.maker(value).filter(|_| !plan.variable[value.index()].known())?;
+    match ir.op(maker).code {
+        _ if ir.op(maker).form != Form::Plain => None,
+        LOP_LOADNIL => Some(false),
+        LOP_LOADB => Some(ir.word(maker).b != 0),
+        LOP_LOADN | LOP_LOADK => Some(true),
+        _ => None,
+    }
+}
+
+/// What asks for a value, and not how two of them compare.
+fn asks(ir: &Ir<'_>, test: OpId) -> bool {
+    matches!(ir.op(test).code, LOP_JUMPIF | LOP_JUMPIFNOT)
+}
+
+/// By node: the part that is written for it, as `a` for `true and a`. What a node
+/// is made of has a lower number.
+fn written(ir: &Ir<'_>, plan: &Plan) -> Vec<NodeId> {
+    let mut written: Vec<NodeId> = Vec::with_capacity(plan.nodes.len());
+    for (at, &node) in plan.nodes.iter().enumerate() {
+        let truth = |part: NodeId| match plan.nodes[written[part.index()].index()] {
+            Node::Value { value, .. } => truth(ir, plan, value),
+            Node::Test(op) if asks(ir, op) => truth(ir, plan, plan.operands(ir.op(op))[0]),
+            _ => None,
+        };
+        let part = match node {
+            Node::And(first, second) => truth(first).map(|truth| if truth { second } else { first }),
+            Node::Or(first, second) => truth(first).map(|truth| if truth { first } else { second }),
+            Node::Select(test, first, second) => truth(test).map(|truth| if truth { first } else { second }),
+            _ => None,
+        };
+        let part = part.map(|part| written[part.index()]);
+        written.push(part.unwrap_or(NodeId(at as u32)));
+    }
+    written
+}
+
+/// By node: whether what it gives is `true` or `false` in any case.
+fn gives_truth(ir: &Ir<'_>, plan: &Plan, written: &[NodeId]) -> Vec<bool> {
+    let mut gives: Vec<bool> = Vec::with_capacity(written.len());
+    for part in written {
+        let of = |node: NodeId| gives[written[node.index()].index()];
+        gives.push(match plan.nodes[part.index()] {
+            Node::Test(op) => !asks(ir, op),
+            Node::And(first, second) | Node::Or(first, second) => of(first) && of(second),
+            node => matches!(node, Node::Not(_)),
+        });
+    }
+    gives
+}
+
 struct Count<'x, 'a> {
     program: &'x Program<'a>,
     ir: &'x Ir<'a>,
     ranges: &'x Ranges,
     plan: &'x Plan,
+    written: Vec<NodeId>,
+    gives_truth: Vec<bool>,
     /// By range: the registers of the loops around that no variable has.
     hidden: Vec<usize>,
     /// Where values and the open results of calls go; a reader comes behind all it
@@ -210,17 +268,16 @@ impl Count<'_, '_> {
     }
 
     fn is_constant(&self, value: ValueId) -> bool {
-        !self.is_named(value)
-            && self.ir.maker(value).is_some_and(|maker| {
-                matches!(self.ir.op(maker).code, LOP_LOADNIL | LOP_LOADB | LOP_LOADN | LOP_LOADK)
-                    && self.ir.op(maker).form == Form::Plain
-            })
+        truth(self.ir, self.plan, value).is_some()
+    }
+
+    fn node(&self, id: NodeId) -> Node {
+        self.plan.nodes[self.written[id.index()].index()]
     }
 
     /// How a choice is written, if not as an `if`: where one of the two is `true` or
     /// `false`, and what asks is denied or gives one of these itself.
     fn joined(&self, test: NodeId, first: NodeId, second: NodeId) -> Option<Joined> {
-        let nodes = &self.plan.nodes;
         let (negated, other) = match () {
             () if self.is_boolean(first, false) => (true, second),
             () if self.is_boolean(second, true) => (true, first),
@@ -228,26 +285,16 @@ impl Count<'_, '_> {
             () if self.is_boolean(second, false) => (false, first),
             () => return None,
         };
-        let (negated, test) = match nodes[test.index()] {
+        let (negated, test) = match self.node(test) {
             Node::Not(of) if !negated => (true, of),
             _ => (negated, test),
         };
         let asked = |more| Joined { denied: None, more, one: false };
-        match nodes[test.index()] {
+        match self.node(test) {
             Node::Test(op) if self.equals(op) => Some(asked(0)),
-            _ if !negated => self.gives_truth(test).then(|| asked(0)),
+            _ if !negated => self.gives_truth[test.index()].then(|| asked(0)),
             Node::And(..) | Node::Or(..) if let Some(more) = self.distributed(test) => Some(asked(more)),
             _ => Some(Joined { denied: Some(test), more: 0, one: self.is_plain(other) }),
-        }
-    }
-
-    /// Whether what a test gives is `true` or `false` in any case.
-    fn gives_truth(&self, node: NodeId) -> bool {
-        match self.plan.nodes[node.index()] {
-            Node::Test(op) => !matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT),
-            Node::And(first, second) | Node::Or(first, second) => self.gives_truth(first) && self.gives_truth(second),
-            Node::Not(_) => true,
-            _ => false,
         }
     }
 
@@ -255,14 +302,13 @@ impl Count<'_, '_> {
     /// word, or if there are few and all are short: how many more registers are
     /// taken then where one of them begins.
     fn distributed(&self, node: NodeId) -> Option<usize> {
-        let nodes = &self.plan.nodes;
-        let whole = std::mem::discriminant(&nodes[node.index()]);
-        let compares = |node: NodeId| matches!(nodes[node.index()], Node::Test(op) if self.compares(op) || self.equals(op));
+        let whole = std::mem::discriminant(&self.node(node));
+        let compares = |node: NodeId| matches!(self.node(node), Node::Test(op) if self.compares(op) || self.equals(op));
         let (mut open, mut count) = (vec![node], 0);
         let (mut simple, mut short, mut more) = (false, true, 0);
         while let Some(part) = open.pop() {
-            match nodes[part.index()] {
-                Node::And(first, second) | Node::Or(first, second) if std::mem::discriminant(&nodes[part.index()]) == whole => {
+            match self.node(part) {
+                Node::And(first, second) | Node::Or(first, second) if std::mem::discriminant(&self.node(part)) == whole => {
                     open.extend([first, second]);
                     continue;
                 }
@@ -295,7 +341,7 @@ impl Count<'_, '_> {
 
     /// Whether a part of a choice is a constant that counts as true.
     fn is_true(&self, node: NodeId) -> bool {
-        let Node::Value { value, .. } = self.plan.nodes[node.index()] else { return false };
+        let Node::Value { value, .. } = self.node(node) else { return false };
         self.is_constant(value)
             && !self.is_boolean(node, false)
             && self.ir.maker(value).is_some_and(|maker| self.ir.op(maker).code != LOP_LOADNIL)
@@ -303,14 +349,14 @@ impl Count<'_, '_> {
 
     /// Whether a part of a choice is `true`, or `false`.
     fn is_boolean(&self, node: NodeId, truth: bool) -> bool {
-        let Node::Value { value, .. } = self.plan.nodes[node.index()] else { return false };
+        let Node::Value { value, .. } = self.node(node) else { return false };
         let maker = self.ir.maker(value).filter(|_| !self.is_named(value));
         maker.is_some_and(|maker| self.ir.op(maker).code == LOP_LOADB && (self.ir.word(maker).b != 0) == truth)
     }
 
     /// Whether a part of a choice is a variable or a constant.
     fn is_plain(&self, node: NodeId) -> bool {
-        let Node::Value { value, .. } = self.plan.nodes[node.index()] else { return false };
+        let Node::Value { value, .. } = self.node(node) else { return false };
         let copied = self.ir.maker(value).map(|maker| self.ir.op(maker)).filter(|maker| maker.code == LOP_MOVE);
         let value = if self.is_named(value) { value } else { copied.map_or(value, |copy| self.plan.operands(copy)[0]) };
         self.is_named(value) || self.is_constant(value)
@@ -354,8 +400,8 @@ impl Count<'_, '_> {
                 self.ir.blocks.get(block.index()).is_some_and(|block| self.ir.op(OpId(block.ops.start)).code == LOP_LOADB)
             }));
             self.condition(test, usize::from(value));
-            let of = if let Node::Not(of) = plan.nodes[test.index()] { of } else { test };
-            if let (End::If { arm, split, .. }, Node::Test(op)) = (end, plan.nodes[of.index()])
+            let of = if let Node::Not(of) = self.node(test) { of } else { test };
+            if let (End::If { arm, split, .. }, Node::Test(op)) = (end, self.node(of))
                 && matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT)
                 && arm != split
             {
@@ -381,7 +427,7 @@ impl Count<'_, '_> {
 
     /// `local x = if a then b else c` may be written as an `if` below `local x`.
     fn below(&self, node: NodeId, spot: Spot) -> Spot {
-        match self.plan.nodes[node.index()] {
+        match self.node(node) {
             Node::Select(test, first, second) if spot.into == Into::New && self.joined(test, first, second).is_none() => {
                 Spot { taken: spot.taken + 1, into: Into::Variable, ..spot }
             }
@@ -400,11 +446,11 @@ impl Count<'_, '_> {
     fn settle(&mut self) {
         while let Some(Part { node, kept, mut spot, mut next, chain }) = self.parts.pop() {
             // `a and b` is worked out in a register, `if a then b else c` in the variable.
-            let joined = match self.plan.nodes[node.index()] {
+            let joined = match self.node(node) {
                 Node::Select(test, first, second) => self.joined(test, first, second),
                 _ => None,
             };
-            let beside = match self.plan.nodes[node.index()] {
+            let beside = match self.node(node) {
                 Node::And(..) | Node::Or(..) => true,
                 // `if a then 1 else c` is written as `a and 1 or c`.
                 Node::Select(_, first, _) => joined.as_ref().map_or_else(|| self.is_true(first), |joined| !joined.one),
@@ -418,18 +464,18 @@ impl Count<'_, '_> {
             // A value of its own, in the next register.
             let value_at = |node, at| Part { node, kept: Kept::Whole, spot: Spot::new(at, spot.stands), next: at + 1, chain: None };
             let value = |node| value_at(node, next);
-            match self.plan.nodes[node.index()] {
+            match self.node(node) {
                 Node::Test(op) => self.test(op, kept, spot, next),
                 Node::Value { value, .. } => self.give(value, spot),
                 // `not (a == b)` is written as `a ~= b`.
                 Node::Not(of)
-                    if kept == Kept::Nothing || matches!(self.plan.nodes[of.index()], Node::Test(op) if self.equals(op)) =>
+                    if kept == Kept::Nothing || matches!(self.node(of), Node::Test(op) if self.equals(op)) =>
                 {
                     self.parts.push(part(of, kept));
                 }
                 Node::Not(of) => self.parts.push(value(of)),
                 Node::And(first, second) | Node::Or(first, second) => {
-                    let or = matches!(self.plan.nodes[node.index()], Node::Or(..));
+                    let or = matches!(self.node(node), Node::Or(..));
                     let sides = kept.sides(or);
                     // `f(a) and b` is one operation if `b` is a variable or a
                     // constant, `f(a) and b and c` is not.
@@ -455,8 +501,8 @@ impl Count<'_, '_> {
     /// Whether Luau works out a value before it asks what it is, for `and` and
     /// `or`: any but comparisons and what is made of those.
     fn is_slow(&self, node: NodeId) -> bool {
-        match self.plan.nodes[node.index()] {
-            Node::Test(op) => matches!(self.ir.op(op).code, LOP_JUMPIF | LOP_JUMPIFNOT),
+        match self.node(node) {
+            Node::Test(op) => asks(self.ir, op),
             Node::And(..) | Node::Or(..) => false,
             _ => true,
         }
