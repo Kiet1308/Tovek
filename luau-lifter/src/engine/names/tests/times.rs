@@ -56,10 +56,10 @@ fn a_copy_is_not_the_one_before_while_its_place_may_be_the_same() {
 #[test]
 fn what_is_kept_is_the_last_one_until_it_is_replaced() {
     check_all(&[
-        // Only read where the new one is still to come.
-        ("local a function f(b) x.Target = b if a == b then return end a = b end", "previousTarget target"),
-        ("local a for _, b in x do local c = b.Target if a ~= c then y(c) end a = c end", "previousTarget _ v target"),
-        // Read behind that as well.
+        // One word, whether it is read only where the new one is still to come
+        ("local a function f(b) x.Target = b if a == b then return end a = b end", "lastTarget target"),
+        ("local a for _, b in x do local c = b.Target if a ~= c then y(c) end a = c end", "lastTarget _ v target"),
+        // or behind that as well.
         ("local a function f(b) x.Target = b if a == b then return end a = b end function g() return a end", "lastTarget target"),
         ("local a function f(b) x.Target = b if a == b then return end a = b y(a) end", "lastTarget target"),
         ("local a function f(b) x.Now = b a = b y(function(c) return b - a end) end", "lastTime now _"),

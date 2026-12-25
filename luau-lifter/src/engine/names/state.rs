@@ -923,7 +923,7 @@ impl Namer<'_> {
             // Whether it is still the one, nobody knows here.
             Some(w::this)
         } else if compared && !taken && (above || moved || name == w::now || self.goes_on(local, source)) {
-            Some(if once && self.is_read_only_before(local) { w::previous } else { w::last })
+            Some(w::last)
         } else if compared && !taken || outside {
             Some(w::current)
         } else {
@@ -993,13 +993,6 @@ impl Namer<'_> {
             };
             reads.clone().any(|read| read.at > own && (read.at < store.at || self.census.reaches(store.at, read.at)))
         })
-    }
-
-    /// Whether what is read of a variable is always from the call or the turn
-    /// before: all of it stands above its one store.
-    fn is_read_only_before(&self, local: Local) -> bool {
-        let Some(own) = self.stores(local).find(|store| self.bare(store.node) != Expr::Nil) else { return false };
-        self.census.uses(local).iter().all(|used| used.writes() || used.function == own.function && used.at < own.at)
     }
 
     // ---- times
