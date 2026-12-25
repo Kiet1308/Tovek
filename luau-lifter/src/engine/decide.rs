@@ -498,7 +498,7 @@ pub(in crate::engine) fn decide(
     }
     work.variables.declare(ir, &work.ranges, &work.cells, &mut plan);
     if style == Style::Readable {
-        work.variables.together(ir, &mut plan);
+        work.variables.together(program, ir, &mut plan);
     }
     let size = program.function(ir.proto()).max_stack_size;
     limits::scopes(ir, style, size, &work.operands, &work.variables, &work.ranges, &mut plan)?;

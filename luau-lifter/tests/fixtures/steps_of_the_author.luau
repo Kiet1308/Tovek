@@ -120,8 +120,11 @@ local function moved(from, to, list, i, later)
 	local near, far = list[i], list[i + 1]
 	local total, count = 0, 0
 	local left, right = later(i - 1), later(i)
-	-- Two statements on a line: the second one needs the first.
+	-- Two statements on a line: the second one needs the first, or what the first one
+	-- needs is in the register the second one would have.
 	local wide = from.Wide local high = wide + 2
+	local over = to.Y * from.Y local below = to.Z
+	local best, most = nil, 7
 	local open, shut = from.Open, from.Shut
 	later(function()
 		open, shut = shut, open
@@ -129,8 +132,13 @@ local function moved(from, to, list, i, later)
 	for _, item in list do
 		total += item
 		count += 1
+		if item > most then
+			best, most = item, item
+		end
 	end
-	return x, y, z, dx * dy, near, far, total, count, left, right, wide, high, open, shut
+	local absolutePosition, absoluteRotation, absoluteSize = from.AbsolutePosition, from.AbsoluteRotation, from.AbsoluteSize
+	later(absolutePosition, absoluteRotation, absoluteSize, absoluteSize)
+	return x, y, z, dx * dy, near, far, total, count, left, right, wide, high, open, shut, over, below, best
 end
 
 return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved }

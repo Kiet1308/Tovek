@@ -389,7 +389,8 @@ impl Walk<'_, '_> {
             LOP_SETTABLE | LOP_SETTABLEKS | LOP_SETTABLEN | LOP_SETUPVAL | LOP_SETGLOBAL
         ) && ir.operands(reader).last() == Some(&value);
         let made = self.behind_copies(maker);
-        if !stored && matches!(ir.op(made).code, LOP_CALL | LOP_NAMECALL | LOP_GETTABLE) && matches!(from, From::Op(_)) {
+        let step = matches!(ir.op(made).code, LOP_CALL | LOP_NAMECALL | LOP_GETTABLE | LOP_GETTABLEN);
+        if !stored && step && matches!(from, From::Op(_)) {
             return false;
         }
         let short = if !stored && ARITHMETIC.has(ir.op(made).code) { ONE } else { SHORT };

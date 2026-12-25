@@ -94,7 +94,11 @@ fn short_values_of_one_statement_stay_together() {
         "\tlocal x, y, z = data.X, data.Y, data.Z\n\tlocal dx, dy = vector.X - data.X, vector.Y - data.Y\n",
         "\tlocal item, item2 = items[key], items[key + 1]\n\tlocal sum, count = 0, 0\n",
         "\tlocal result = callback(key - 1)\n\tlocal result2 = callback(key)\n",
-        "\tlocal wide = data.Wide\n\tlocal v = wide + 2\n\tlocal open = data.Open\n\tlocal shut = data.Shut\n",
+        "\tlocal wide = data.Wide\n\tlocal v = wide + 2\n",
+        "\tlocal product = vector.Y * data.Y\n\tlocal z2 = vector.Z\n",
+        "\tlocal foundItem\n\tlocal maxItem = 7\n",
+        "\tlocal open = data.Open\n\tlocal shut = data.Shut\n",
+        "\tlocal absolutePosition = data.AbsolutePosition\n\tlocal absoluteRotation = data.AbsoluteRotation\n",
     ]);
 }
 
@@ -106,9 +110,17 @@ fn what_native_code_stores_into_a_parameter_goes_there() {
     assert!(source.contains("\t\tp2 -= 2\n\t\tprint(p2, p2)\n"), "{source}");
 }
 
+const GIVEN_BACK: &[u8] = include_bytes!("fixtures/registers_given_back.luaubc");
+
 /// What is made in a register that was given back says nothing of those above it.
 #[test]
 fn a_variable_is_known_above_a_register_that_was_given_back() {
-    let source = Request::new(include_bytes!("fixtures/registers_given_back.luaubc"), 1).execute().unwrap().source;
-    assert!(source.contains("\tlocal result2 = callback(2)\n\tv += 1\n\tcallback(result2, v)\n\treturn v\n"), "{source}");
+    each_has(&[GIVEN_BACK], &["\tlocal result2 = callback(2)\n\tv += 1\n\tcallback(result2, v)\n"]);
+}
+
+/// `entry` gets the register of `result3`, and what it is made of was read from that
+/// on a line above: no step of it.
+#[test]
+fn a_register_that_was_given_back_goes_to_another_variable() {
+    each_has(&[GIVEN_BACK], &["\tlocal entry = callback[result3[1]]\n\tcallback(entry, entry)\n"]);
 }

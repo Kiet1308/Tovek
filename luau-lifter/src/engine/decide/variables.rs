@@ -779,7 +779,7 @@ impl Variables {
 
     /// Find declarations on one line, of registers in a row, that were one
     /// statement. When a variable that closures share is stored matters.
-    pub(super) fn together(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+    pub(super) fn together(&mut self, program: &Program<'_>, ir: &Ir<'_>, plan: &mut Plan) {
         self.declared.clear();
         if ir.lines.is_empty() {
             return;
@@ -798,7 +798,7 @@ impl Variables {
             });
             if !goes_on {
                 if end - start > 1 {
-                    assign::together(ir, plan, &self.declared[start..end]);
+                    assign::together(program, ir, plan, &self.declared[start..end]);
                 }
                 start = end;
             }
