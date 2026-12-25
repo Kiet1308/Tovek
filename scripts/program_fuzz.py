@@ -7,7 +7,8 @@ of entry, closures, coroutines, metamethods, libraries), a few variables that ar
 stored into again and again, and small functions that Luau -O2 copies to where
 they are called. A seed takes some features as its subject and leaves others out,
 so that the rest meet more often. Values are typed and real: NaN, -0, integer
-division, buffers, vectors and error objects all run.
+division, buffers, vectors and error objects all run. `--crowded` draws another
+sort: functions with almost too many registers or variables for Luau.
 
 `program_fuzz/runner.cpp` does the work in batches: it compiles all programs of a
 run, and runs bytecode and output with the real libraries, at the level of the
@@ -1474,6 +1475,117 @@ class Helpers(Maker):
         return s(body, super().program())
 
 
+class Crowded(Maker):
+    """Functions Luau has hardly room for: 255 registers, or 200 variables of which many are gone. The output needs
+    blocks of its own, and what does not end where a statement does is no program."""
+
+    def __init__(self, seed):
+        super().__init__(seed)
+        self.rng = random.Random(f"crowded:{seed}")
+
+    def program(self):
+        return self.registers() if self.rng.random() < 0.5 else self.loops()
+
+    def value(self, names):
+        """Of numbers and objects alike."""
+        rng, one, other = self.rng, self.rng.choice(names), self.rng.choice(names)
+        return rng.choice([f"T({one})", f"({one} + {rng.randint(1, 9)})", f"(Num({one}) > 3 and {other} or T(1))",
+            f"Num({one})", one, f"{{ {one}, n = {other} }}", f"`{{Num({one})}} {{Num({other})}}`", f'"a" .. Num({one}) .. "b"'])
+
+    def rows(self, names, size, new, most=9):
+        """Declarations of so many variables."""
+        rng, out = self.rng, []
+        while size > 0:
+            own = [new() for _ in range(min(size, rng.choice([1, 1, 2, 3, 5, most])))]
+            out.append(s("local ", ", ".join(own), " = ", ", ".join(self.value(names) for _ in own), "\n"))
+            names += own
+            size -= len(own)
+            if rng.random() < 0.2:
+                out.append(s("log(", ", ".join(rng.choice(names[-12:]) for _ in range(rng.randint(1, 5))), ")\n"))
+        return out
+
+    def around(self, names, depth):
+        """A long call somewhere in an expression, and about how many registers are taken where it begins."""
+        rng, one, other = self.rng, self.rng.choice(names), self.rng.choice(names)
+        if not depth:
+            return rng.choice([("p0(%s)", 1), ("p1:get(%s)", 2), ("Num(%s)", 1), ("T(%s)", 1)])
+        text, more = rng.choice([
+            (f"(%s and {one})", 0), (f"({one}.x and %s or {other})", 0), (f"({one} or %s)", 0), (f"(if {one}.x then %s else T(1))", 0),
+            (f"(if %s then {one} else true)", 1), ("not %s", 1), (f"({one}.x == %s)", 2), (f"(Num(%s) > Num({one}))", 2),
+            (f"(Num({one}) < Num(%s))", 3), (f"({one} + %s)", 1), (f"(2 - Num(%s))", 2), (f'("a" .. Num(%s) .. Num({one}))', 5),
+            (f"{{ {one}, %s, n = {other} }}", 3), (f"{{ x = {one}, n = %s }}", 1), (f"p0({one}, %s)", 2), (f"`{{Num({one})}} {{Num(%s)}}`", 5),
+            ("(%s)", 0), (f"T({one}, %s, {other})", 2), (f"({one} == nil or %s)", 0)])
+        inside, used = self.around(names, depth - 1)
+        return text.replace("%s", inside), used + more
+
+    def registers(self):
+        """Parameters, loops around and long calls in blocks: at most a few registers are left."""
+        rng = self.rng
+        count = rng.randint(100, 190)
+        names, hidden, around = [f"p{i}" for i in range(count)], 0, []
+        for depth in range(rng.choice([0, 0, 1, 1, 2, 3, 5])):
+            head, end, registers, own = rng.choice([
+                (f"for k{depth} in Iter(1) do\n", "end\n", 5, [f"k{depth}"]),
+                (f"for k{depth}, w{depth} in Iter(1) do\n", "end\n", 5, [f"k{depth}", f"w{depth}"]),
+                (f"for k{depth} = 1, Num(1) do\n", "end\n", 3, [f"k{depth}"]),
+                (f"for k{depth} = 1, 1 do\nk{depth} += 1\n", "end\n", 4, [f"k{depth}"]),
+                ("repeat\n", f"until p{depth}\n", 0, [])])
+            around.append((head, end))
+            names += own
+            hidden += registers
+        room = 255 - count - hidden - rng.choice([0, 0, 0, 1, 2, 5])
+        body = []
+        for block in range(rng.randint(1, 5)):
+            size = rng.randint(1, max(1, min(40, room - 12)))
+            own = [f"b{block}_{i}" for i in range(size)]
+            left, rows = iter(own), []
+            while some := [name for name, _ in zip(left, range(rng.choice([1, 1, 2, 3])))]:
+                rows.append(s("local ", ", ".join(some), " = ", ", ".join(self.value(names) for _ in some), "\n"))
+            for _ in range(rng.choice([1, 1, 2])):
+                inside, used = self.around(names, rng.randint(0, 3))
+                form, more = rng.choice([("%s", 0), ("log(%s)", 1), ("log({ %s }, 1)", 3), ("local q = %s\nlog(q, q)", 0), ("p2.x = %s", 0),
+                    ("p3 = %s", 0), ("p2.x += Num(%s)", 1), ("p3 ..= Num(%s)", 2), ("p4, p5 = p1, (%s)", 2), ("p4.x, p5.x = 1, %s", 1),
+                    ("if %s then\nlog(1)\nend", 0), ("for i = 1, Num(%s) % 3 do\nlog(i)\nend", 3), ("p3 = p3 or %s", 1)])
+                if form == "%s" and not inside.endswith(")"):
+                    form, more = "log(%s)", 1
+                form, used = form.replace("%s", inside), used + more
+                long = max(1, min(240, room - size - used - rng.choice([0, 0, 1, 3])))
+                rows.append(s(form.replace("%s", ", ".join(rng.choice(names + own) for _ in range(long))), "\n"))
+            rows.append(s("log(", ", ".join(own[-3:]), ")\n"))
+            body.append(s("do\n", rows, "end\n"))
+        for head, end in reversed(around):
+            body = [s(head, body, end)]
+        return s(f"local function f({', '.join(f'p{i}' for i in range(count))})\n", body,
+            f"end\nlocal list = {{}}\nfor i = 1, {count} do\nlist[i] = New(i)\nend\nlog(pcall(f, unpack(list)))\n")
+
+    def loops(self):
+        """More variables than Luau has room for at once, around `repeat` loops and in them, and what their conditions read."""
+        rng, count = self.rng, iter(range(100000))
+        new = lambda: f"r{next(count)}"
+
+        def loop(outer, depth):
+            turns, own, body = new(), [], []
+            for _ in range(rng.randint(1, 5)):
+                inner = outer + [turns]
+                rows = self.rows(inner, rng.randint(8, rng.choice([20, 60, 90])), new)
+                body.append(s("do\n", rows, s("log(", ", ".join(rng.choice(inner[-90:]) for _ in range(rng.randint(1, 40))), ")\n"), "end\n"))
+            own = outer + [turns]
+            body += self.rows(own, rng.randint(1, rng.choice([5, 20, 60])), new)
+            if depth and rng.random() < 0.4:
+                body.append(loop(own[-6:], depth - 1))
+            kept = rng.choice(own[-4:])
+            body.append(s(f"Kept[#Kept + 1] = function()\nreturn {kept}\nend\n") if rng.random() < 0.3 else s(f"log({kept})\n"))
+            ends = [f"{turns} >= {rng.randint(1, 3)}"] + [f"Num({rng.choice(own[-30:])}) > 5" for _ in range(rng.choice([0, 0, 1, 3]))]
+            return s(f"local {turns} = 0\nrepeat\n{turns} += 1\n", body, f"until {' or '.join(ends)}\n")
+
+        names = ["a", "b"]
+        body = self.rows(names, rng.randint(5, rng.choice([10, 60, 120])), new)
+        kept = [rng.choice(names) for _ in range(rng.randint(10, 100))]
+        body += [loop(names[-20:], 2) for _ in range(rng.randint(1, 3))]
+        body.append(s("log(", ", ".join(kept), ")\n"))
+        return s("Kept = {}\nlog(pcall(function(a, b)\n", body, "end, 2, 5))\nfor _, f in Kept do\nlog(f())\nend\n")
+
+
 def _words(text):
     """A text cut where a parameter stands: `P` and `Q` as words of their own."""
     out, word = [], ""
@@ -1490,8 +1602,8 @@ def _words(text):
 
 # The run: all programs at once
 
-def program(seed, wide=None):
-    maker = (Maker, Dense, Helpers)[seed % 3](seed)
+def program(seed, wide=None, crowded=False):
+    maker = Crowded(seed) if crowded else (Maker, Dense, Helpers)[seed % 3](seed)
     # One in eight is large: long functions, with all that can meet in them.
     maker.wide = random.Random(f"feature-size:{seed}").choice([1, 1, 1, 1, 1, 2, 4, 10]) if wide is None else wide
     maker.left *= maker.wide
@@ -1505,8 +1617,11 @@ def level(seed):
 
 
 def write(job):
-    seed, path, wide = job
-    Path(path).write_text(render(program(seed, wide)), encoding="latin-1", newline="\n")
+    path, *drawn = job
+    Path(path).write_text(render(program(*drawn)), encoding="latin-1", newline="\n")
+
+
+FULL = "more variables at once than Luau has room for"
 
 
 class Batch:
@@ -1550,7 +1665,7 @@ class Batch:
         for line in lines:
             kind, name, details = line.split("\t", 2)
             found[name] = (kind.lower(), details)
-        for name in [name for name, (kind, _) in found.items() if kind == "empty"][:20]:
+        for name in [name for name, (kind, _) in found.items() if kind == "empty"][:100]:
             alone = subprocess.run([str(args.lifter), str(folder / f"{name}.luaubc")], capture_output=True)
             if alone.returncode:
                 found[name] = ("refused", alone.stderr.decode("utf-8", "replace").strip()[:300])
@@ -1600,6 +1715,7 @@ def main():
     parser.add_argument("--start", type=int, default=0)
     parser.add_argument("--seeds", type=int, default=2000)
     parser.add_argument("--wide", type=int, help="how large every program is, 1 to 10; else one in eight is large")
+    parser.add_argument("--crowded", action="store_true", help="functions that Luau has hardly room for")
     parser.add_argument("--flags", type=int, default=0, help="1: all flags of Luau on, with its newest bytecode")
     parser.add_argument("--threads", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--limit", type=int, default=20000, help="how many loop turns and calls a program may take")
@@ -1608,7 +1724,7 @@ def main():
     parser.add_argument("--print", action="store_true", help="only print the program of the first seed")
     args = parser.parse_args()
     if args.print:
-        return print(render(program(args.start, args.wide)))
+        return print(render(program(args.start, args.wide, args.crowded)))
     if not (args.lifter and args.runner and args.work):
         parser.error("--lifter, --runner and --work are needed")
     args.lifter, args.runner, args.work = args.lifter.resolve(), args.runner.resolve(), args.work.resolve()
@@ -1618,14 +1734,16 @@ def main():
     seeds = range(args.start, args.start + args.seeds)
     rows = [(str(seed), folder / f"{seed}.luau", *level(seed)) for seed in seeds]
     with concurrent.futures.ProcessPoolExecutor(args.threads) as pool:
-        list(pool.map(write, [(int(name), str(path), args.wide) for name, path, *_ in rows], chunksize=20))
-    batch = Batch(args, folder)
+        list(pool.map(write, [(str(path), int(name), args.wide, args.crowded) for name, path, *_ in rows], chunksize=20))
+    # What just fits at one level may be too much at another.
+    batch = Batch(args, folder, "" if args.crowded else "--few")
     found = batch.check(rows)
     counts = collections.Counter(kind for kind, _ in found.values())
     print(f"{args.seeds} programs from {args.start} in {time.time() - began:.0f} s: {batch.told}; {dict(counts)}", flush=True)
     reduced = collections.Counter()
     for name, (kind, details) in found.items():
-        if kind == "unusable":
+        # A text that is easy to read may need a register more than the source did.
+        if kind == "unusable" or args.crowded and details.endswith(FULL):
             continue
         seed, at = int(name), level(int(name))
         print(f"{kind} {name} -O{at[0]} -g{at[1]}: {details[:300]}", flush=True)
@@ -1634,7 +1752,7 @@ def main():
         shutil.copyfile(folder / f"{name}.luau", f"{keep}.whole.luau")
         reduced[kind] += 1
         if reduced[kind] <= args.reduce:
-            small = reduce(args, program(seed, args.wide), at, kind, args.work / "reduce")
+            small = reduce(args, program(seed, args.wide, args.crowded), at, kind, args.work / "reduce")
             Path(f"{keep}.luau").write_text(small, encoding="latin-1", newline="\n")
             print("  ", f"{keep}.luau", len(small), flush=True)
     return int(bool(reduced))

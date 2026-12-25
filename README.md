@@ -683,7 +683,9 @@ cmake --build out/program-fuzz --target program-fuzz --parallel 4
 python scripts/program_fuzz.py --lifter target/release/luau-lifter --runner out/program-fuzz/program-fuzz --start 1000 --seeds 2000 --work out/fuzz
 ```
 
-`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn.
+`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn,
+`--crowded` sinh hàm gần hết chỗ của Luau: 255 thanh ghi, hay 200 biến mà nhiều biến đã hết
+phạm vi. Ở đó output cần khối `do` của riêng nó, và một thanh ghi đếm thiếu là hỏng cả script.
 
 Manifest phân tích batch dùng `corpus_hash_algorithm: ordered-content-sha256-v2`:
 băm đường dẫn theo thứ tự cùng SHA-256 của chính dữ liệu mỗi worker đã đọc.

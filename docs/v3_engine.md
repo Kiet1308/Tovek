@@ -251,7 +251,7 @@ What finds mistakes nobody thought of, in the order of what they cost:
 | `scripts/check_deep_review.py` | The same for programs with a driver around them, and for patched bytecode that has to be refused. |
 | `scripts/check_annotations.py` | Compiles the outputs of the first with and without the types they carry: the code has to be the same. |
 | `scripts/mock_sources.py`, `scripts/mock_world` | Runs a script and its output in a made-up Roblox and compares every call, store and error in order. Works for any script, also for one that prints nothing. |
-| `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
+| `scripts/program_fuzz.py`, `scripts/program_fuzz` | Programs nobody wrote, run beside their bytecode with the real libraries, many in one process. Reduces what fails. `--crowded`: functions with almost too many registers or variables for Luau. (`scripts/fuzz_roundtrip.py` stays for the programs of DIX.) |
 | `scripts/public_source_roundtrip.py` | 1,383 pinned builds of open source modules: all of them decompile, parse and compile, and what was once proven equal stays so ([source-validation.md](engine-v3/source-validation.md)). |
 | `scripts/library_table.py --check` | Compiles the pinned sources and finds each of their functions in the table of public libraries. |
 | `scripts/check_inline_corpus.py`, `scripts/check_engine_calls.py` | Holds the calls that were put back against what a labeled compiler says it copied. |
