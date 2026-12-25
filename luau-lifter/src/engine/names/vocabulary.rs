@@ -107,7 +107,7 @@ vocabulary! {
     r#typeof = "typeof", r#type = "type", warn, Error, Warn, pairs, doCleanup, peek, __init, init, constructor,
     sequence, options, gui, items, object, t, __newindex, __eq, __lt, __le, __add, __sub, __mul, __div, __idiv, __mod,
     __pow, __concat, a, r#use = "use", i, k, item, Enum, _ENV, _G, _VERSION, assert, bit32, debug, game, getfenv,
-    getmetatable, newproxy, plugin, print, rawequal, rawget, rawlen, rawset, script, select, setfenv, setmetatable,
+    getmetatable, newproxy, UserSettings, userSettings, plugin, print, rawequal, rawget, rawlen, rawset, script, select, setfenv, setmetatable,
     shared, tonumber, utf8, workspace, List, array, Array, load, Load, import, Import, include, loadModule,
     LoadModule, getModule, GetModule, requireModule, loadLibrary, LoadLibrary, getController, GetController,
     getService, merge, deepMerge, shallowMerge, merged, clone, deepClone, shallowClone, deepCopy, shallowCopy, sorted,

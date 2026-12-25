@@ -638,6 +638,7 @@ fn call<S: Values>(of: &mut S, value: S::Value, callee: S::Value, count: usize, 
         Some((w::NOTHING, w::r#typeof | w::r#type)) if count == 1 => return own(w::typeName, 60),
         Some((w::NOTHING, w::getmetatable)) => return own(w::metatable, 60),
         Some((w::NOTHING, w::newproxy)) => return own(w::proxy, 12),
+        Some((w::NOTHING, w::UserSettings)) => return own(w::userSettings, 60),
         Some((w::NOTHING, w::select)) if string(of, first).is_some() => return own(w::count, 40),
         // One letter of a text.
         Some((w::string, w::sub)) if count == 3 && is_one_place(of, value, 1) => return own(w::char, 40),
@@ -899,6 +900,15 @@ fn method<S: Values>(
         {
             let name = words::camel(added);
             return made(name.map(|name| of.pool().word(&name)), 60);
+        }
+        // It gives what a function connected there gets. Who only waits needs no
+        // variable for it.
+        w::Wait
+            if count == 0
+                && let Is::Field { key, .. } = of.is(object)
+                && let Some(&passed) = api::event_parameters(key).first().filter(|&&word| word != w::NOTHING) =>
+        {
+            return own(passed, MEANINGFUL - 1);
         }
         w::format => return own(w::text, 40),
         w::PointToObjectSpace | w::pointToObjectSpace => return own(w::localPoint, 47),
