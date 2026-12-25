@@ -47,9 +47,11 @@ is the lifter for Lua 5.1.
 - The scripts of a game name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
   if only `Turret.lua` of the game has that method (`--no-game-names`). A dump may hold several games.
 - Functions that are the same as in a public library, such as Promise, React or Trove, take the
-  names their author gave them, and a line at the top says so (`--no-library-names`).
+  names their author gave them, and a line at the top says so (`--no-library-names`). The website
+  does it too.
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
-  sums, last values and lists have names of their own.
+  sums, last values and lists have names of their own. What a script waits for is called after what
+  the event gives: `dt = RunService.Heartbeat:Wait()`.
 - A variable whose type the bytecode recorded for native code says it where nothing else does:
   `local size: vector = p.size`.
 - A function says the types of its parameters and results where its code leaves only one:
@@ -62,8 +64,12 @@ is the lifter for Lua 5.1.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
 - Local variables stand where the author had them, as far as registers and lines tell: a step stays a
-  step, `x = x or 5` stays an assignment and `local x, z = p.X, p.Z` one statement. 87 % of the functions
-  of 381 public modules compile back to the very same bytecode, from 81 %.
+  step, `x = x or 5` an assignment, `local x, z = p.X, p.Z` one statement and
+  `expect(...).to.be.ok()` a chain, also over several lines. 87 % of the functions
+  of 381 public modules compile back to the very same bytecode, from 84 % with the Beta; without
+  line numbers it is 84 %, from 74 %.
+- A function that nearly fills the 200 variables or 255 registers Luau has gets blocks of its own;
+  if there is no room for any text it is refused, never written wrong.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
   `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one
