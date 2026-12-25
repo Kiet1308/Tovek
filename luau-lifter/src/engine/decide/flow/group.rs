@@ -407,7 +407,7 @@ impl Flow<'_, '_> {
 
     /// Fold what stands below into a part as long as that goes.
     fn grow(&mut self, block: u32, mut part: Part, given: bool) -> Part {
-        let mut best = part;
+        let mut best = None;
         loop {
             let next = part.last + 1;
             if let Exit::Value { tests, edge, .. } = part.exit {
@@ -436,8 +436,8 @@ impl Flow<'_, '_> {
                 folded = self.fold(&part, &hope, next);
             }
             let Some(folded) = folded else { break };
-            if let Exit::Test { .. } = part.exit {
-                best = part;
+            if best.is_none() || matches!(part.exit, Exit::Test { .. }) {
+                best = Some(part);
             }
             part = folded;
             // An arm without statements: what follows is no operand.
@@ -447,10 +447,11 @@ impl Flow<'_, '_> {
         }
         match part.exit {
             Exit::Partial(_) => {
+                let mut best = best.unwrap_or(part);
                 best.hope = self.other(part);
                 return best;
             }
-            Exit::Value { tests: true, .. } if part.tall => part.hope = self.other(best),
+            Exit::Value { tests: true, .. } if part.tall => part.hope = self.other(best.unwrap_or(part)),
             _ => {}
         }
         part
