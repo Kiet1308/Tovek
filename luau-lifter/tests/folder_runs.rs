@@ -120,6 +120,24 @@ fn names_and_folders_may_be_as_long_as_they_can() {
     }
 }
 
+/// Below the output folder no link is followed. Where that folder itself is, its
+/// user may say through a link, a mapped drive or a short name.
+#[test]
+fn the_output_folder_may_be_reached_through_a_link() {
+    let folders = Folders::new("linked", ["Script.lua".to_string()]);
+    let [real, link] = ["real", "link"].map(|name| PathBuf::from(folders.0.join(name).to_str().unwrap().trim_start_matches(r"\\?\")));
+    std::fs::create_dir(&real).unwrap();
+    #[cfg(windows)] // a junction, which everybody may make
+    assert!(Command::new("cmd").args(["/C", "mklink", "/J"]).args([&link, &real]).output().unwrap().status.success());
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&real, &link).unwrap();
+    for args in [&[][..], &["--emit-upvalue-analysis"]] {
+        folders.run(&link.join("out"), args);
+        assert_eq!(sources(&real.join("out")).len(), 1, "{args:?}");
+        std::fs::remove_dir_all(real.join("out")).unwrap();
+    }
+}
+
 #[test]
 fn a_run_goes_on_when_nobody_reads_what_it_says() {
     let folders = Folders::new("unread", (0..300).map(|at| format!("Script with a name of some length {at}.lua")));

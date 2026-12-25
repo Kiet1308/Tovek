@@ -320,7 +320,7 @@ pub fn run_with_cache(
     if inventory.manifest_issue_count > 0 {
         told += &format!("Export manifest: {} consistency issue(s).\n", inventory.manifest_issue_count);
     }
-    told += &format!("Output: {}\n", out_root.display());
+    told += &format!("Output: {}\n", std::path::absolute(out).as_deref().unwrap_or(out).display());
     let threads = rayon::current_num_threads();
     told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
     process::print(&told);

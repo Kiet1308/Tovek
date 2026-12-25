@@ -133,6 +133,18 @@ fn source_root(src: &Path) -> Result<PathBuf, i32> {
     Err(2)
 }
 
+/// `path` without links, mapped drives and short names, as far as it is there. The
+/// user may name the output folder in any of these ways; what is written later
+/// goes by the folder it was at the start.
+fn resolved(path: &Path) -> std::io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    let there = path.ancestors().find_map(|at| Some((at, std::fs::canonicalize(at).ok()?)));
+    Ok(match there {
+        Some((at, found)) => path.strip_prefix(at).into_iter().flatten().fold(found, |at, name| at.join(name)),
+        None => path,
+    })
+}
+
 /// The first output that is one of the inputs: a run would destroy it. Only
 /// folders inside each other can have one.
 pub(super) fn overwritten<'a>(src_root: &Path, out_root: &Path, work: &'a [Work]) -> Option<&'a Path> {
@@ -157,12 +169,8 @@ pub(super) fn build_work_with_extension(
     out: &Path,
     output_extension: &str,
 ) -> Result<(PathBuf, PathBuf, Vec<Work>, Vec<DiscoveryFailure>), i32> {
-    // canonicalize SRC (must exist) so the walk + strip_prefix share one verbatim
-    // form; OUT may not exist yet, so use `absolute` (no existence requirement,
-    // and keeps long paths Windows-safe). This asymmetry is load-bearing — do not
-    // "tidy" it to canonicalize both.
     let src_root = source_root(src)?;
-    let out_root = match std::path::absolute(out) {
+    let out_root = match resolved(out) {
         Ok(p) if p.is_file() => {
             eprintln!("error: OUT {} is a file", out.display());
             return Err(2);
