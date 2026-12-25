@@ -19,7 +19,9 @@ impl Folders {
         let root = std::fs::canonicalize(root).unwrap();
         let script = BASE64_STANDARD.encode(include_bytes!("fixtures/register_phi_webs.luaubc"));
         for name in scripts {
-            std::fs::write(root.join("src").join(name), &script).unwrap();
+            let path = root.join("src").join(name);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, &script).unwrap();
         }
         Self(root)
     }
@@ -42,10 +44,11 @@ impl Drop for Folders {
     }
 }
 
+/// What a run has written below `out`, however deep.
 fn sources(out: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
-    let files = std::fs::read_dir(out).into_iter().flatten().map(|entry| entry.unwrap().path());
+    let files = walkdir::WalkDir::new(out).into_iter().filter_map(Result::ok).map(|entry| entry.into_path());
     let files = files.filter(|path| path.extension().is_some_and(|extension| extension == "luau"));
-    files.map(|path| (path.file_name().unwrap().into(), std::fs::read(&path).unwrap())).collect()
+    files.map(|path| (path.strip_prefix(out).unwrap().into(), std::fs::read(&path).unwrap())).collect()
 }
 
 /// Ends a run as Ctrl+C does; `false` if it cannot be done here.
@@ -68,21 +71,23 @@ fn interrupt(run: &mut Child) -> bool {
 
 #[test]
 fn a_run_that_is_stopped_keeps_what_was_there() {
-    let folders = Folders::new("stopped", (0..400).map(|at| format!("S{at}.lua")));
+    let folders = Folders::new("stopped", (0..400).map(|at| format!("F{}/S{at}.lua", at % 20)));
     let [whole, out] = ["whole", "out"].map(|name| folders.0.join(name));
     folders.run(&whole, &[]);
     let whole = sources(&whole);
     for (round, args) in [&[][..], &["--emit-upvalue-analysis"]].into_iter().cycle().take(24).enumerate() {
         let _ = std::fs::remove_dir_all(&out);
-        std::fs::create_dir_all(&out).unwrap();
         // Half of them were there, from another version.
-        whole.keys().step_by(2).for_each(|name| std::fs::write(out.join(name), OLD).unwrap());
+        for path in whole.keys().step_by(2).map(|name| out.join(name)) {
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, OLD).unwrap();
+        }
         let mut run = folders.start(&out, args);
         #[cfg(windows)]
         std::os::windows::process::CommandExt::creation_flags(&mut run, 0x200); // a process group of its own
         let mut run = run.stderr(Stdio::null()).spawn().unwrap();
         // Somewhere among the files, however fast the machine is.
-        let files = || std::fs::read_dir(&out).unwrap().count();
+        let files = || walkdir::WalkDir::new(&out).into_iter().filter_map(Result::ok).filter(|entry| entry.file_type().is_file()).count();
         while files() < 205 + 7 * round && run.try_wait().unwrap().is_none() {}
         let gently = round % 4 < 2 && interrupt(&mut run);
         if !gently {
