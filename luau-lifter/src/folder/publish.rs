@@ -346,6 +346,8 @@ impl OutputWriter<'_> {
                 Err(error) => Err(std::io::Error::new(error.kind(), format!("open its folder: {error}"))),
             };
             if let Err(error) = written {
+                // What the system says of it depends on what was tried first.
+                let error = if path.is_dir() { std::io::Error::other("a folder is in its place") } else { error };
                 self.failed.lock().unwrap().insert(path, error);
             }
         }

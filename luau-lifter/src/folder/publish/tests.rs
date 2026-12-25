@@ -29,7 +29,8 @@ fn outputs_are_written_only_where_they_differ() {
         writer.write(&folder, b"t\n".to_vec());
         7
     });
-    assert_eq!((done, failed.keys().collect::<Vec<_>>()), (7, vec![&folder]));
+    let failed: Vec<_> = failed.iter().map(|(path, error)| (path, error.to_string())).collect();
+    assert_eq!((done, failed), (7, vec![(&folder, "a folder is in its place".to_string())]));
     assert_eq!(std::fs::read(&path).unwrap(), b"t\n");
     assert_eq!(std::fs::read_dir(&temp.0).unwrap().count(), 2);
 }
