@@ -92,14 +92,30 @@ lại nửa sau (đặt tên và các pass AST) vào lõi mới.
 | Hơn 8 luồng ghi | 0%: tạo, ghi và đóng một file mất ~95 µs trên một luồng, 60–90 µs mỗi file với 4 đến 48 luồng |
 | Tạo file theo handle của thư mục (`NtCreateFile`) thay vì theo đường dẫn | 0% |
 | Báo trước kích thước, thuộc tính `temporary` hoặc `not indexed`, đuôi khác, `FILE_FLAG_SEQUENTIAL_SCAN`, không chia sẻ | 0% |
-| Đọc với kích thước đã biết, bằng một lời gọi | 3 µs trong 35–60 µs của mỗi file, khoảng 0,1% của cả lượt |
+| Đọc với kích thước đã biết, bằng một lời gọi | 3 µs trong 35–60 µs của mỗi file, khoảng 0,1% của cả lượt. Không hỏi kích thước nữa (`std::fs::read` hỏi trước) thì bớt 3% chu kỳ của lượt hai trên 46.504 script (đã nhận) |
 | Luôn mở file cũ trước, chỉ tạo mới khi không có | Chậm hơn 100 µs mỗi file mới. File đã có thì nhanh hơn 40 µs trong 125 µs, nên file sau bắt đầu bằng cách đã đúng với file trước (đã nhận) |
 | Tạo file với `FILE_DELETE_ON_CLOSE`, ghi xong mới gỡ, để lượt bị giết không để lại file rỗng | Lượt chạy nhanh hơn 100 ms, nhưng Defender dời việc quét sang lần đọc đầu tiên: đọc 1.500 file mất 489 ms thay vì 104 ms. Ghi qua handle thứ hai thì tránh được, nhưng mỗi file đắt thêm khoảng một nửa |
 | Đánh dấu xóa ngay sau khi tạo, ghi xong thì gỡ | Không tốn gì và không giúp gì: lượt bị giết gần như luôn dừng bên trong lời gọi tạo file |
 | Dịch ngay khi file đầu tiên được đọc xong | Không nhanh hơn, bản thử chậm hơn khoảng 20%: đọc và ghi cùng chờ một hệ thống |
 | Tạo thư mục theo từng tầng, song song | Chậm hơn tuần tự khi máy bận, vì tầng nào cũng chờ luồng chậm nhất. Mỗi thư mục cha là một task thì nhanh gấp 2–3 lần (đã nhận) |
-| Đóng handle thư mục song song; dựng pool trong lúc liệt kê | 0% |
+| Đóng handle thư mục song song; dựng pool trong lúc liệt kê | 0%. Với 8.367 thư mục thì đóng song song đáng làm: 57 ms còn 6 ms (đã nhận) |
 | `MIMALLOC_PURGE_DELAY=-1`, `MIMALLOC_ARENA_EAGER_COMMIT=1` | 0% |
+
+### Một dump 46.504 script trên Windows, 25/12/2026
+
+24 nhân, Defender bật, máy đang bận việc khác; các bản chạy xen kẽ nhau. Lượt đầu, vào thư mục rỗng: Defender dùng 223–231 s CPU cho các source mới (2–7 ms mỗi file), cả chương trình 29 s. Vì vậy 24 nhân không thể xong dưới khoảng 10,5 s, dù ghi cách nào. Lượt hai, source đã có sẵn: 18 s CPU, gần một nửa là mở file.
+
+| Hướng | Kết quả đo |
+|---|---|
+| Từ 1 đến 24 luồng ghi | Có Defender: như nhau, 187–230 µs mỗi file, vì thời gian là CPU của nó chia cho số nhân. Không có: 8 đến 16 luồng như nhau (46 µs), 4 và 24 luồng chậm hơn |
+| Mỗi lúc một luồng trong một thư mục, thay vì lẫn lộn | Defender bớt 3% CPU; không có Defender thì 3,9 s còn 2,8 s (đã nhận) |
+| Đọc file theo thứ tự, mỗi luồng rảnh lấy file kế tiếp | 870 ms thay vì 196 ms: hai luồng mở hai file cạnh nhau thì chờ nhau |
+| Nhiều luồng trong một thư mục có 11.626 file | 0%: hệ thống mở lần lượt từng file, 1 luồng và 24 luồng cùng 460 ms, nhưng 24 luồng tốn gấp 2,7 lần CPU |
+| Mở file bằng số của nó (`OpenFileById`), không đụng tới thư mục | Chậm gấp 1,8 lần |
+| Đuôi, kích thước hay kiểu nội dung khác | Defender quét mọi nội dung mới; chỉ nội dung nó vừa thấy mới không tốn gì |
+| Tiến trình có ưu tiên cao | 0% ở lượt đầu |
+| `MIMALLOC_PURGE_DELAY=0` | Bớt 30% bộ nhớ đang dùng, chậm hơn 23% |
+| `MIMALLOC_PAGE_COMMIT_ON_DEMAND` | 0% thời gian; bộ nhớ đã commit 2,1 GB còn 1,1 GB (đã nhận) |
 
 ### Public V2.7, 27/10/2026: chia sẻ thêm một lượt decode source lines
 

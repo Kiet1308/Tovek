@@ -39,7 +39,10 @@ for the command line and the website: a `Request` is read with the key it has, o
 
 `src/folder.rs` runs a whole folder: it reads every file once, on threads that only read and
 write, puts scripts with the same bytecode together, and hands sources to those threads again.
-What was tried in vain there is in [performance/dead_ends.md](performance/dead_ends.md).
+Of these only one at a time is in a folder: the system serves neighbours one after the other.
+What is written goes by open folders, never by a path (`folder/publish.rs`, with a part for
+Windows and one for Linux and macOS). What was tried in vain there is in
+[performance/dead_ends.md](performance/dead_ends.md).
 
 `run.rs` drives the stages. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,

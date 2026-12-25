@@ -44,8 +44,8 @@ is the lifter for Lua 5.1.
   test the code answers itself is left out; if it did anything, a comment says what.
 - Functions that no code creates any more, because Luau dropped the branch around them, are
   printed too.
-- The scripts of a folder name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
-  if only `Turret.lua` of the game has that method (`--no-game-names`).
+- The scripts of a game name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
+  if only `Turret.lua` of the game has that method (`--no-game-names`). A dump may hold several games.
 - Functions that are the same as in a public library, such as Promise, React or Trove, take the
   names their author gave them, and a line at the top says so (`--no-library-names`).
 - Parameters are called `self`, or after the field they are stored in, more often; counters,
@@ -269,18 +269,19 @@ between two files. A run that is killed, or stopped with Ctrl+C on Linux or macO
 few new files in part. The next run writes them again.
 
 On Windows most of that waiting is for Microsoft Defender. It looks at every script the
-first time somebody reads it, and at every source that is written: 1,458 scripts that were
-just dumped took 0.35 s, and 0.18 s once Defender knew them. The decompiler itself needs
-0.03 s of that on 24 threads. If you trust your dumps, keep them and the output in a folder
+first time somebody reads it, and at every source that is written, and needs some 5 ms of
+processor time for each, as much as Tovek for 25 scripts. On 24 threads a first run over
+46,504 scripts takes 12 s, but 3 s where Defender does not look. Once the sources are there,
+a run over them takes 1 s. If you trust your dumps, keep them and the output in a folder
 that Defender leaves out (`Add-MpPreference -ExclusionPath D:\dumps` in a PowerShell run as
 administrator), or on a Dev Drive, where it looks at files later. Tovek never changes such
 settings.
 
 For repeated folder runs, add `--cache-dir ./tovek-cache`. The optional cache
 keys artifacts by the exact binary, bytecode, options and module naming context;
-it rebuilds path-specific metadata on each run. What the scripts of the folder tell each
-other is in the key too: a new class makes all entries new, unless `--no-game-names` is
-given. Keep the cache outside the input and output trees. `--cache-max-mib` defaults to 512.
+it rebuilds path-specific metadata on each run. What the scripts of a game tell each other
+is in the key too: a new class makes all entries of its game new, unless `--no-game-names`
+is given. Keep the cache outside the input and output trees. `--cache-max-mib` defaults to 512.
 
 Add `--emit-binding-provenance` for a sidecar member that says of every variable
 where each of its names stands in the text, which register it is and which
