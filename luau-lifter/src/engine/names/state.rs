@@ -639,6 +639,9 @@ impl Namer<'_> {
         }
         if joins != 0 && only(joins + strings) {
             best.offer(w::text, 30);
+        } else if joins != 0 && best.rank() == 0 {
+            // Whatever else is stored there.
+            best.offer(w::text, 20);
         }
         if let Some(kind) = extreme.on()
             && others + units + truths + falses + strings + copies + joins == 0

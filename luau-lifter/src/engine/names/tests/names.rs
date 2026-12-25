@@ -174,6 +174,9 @@ fn a_value_refuses_a_name_of_another_kind() {
         ("local a = math.random() * 2 y.Text = a", "v"),
         ("local a = math.random() * 2 y.Text = a y.level = a", "v"),
         ("local a = 1 .. \"x\" y:TakeDamage(a)", "text"),
+        // So does what something is put behind, wherever it came from.
+        ("local a = x() a ..= y z(a)", "text"),
+        ("local a = x.Title a ..= y z(a)", "title"),
         // The script has a `math` of its own.
         ("local a = math.random() * 2 y.Text = a math = z", "text"),
     ]);
