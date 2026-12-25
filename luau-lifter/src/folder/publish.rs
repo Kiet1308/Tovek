@@ -14,26 +14,89 @@ mod windows;
 use unix as system;
 #[cfg(windows)]
 use windows as system;
-#[cfg(windows)]
-pub(super) use windows::HeldDirectories;
 
 use super::threads::{FILES, everywhere};
 use super::work::{Work, validate_existing_output_chain};
+use rayon::prelude::*;
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::fs::File;
 use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
+
+/// Of each root that is being written into: the folders opened and checked so
+/// far. What is written goes by these and not by its path, so it lands there
+/// whatever somebody puts in the place of a folder meanwhile, and the way from the
+/// root is not opened again for each file.
+static HELD: Mutex<BTreeMap<PathBuf, HashMap<PathBuf, Arc<File>>>> = Mutex::new(BTreeMap::new());
+
+/// So many are held at once. A process may have 256 files open on macOS.
+const MOST_HELD: usize = if cfg!(windows) { usize::MAX } else { 100 };
+
+fn held() -> MutexGuard<'static, BTreeMap<PathBuf, HashMap<PathBuf, Arc<File>>>> {
+    HELD.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Holds the folders below a root that are written into, until it is dropped.
+pub(super) struct HeldFolders(PathBuf);
+
+impl HeldFolders {
+    pub fn new(root: &Path) -> Self {
+        held().insert(root.to_path_buf(), HashMap::new());
+        Self(root.to_path_buf())
+    }
+}
+
+impl Drop for HeldFolders {
+    fn drop(&mut self) {
+        let folders = held().remove(&self.0);
+        FILES.install(|| folders.into_par_iter().flatten().for_each(drop));
+    }
+}
+
+/// The folder `path`, which is `root` or below it, opened step by step from there;
+/// `make`: those that are missing are made.
+fn open_folder(root: &Path, path: &Path, make: bool) -> std::io::Result<Arc<File>> {
+    system::contained_components(root, path)?;
+    let find = |at: &Path| held().get(root).and_then(|folders| folders.get(at).cloned());
+    // Not locked while one is opened. If two threads open the same, either will do.
+    let hold = |at: &Path, folder: File| {
+        let folder = Arc::new(folder);
+        if let Some(folders) = held().get_mut(root) {
+            if folders.len() >= MOST_HELD {
+                folders.clear();
+            }
+            folders.insert(at.to_path_buf(), folder.clone());
+        }
+        folder
+    };
+    let mut missing = Vec::new();
+    let mut at = path;
+    let mut folder = loop {
+        if let Some(found) = find(at) {
+            break found;
+        }
+        if at == root {
+            break hold(root, system::open_root(root)?);
+        }
+        missing.push(at);
+        at = at.parent().ok_or(std::io::ErrorKind::InvalidInput)?;
+    };
+    for at in missing.into_iter().rev() {
+        folder = hold(at, system::open_child(&folder, at.file_name().unwrap_or_default(), make)?);
+    }
+    Ok(folder)
+}
 
 pub(super) fn prepare_analysis_root(out_root: &Path) -> Result<PathBuf, String> {
     let requested_root = out_root.join(".tovek-analysis");
     validate_existing_output_chain(out_root, &requested_root)?;
-    system::open_folder(out_root, &requested_root.join("scripts"), true)
+    open_folder(out_root, &requested_root.join("scripts"), true)
         .map_err(|error| format!("create analysis directories: {error}"))?;
     let analysis_root = std::fs::canonicalize(&requested_root)
         .map_err(|error| format!("resolve analysis directory: {error}"))?;
@@ -50,8 +113,7 @@ pub(super) fn prepare_analysis_root(out_root: &Path) -> Result<PathBuf, String> 
 
 pub(super) struct GenerationLock {
     // Goes first: the next run may begin when the file is unlocked.
-    #[cfg(windows)]
-    _held: HeldDirectories,
+    _held: HeldFolders,
     _file: File,
     // On Windows this handle denies delete-sharing for the output root, so the
     // path cannot be renamed and recreated around the held lock file.
@@ -77,8 +139,7 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
     #[cfg(windows)]
     windows::end_between_files();
     Ok(GenerationLock {
-        #[cfg(windows)]
-        _held: HeldDirectories::new(&canonical_root),
+        _held: HeldFolders::new(&canonical_root),
         _file: file,
         _root_directory: root_directory,
         output_root: canonical_root,
@@ -94,7 +155,9 @@ pub(super) fn invalidate_analysis_manifest(out_root: &Path) -> Result<(), String
         ("manifest.json", "analysis manifest"),
     ] {
         let path = out_root.join(".tovek-analysis").join(name);
-        match system::remove_regular_file(out_root, &path) {
+        let removed = open_folder(out_root, path.parent().unwrap_or(out_root), false)
+            .and_then(|parent| system::remove_regular_file(&parent, name.as_ref()));
+        match removed {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
                 return Err(format!("invalidate previous {description} {}: {error}", path.display()));
             }
@@ -227,6 +290,8 @@ impl OutputWriter<'_> {
         }
         queue.files.insert(folder.to_path_buf(), vec![file]);
         queue.folders.push_back(folder.to_path_buf());
+        // Whoever wakes up needs the queue.
+        drop(queue);
         self.news.notify_one();
     }
 
@@ -244,8 +309,9 @@ impl OutputWriter<'_> {
                 let bytes: usize = files.iter().map(|file| file.1.len()).sum();
                 self.write_files(&folder, files, turn);
                 queue = self.queue.lock().unwrap();
+                let full = queue.bytes > Self::PENDING_LIMIT;
                 queue.bytes -= bytes;
-                if queue.bytes <= Self::PENDING_LIMIT {
+                if full && queue.bytes <= Self::PENDING_LIMIT {
                     self.room.notify_all();
                 }
             }
@@ -254,7 +320,7 @@ impl OutputWriter<'_> {
     }
 
     fn write_files(&self, folder: &Path, files: Vec<(PathBuf, Vec<u8>)>, turn: &Mutex<()>) {
-        let parent = system::open_folder(self.root, folder, true);
+        let parent = open_folder(self.root, folder, true);
         let mut mine = None;
         for (path, bytes) in files {
             let written = match &parent {
@@ -284,7 +350,7 @@ pub(super) fn check_folders(work: &[Work]) -> Result<(), i32> {
     }
     let refused = AtomicBool::new(false);
     let there = |dir: &Path| {
-        let found = system::open_folder(root, dir, false);
+        let found = open_folder(root, dir, false);
         if let Err(error) = &found
             && error.kind() != std::io::ErrorKind::NotFound
         {
@@ -430,7 +496,7 @@ fn atomic_write_contained_flushing<G>(
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
     system::contained_components(root, path)?;
-    let parent = system::open_folder(root, path.parent().unwrap_or(root), true)
+    let parent = open_folder(root, path.parent().unwrap_or(root), true)
         .map_err(|error| contextual("open contained parent", error))?;
     write_into(&parent, path, bytes, replace_existing, flush, || (), before_publish)
 }

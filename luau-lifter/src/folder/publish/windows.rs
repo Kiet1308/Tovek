@@ -2,41 +2,9 @@
 //! that is swapped for a link between two steps is never followed.
 
 use super::*;
-use rayon::prelude::*;
 #[cfg(test)]
 use std::cell::RefCell;
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, MutexGuard, Once, PoisonError, RwLock};
-
-/// Of each root that is being written into, by its [`path_key`]: the
-/// directories opened and checked so far. Opened without `FILE_SHARE_DELETE`,
-/// none of them, nor any above it, can be renamed, deleted or swapped for a
-/// link while it is held: whatever is written there lands in its folder without
-/// opening the whole chain for each file again.
-static HELD: Mutex<BTreeMap<String, HashMap<PathBuf, Arc<File>>>> = Mutex::new(BTreeMap::new());
-
-fn held() -> MutexGuard<'static, BTreeMap<String, HashMap<PathBuf, Arc<File>>>> {
-    HELD.lock().unwrap_or_else(PoisonError::into_inner)
-}
-
-/// Holds the directories below a root that are written into, until it is
-/// dropped.
-pub(in crate::folder) struct HeldDirectories(String);
-
-impl HeldDirectories {
-    pub fn new(root: &Path) -> Self {
-        let root = path_key(root);
-        held().insert(root.clone(), HashMap::new());
-        Self(root)
-    }
-}
-
-impl Drop for HeldDirectories {
-    fn drop(&mut self) {
-        let directories = held().remove(&self.0);
-        FILES.install(|| directories.into_par_iter().flatten().for_each(drop));
-    }
-}
+use std::sync::{Once, RwLock};
 
 /// Shared by the threads that make a file.
 static WRITING: RwLock<()> = RwLock::new(());
@@ -56,38 +24,6 @@ pub(super) fn end_between_files() {
     ONCE.call_once(|| unsafe { _ = SetConsoleCtrlHandler(Some(ended), 1) });
 }
 
-/// The folder `directory`, which is `root` or below it, opened step by step from
-/// there; `make`: those that are missing are made. If somebody holds the
-/// directories of `root`, this one stays open too.
-pub(super) fn open_folder(root: &Path, directory: &Path, make: bool) -> io::Result<Arc<File>> {
-    contained_components(root, directory)?;
-    let key = path_key(root);
-    let find = |at: &Path| held().get(&key).and_then(|directories| directories.get(at).cloned());
-    // Not locked while one is opened. If two threads open the same, either will do.
-    let hold = |at: &Path, handle: File| {
-        let handle = Arc::new(handle);
-        held().get_mut(&key).map(|directories| directories.insert(at.to_path_buf(), handle.clone()));
-        handle
-    };
-    let mut missing = Vec::new();
-    let mut at = directory;
-    let mut current = loop {
-        if let Some(found) = find(at) {
-            break found;
-        }
-        if at == root {
-            break hold(root, open_root(root)?);
-        }
-        missing.push(at);
-        at = at.parent().ok_or(io::ErrorKind::InvalidInput)?;
-    };
-    for at in missing.into_iter().rev() {
-        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), make)?;
-        reject_reparse(&child)?;
-        current = hold(at, child);
-    }
-    Ok(current)
-}
 use std::ffi::{OsStr, c_void};
 use std::io;
 use std::mem::{offset_of, size_of};
@@ -288,9 +224,7 @@ pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, File)> {
     Ok((lock, root_directory))
 }
 
-pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
-    let parent = open_folder(root, path.parent().unwrap_or(root), false)
-        .map_err(|error| contextual("open contained parent for deletion", error))?;
+pub(super) fn remove_regular_file(parent: &File, name: &OsStr) -> io::Result<()> {
     #[cfg(test)]
     BEFORE_DELETE_HOOK.with(|hook| {
         if let Some(hook) = hook.borrow_mut().take() {
@@ -298,8 +232,8 @@ pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
         }
     });
     let file = nt_create_relative(
-        &parent,
-        path.file_name().unwrap_or_default(),
+        parent,
+        name,
         DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_OPEN,
@@ -345,7 +279,7 @@ pub(super) fn contained_components<'a>(root: &Path, path: &'a Path) -> io::Resul
     Ok(result)
 }
 
-fn open_root(root: &Path) -> io::Result<File> {
+pub(super) fn open_root(root: &Path) -> io::Result<File> {
     let canonical_root = std::fs::canonicalize(root)?;
     let changed = |now: &Path| {
         io::Error::new(io::ErrorKind::PermissionDenied, format!("output root {} is now {}", root.display(), now.display()))
@@ -378,8 +312,10 @@ fn open_root(root: &Path) -> io::Result<File> {
     Ok(root_file)
 }
 
-fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::Result<File> {
-    nt_create_relative(
+/// Opens the folder `name` in `parent`, unless it is a link; `make`: it is made if
+/// it is missing. Nobody can rename, delete or swap it while it is open.
+pub(super) fn open_child(parent: &File, name: &OsStr, make: bool) -> io::Result<File> {
+    let child = nt_create_relative(
         parent,
         name,
         FILE_LIST_DIRECTORY
@@ -388,9 +324,11 @@ fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::
             | FILE_READ_ATTRIBUTES
             | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE,
-        if create { FILE_OPEN_IF } else { FILE_OPEN },
+        if make { FILE_OPEN_IF } else { FILE_OPEN },
         FILE_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
-    )
+    )?;
+    reject_reparse(&child)?;
+    Ok(child)
 }
 
 /// A new file with `bytes`; a full disk leaves none. If the run is ended by

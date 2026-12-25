@@ -34,33 +34,32 @@ fn unlink_at(parent: &File, name: &OsStr) -> io::Result<()> {
     done(unsafe { libc::unlinkat(parent.as_raw_fd(), name.as_ptr(), 0) }).map(drop)
 }
 
-/// The folder `directory`, which is `root` or below it, opened step by step from
-/// there; `make`: those that are missing are made. None is kept open: a process
-/// may have 256 files open on macOS.
-pub(super) fn open_folder(root: &Path, directory: &Path, make: bool) -> io::Result<File> {
-    let mut folder = File::open(root)?;
-    for name in contained_components(root, directory)? {
-        let open = || open_at(&folder, name, libc::O_RDONLY | libc::O_DIRECTORY);
-        let mut child = open();
-        if make && child.as_ref().is_err_and(|error| error.kind() == io::ErrorKind::NotFound) {
-            let name = CString::new(name.as_bytes())?;
-            // SAFETY: `name` ends with a zero.
-            match done(unsafe { libc::mkdirat(folder.as_raw_fd(), name.as_ptr(), 0o777) }) {
-                // Another thread may have made it.
-                Err(error) if error.kind() != io::ErrorKind::AlreadyExists => return Err(error),
-                _ => child = open(),
-            }
-        }
-        folder = child?;
+pub(super) fn open_root(root: &Path) -> io::Result<File> {
+    File::open(root)
+}
+
+/// Opens the folder `name` in `parent`, unless it is a link; `make`: it is made if
+/// it is missing.
+pub(super) fn open_child(parent: &File, name: &OsStr, make: bool) -> io::Result<File> {
+    let open = || open_at(parent, name, libc::O_RDONLY | libc::O_DIRECTORY);
+    match open() {
+        Err(error) if make && error.kind() == io::ErrorKind::NotFound => {}
+        opened => return opened,
     }
-    Ok(folder)
+    let path = CString::new(name.as_bytes())?;
+    // SAFETY: `path` ends with a zero.
+    match done(unsafe { libc::mkdirat(parent.as_raw_fd(), path.as_ptr(), 0o777) }) {
+        // Another thread may have made it.
+        Err(error) if error.kind() != io::ErrorKind::AlreadyExists => Err(error),
+        _ => open(),
+    }
 }
 
 /// A file is made in one step or not at all, but nobody waits for that here.
 pub(super) fn begin_file() {}
 
 pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, File)> {
-    let root = File::open(root)?;
+    let root = open_root(root)?;
     let lock = open_at(&root, ".tovek-output.lock".as_ref(), libc::O_RDWR | libc::O_CREAT | libc::O_NONBLOCK)?;
     if !lock.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is no regular file"));
@@ -68,13 +67,11 @@ pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, File)> {
     Ok((lock, root))
 }
 
-pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
-    let parent = open_folder(root, path.parent().unwrap_or(root), false)?;
-    let name = path.file_name().unwrap_or_default();
-    if !open_at(&parent, name, libc::O_RDONLY | libc::O_NONBLOCK)?.metadata()?.is_file() {
+pub(super) fn remove_regular_file(parent: &File, name: &OsStr) -> io::Result<()> {
+    if !open_at(parent, name, libc::O_RDONLY | libc::O_NONBLOCK)?.metadata()?.is_file() {
         return Err(io::Error::new(io::ErrorKind::PermissionDenied, "it is no regular file"));
     }
-    unlink_at(&parent, name)
+    unlink_at(parent, name)
 }
 
 pub(super) fn contained_components<'a>(root: &Path, path: &'a Path) -> io::Result<Vec<&'a OsStr>> {

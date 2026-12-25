@@ -229,7 +229,7 @@ fn a_temporary_file_is_never_one_that_somebody_planted() {
     #[cfg(unix)]
     let linked = std::os::unix::fs::symlink(&target, &planted[1]);
 
-    let parent = system::open_folder(&root, &root, false).unwrap();
+    let parent = open_folder(&root, &root, false).unwrap();
     let (file, name) = create_temp(&parent, b"ours", true, &AtomicU64::new(0)).unwrap();
     drop(file);
 
@@ -542,8 +542,9 @@ fn a_folder_that_is_swapped_for_a_link_is_never_followed() {
     let temp = TestDir::new("swapped-folder");
     let root = std::fs::canonicalize(&temp.0).unwrap().join("out");
     let [folder, parked, outside] = [root.join("Workspace"), root.join("Parked"), temp.0.join("outside")];
-    [&root, &outside].map(|dir| std::fs::create_dir(dir).unwrap());
-    let open = system::open_folder(&root, &folder, true).unwrap();
+    std::fs::create_dir(&root).unwrap();
+    std::fs::create_dir(&outside).unwrap();
+    let open = open_folder(&root, &folder, true).unwrap();
     std::fs::rename(&folder, &parked).unwrap();
     std::os::unix::fs::symlink(&outside, &folder).unwrap();
 

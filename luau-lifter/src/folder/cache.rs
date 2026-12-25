@@ -74,8 +74,7 @@ struct Counters {
 pub(super) struct Cache {
     root: PathBuf,
     _lock: File,
-    #[cfg(windows)]
-    _held: super::publish::HeldDirectories,
+    _held: super::publish::HeldFolders,
     executable_sha256: String,
     max_bytes: u64,
     inventory: Mutex<Inventory>,
@@ -183,8 +182,7 @@ impl Cache {
         let executable = std::env::current_exe().map_err(|e| e.to_string())?;
         let executable_sha256 = sha256_hex(&fs::read(executable).map_err(|e| e.to_string())?);
         let cache = Self {
-            #[cfg(windows)]
-            _held: super::publish::HeldDirectories::new(&root),
+            _held: super::publish::HeldFolders::new(&root),
             root,
             _lock: lock,
             executable_sha256,
