@@ -269,7 +269,12 @@ total-output-lines={total_lines}"
         );
     }
 
-    if !discovery_failures.is_empty()
+    let empty = discovery_failures.is_empty() && skipped_no_bytecode == records.len();
+    if empty {
+        print(&super::no_bytecode(src));
+    }
+    if empty
+        || !discovery_failures.is_empty()
         || invalid != 0
         || decode_fail != 0
         || decompile_fail != 0

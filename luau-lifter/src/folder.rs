@@ -34,6 +34,12 @@ fn nothing_found(src: &Path) -> i32 {
     1
 }
 
+/// Savers write a comment where they could not read a script. Nor is it a success
+/// if they could read none.
+fn no_bytecode(src: &Path) -> String {
+    format!("error: no bytecode in any file under {}, only comment lines: who saved the scripts could not read them\n", src.display())
+}
+
 /// Runs the whole folder; the exit code. `game`: the scripts of a game tell each
 /// other what their objects are called.
 pub fn run_with_cache(
@@ -329,9 +335,13 @@ pub fn run_with_cache(
     told += &format!("Output: {}\n", std::path::absolute(out).as_deref().unwrap_or(out).display());
     let threads = rayon::current_num_threads();
     told += &format!("Time: {secs:.2}s  ({total} files, {per_ms:.1} ms/file, {fps:.0} files/s, {threads} threads)\n");
+    let empty = export_manifest.is_none() && skipped > 0 && ok + fail == 0;
+    if empty {
+        told += &no_bytecode(src);
+    }
     process::print(&told);
 
-    i32::from(fail > 0 || inventory.manifest_issue_count > 0)
+    i32::from(fail > 0 || empty || inventory.manifest_issue_count > 0)
 }
 
 #[derive(Serialize)]
