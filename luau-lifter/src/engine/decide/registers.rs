@@ -620,7 +620,7 @@ impl Count<'_, '_> {
     }
 
     /// `t.x, t.y = b, f(c)`: the places come first, then all the values before one
-    /// is stored.
+    /// is stored. `local x, y = b, c + 1`: the variables come first.
     fn assignment(&mut self, Multiple { stores, call }: Multiple, id: OpId) {
         let (ir, plan) = (self.ir, self.plan);
         let stores = &plan.stores[stores.range()];
@@ -638,9 +638,16 @@ impl Count<'_, '_> {
             self.values[ir.op(call).writes.start as usize] = Some(Spot::new(next, id));
             return;
         }
+        let declares = |store: OpId| !is_place(store) && self.is_declared(ir.op(store).writes.start as usize, id);
+        let declared = stores.iter().filter(|&&store| declares(store)).count();
+        next += declared;
         for &store in stores {
             let op = ir.op(store);
-            let into = if is_place(store) { Into::New } else { Into::Variable };
+            let into = match () {
+                () if is_place(store) => Into::New,
+                () if declared != 0 => Into::Given,
+                () => Into::Variable,
+            };
             let spot = Spot { taken: next, into, stands: id };
             if Multiple::makes(ir, store) {
                 self.values[op.writes.start as usize] = Some(spot);

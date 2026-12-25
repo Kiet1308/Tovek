@@ -4,7 +4,8 @@
 //!
 //! Built with `luau-compile --binary -O2 -g2 --fflags=false`, `crowded_calls` and
 //! `crowded_restored` with `-g0`, `crowded_loops`, `crowded_blocks`,
-//! `crowded_registers`, `crowded_exactly` and `crowded_nested` with `-O1 -g0`.
+//! `crowded_registers`, `crowded_exactly` and `crowded_nested` with `-O1 -g0`,
+//! `crowded_together` with `-O1 -g1`.
 //! `crowded_restored` went through `scripts/roblox_opcodes.py`.
 
 fn decompile(bytecode: &[u8]) -> String {
@@ -101,6 +102,15 @@ fn registers_are_counted_as_luau_gives_them_out() {
         3, 0, 0, 0, 0,
     ];
     assert_eq!(blocks(&source), expected, "{source}");
+}
+
+/// `local a, b = c, d + 1` has the registers of both before it works out the first.
+/// They were not counted, and Luau refused the output: out of registers.
+#[test]
+fn variables_declared_together_have_their_registers_first() {
+    let source = decompile(include_bytes!("fixtures/crowded_together.luaubc"));
+    assert_eq!(blocks(&format!("\n{source}")), [2, 0, 2, 0, 2, 0], "{source}");
+    assert_eq!(source.matches("local item, sum = ").count(), 2, "{source}");
 }
 
 /// The constants a call passes on have registers when it is put back, and none in
