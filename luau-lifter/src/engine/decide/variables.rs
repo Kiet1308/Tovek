@@ -361,13 +361,12 @@ impl Variables {
                 }
                 let Reading { uses, reader, told, .. } = operands.of[value];
                 // Nearly all: an operand of an operation right behind it, in a
-                // register no variable is in. The registers above it are free.
+                // register no variable is in.
                 let reg = usize::from(ir.values[value].reg.0);
                 if (told & (CLOSE | EASY) == CLOSE | EASY) & (reg >= usize::from(ir.parameters)) & !keeps
                     && !self.held(reg).0.known()
                     && !(told & STEP != 0 && self.goes_on(ir, operands, plan, self.passing[reg].0, ValueId(value as u32)))
                 {
-                    self.top = self.top.min(reg);
                     self.passing[reg] =
                         if part || self.is_inner(value) { (ValueId::NONE, 0) } else { (ValueId(value as u32), range) };
                     continue;
@@ -402,10 +401,14 @@ impl Variables {
                 if forced || header {
                     self.named.push(ValueId(value as u32));
                 }
-                // One that is read once may stand where it is read, and the
-                // registers above such a one are free.
+                // One that is read once may stand where it is read. Where a variable
+                // keeps its register, those above such a one are free.
                 if !header && (!forced && uses <= 1 && ir.values[value].joined == 0 || self.is_inner(value)) {
-                    self.top = self.top.min(reg);
+                    if keeps {
+                        self.top = self.top.min(reg);
+                    } else if reg < self.top {
+                        self.held[reg] = (ValueId::NONE, 0);
+                    }
                     let statement = !self.is_inner(value) && !part && told & SEVERAL == 0;
                     self.passing[reg] = if statement { (ValueId(value as u32), range) } else { (ValueId::NONE, 0) };
                     continue;

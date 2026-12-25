@@ -94,3 +94,10 @@ fn what_native_code_stores_into_a_parameter_goes_there() {
     assert!(source.contains("(p, p2: number, list)\n\tp = list[1]\n\tprint(p, p)\n"), "{source}");
     assert!(source.contains("\t\tp2 -= 2\n\t\tprint(p2, p2)\n"), "{source}");
 }
+
+/// What is made in a register that was given back says nothing of those above it.
+#[test]
+fn a_variable_is_known_above_a_register_that_was_given_back() {
+    let source = Request::new(include_bytes!("fixtures/registers_given_back.luaubc"), 1).execute().unwrap().source;
+    assert!(source.contains("\tlocal result2 = callback(2)\n\tv += 1\n\tcallback(result2, v)\n\treturn v\n"), "{source}");
+}
