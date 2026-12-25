@@ -93,6 +93,16 @@ pub unsafe extern "C" fn tovek_decompile(input: *const u8, len: usize, form: u32
     block(status, key, form, &text)
 }
 
+/// Tells the names of public libraries: `library.table`, which stands beside the module, since most of the wait for a
+/// page would be for it. Scripts decompiled before do without. 1 if the table is kept, with its memory.
+///
+/// # Safety
+/// `table` and `len` are what [`tovek_alloc`] gave, filled by the page, and are not used again if this answers 1.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn tovek_library(table: *const u8, len: usize) -> u32 {
+    luau_lifter::engine::library::give(unsafe { std::slice::from_raw_parts(table, len) }).into()
+}
+
 /// Decompile a small script once, so that the browser has compiled the common paths before the first real one.
 #[unsafe(no_mangle)]
 pub extern "C" fn tovek_warm() -> usize {

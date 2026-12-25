@@ -131,6 +131,26 @@ fn a_number_may_stand_on_either_side() {
     assert!(keys(SMALL).iter().any(|key| keys(SMALL_USED).contains(key)));
 }
 
+/// What comes over a network may be cut off, or be the table of another version.
+#[test]
+fn a_table_that_is_not_whole_is_none() {
+    let table = made(&[("shelf", MINE)]);
+    let same = |bytes: &[u8]| Table::checked(bytes).is_some() && source(EDITED, bytes).contains("same as in shelf");
+    assert!(same(&table));
+    assert!((0..table.len()).all(|end| Table::checked(&table[..end]).is_none()));
+    // Whatever stands in it, nothing is read that is not there.
+    let numbers = (0..16).chain(16 + super::HEADS / 8..table.len());
+    for at in numbers {
+        for byte in [0, 1, 0x7f, 0xff] {
+            let mut other = table.clone();
+            other[at] = byte;
+            if Table::checked(&other).is_some() {
+                source(EDITED, &other);
+            }
+        }
+    }
+}
+
 /// The names of a variable that two sources call different things.
 #[test]
 fn sources_that_disagree_give_no_name() {

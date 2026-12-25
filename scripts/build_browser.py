@@ -1,4 +1,4 @@
-"""Build the website's in-browser Tovek: browser/ -> docs/assets/v3/tovek/tovek.wasm.
+"""Build the website's in-browser Tovek: browser/ -> docs/assets/v3/tovek/tovek.wasm, and library.table beside it.
 
     python scripts/build_browser.py "V3" [--wasm-opt PATH]
 
@@ -10,6 +10,7 @@ import argparse, gzip, hashlib, json, os, pathlib, shutil, subprocess
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 OUT = pathlib.Path(os.environ.get("TOVEK_WASM_OUT", ROOT / "docs/assets/v3/tovek"))
 TARGET = ROOT / "target/browser"
+TABLE = ROOT / "luau-lifter/src/engine/library/public.table"
 
 
 def run(*command, **kwargs):
@@ -44,9 +45,13 @@ def main():
     run(*runner, args.wasm_opt, built, "-o", wasm, "-Oz", "--strip-debug", "--strip-producers", "--strip-target-features",
         "--enable-bulk-memory", "--enable-sign-ext", "--enable-mutable-globals",
         "--enable-nontrapping-float-to-int", "--enable-multivalue", "--enable-reference-types")
+    # What the command line has in it. The worker fetches it once the module runs, and unpacks it.
+    table = gzip.compress(TABLE.read_bytes(), 9, mtime=0)
+    (OUT / "library.table").write_bytes(table)
     data = wasm.read_bytes()
     info = {"version": args.version, "commit": commit, "sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data),
-            "gzip_bytes": len(gzip.compress(data, 9)), "bytes_before_wasm_opt": built.stat().st_size}
+            "gzip_bytes": len(gzip.compress(data, 9)), "bytes_before_wasm_opt": built.stat().st_size,
+            "library_bytes": TABLE.stat().st_size, "library_gzip_bytes": len(table)}
     (OUT / "build.json").write_text(json.dumps(info, indent=2) + "\n", encoding="utf8")
     print(json.dumps(info, indent=2))
 

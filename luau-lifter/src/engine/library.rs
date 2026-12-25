@@ -72,12 +72,28 @@ fn bits(key: u64) -> [usize; 2] {
     [key as usize % HEADS, (key >> 32) as usize % HEADS]
 }
 
-/// The public libraries. The wasm builds do without them for now: they would
-/// grow by 0.7 MB.
+/// The public libraries.
 #[cfg(not(target_arch = "wasm32"))]
-pub(in crate::engine) const PUBLIC: Option<&[u8]> = Some(include_bytes!("library/public.table"));
+pub(in crate::engine) fn public() -> Option<Table<'static>> {
+    Some(Table::read(include_bytes!("library/public.table")))
+}
+
+/// The wasm builds would grow by a third with the table in them, so they know
+/// what somebody gave them.
 #[cfg(target_arch = "wasm32")]
-pub(in crate::engine) const PUBLIC: Option<&[u8]> = None;
+pub(in crate::engine) fn public() -> Option<Table<'static>> {
+    GIVEN.get().copied()
+}
+
+#[cfg(target_arch = "wasm32")]
+static GIVEN: std::sync::OnceLock<Table<'static>> = std::sync::OnceLock::new();
+
+/// Gives a wasm build the bytes of `library/public.table`, once and for all.
+/// Whether it takes them: they may come over a network.
+#[cfg(target_arch = "wasm32")]
+pub fn give(table: &'static [u8]) -> bool {
+    Table::checked(table).is_some_and(|table| GIVEN.set(table).is_ok())
+}
 
 fn number<const SIZE: usize>(of: &[u8], at: usize) -> u64 {
     let mut bytes = [0; 8];
@@ -86,6 +102,26 @@ fn number<const SIZE: usize>(of: &[u8], at: usize) -> u64 {
 }
 
 impl<'a> Table<'a> {
+    /// A table that is whole: nothing that is looked up in it is outside of it.
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub fn checked(bytes: &'a [u8]) -> Option<Self> {
+        let counts = bytes.get(..16)?;
+        let [functions, names, files, words] = [0, 1, 2, 3].map(|at| number::<4>(counts, at));
+        let numbers = 14 * functions + 2 * names + 4 * files + 4 * words;
+        if (bytes.len() as u64) < (16 + HEADS / 8) as u64 + numbers {
+            return None;
+        }
+        let table = Self::read(bytes);
+        let text = std::str::from_utf8(table.words).ok()?;
+        let mut last = 0;
+        let in_order = (0..words as usize).all(|word| {
+            let start = std::mem::replace(&mut last, number::<4>(table.ends, word) as usize);
+            start <= last && text.is_char_boundary(last)
+        });
+        let below = |numbers: &[u8], most: u64| (0..numbers.len() / 2).all(|at| number::<2>(numbers, at) < most);
+        (in_order && below(table.names, words) && below(table.libraries, words) && below(table.files, files)).then_some(table)
+    }
+
     pub fn read(bytes: &'a [u8]) -> Self {
         let (counts, mut rest) = bytes.split_at(16);
         let [functions, names, files, words] = [0, 1, 2, 3].map(|at| number::<4>(counts, at) as usize);

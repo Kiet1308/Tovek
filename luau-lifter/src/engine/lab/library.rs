@@ -4,13 +4,13 @@
 //! `LIBRARY=FILE`: every mode takes that table and not the one of the program.
 
 use super::Job;
-use crate::engine::library::{PUBLIC, Table, recognize, table::{Unnamed, unnamed}};
+use crate::engine::library::{Table, public, recognize, table::{Unnamed, unnamed}};
 use std::{fmt::Write, sync::LazyLock};
 
 pub(super) fn table() -> Option<Table<'static>> {
     static OTHER: LazyLock<Option<Vec<u8>>> =
         LazyLock::new(|| std::env::var_os("LIBRARY").map(|path| std::fs::read(path).expect("a table")));
-    OTHER.as_deref().or(PUBLIC).map(Table::read)
+    OTHER.as_deref().map(Table::read).or_else(public)
 }
 
 pub(super) fn run(mode: &str, job: &Job) -> Option<Result<String, String>> {

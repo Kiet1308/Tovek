@@ -430,7 +430,8 @@ author's `v` or `t` is `item` or `list` where Tovek can tell what it is:
 
 Nothing but names and that line depends on it, and nothing is loaded: the table is in
 the program. `--no-library-names` turns it off, for a tool that compares names with a
-source, say. The Worker and the browser build do without the table for now.
+source, say. The website loads the table once the decompiler runs (0.4 MB); the Worker does
+without.
 [docs/library/NOTICES.md](docs/library/NOTICES.md) lists the libraries, their
 authors and licences.
 

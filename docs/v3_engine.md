@@ -115,6 +115,10 @@ name the table knows, and those without a name only if none of these is large en
 tell. A look at one ends after its first twelve tokens if none in the table begins like it.
 Once a function is found, all others of the script are looked at.
 
+The programs have the table in them. The module of the website would be a third larger with
+it, so `docs/assets/v3/tovek/worker.js` fetches `library.table` once the module runs and hands
+it over (`library::give`); a script that is there first waits for it a quarter of a second.
+
 The keys depend on how `decide` and `build` shape a program. After a change there the
 table is stale: scripts lose names, and no name becomes wrong. `tests/library.rs` or the
 CI step `library_table.py --check` notices. Then make it again and build once more:
