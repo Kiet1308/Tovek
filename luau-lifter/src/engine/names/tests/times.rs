@@ -59,6 +59,7 @@ fn what_is_kept_is_the_last_one_until_it_is_replaced() {
         // One word, whether it is read only where the new one is still to come
         ("local a function f(b) x.Target = b if a == b then return end a = b end", "lastTarget target"),
         ("local a for _, b in x do local c = b.Target if a ~= c then y(c) end a = c end", "lastTarget _ v target"),
+        ("local a function f(b) x.LastTarget = b if a == b then return end a = b end", "previousTarget lastTarget"),
         // or behind that as well.
         ("local a function f(b) x.Target = b if a == b then return end a = b end function g() return a end", "lastTarget target"),
         ("local a function f(b) x.Target = b if a == b then return end a = b y(a) end", "lastTarget target"),

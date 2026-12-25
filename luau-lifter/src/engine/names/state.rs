@@ -926,7 +926,9 @@ impl Namer<'_> {
             // Whether it is still the one, nobody knows here.
             Some(w::this)
         } else if compared && !taken && (above || moved || name == w::now || self.goes_on(local, source)) {
-            Some(w::last)
+            // Beside `lastInput` it is the one before that.
+            let is_last = noun.is_some_and(|noun| self.pool.joined(w::last, noun) == name);
+            Some(if is_last { w::previous } else { w::last })
         } else if compared && !taken || outside {
             Some(w::current)
         } else {
