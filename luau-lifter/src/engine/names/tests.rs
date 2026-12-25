@@ -4,6 +4,7 @@
 mod methods;
 mod names;
 mod parse;
+mod times;
 mod types;
 
 use std::time::{Duration, Instant};
@@ -409,7 +410,7 @@ fn variables_that_change_have_a_role() {
         ("local a = 1 for _, b in x do a = a + b * 2 + 1 end print(a)", "sum _ v"),
         ("local a = x.CFrame if y then a = z * CFrame.new(0, 1, 0) end print(a)", "cframe"),
         // What another one held at one time, and what goes on from there.
-        ("local a = 0 function f() a += 1 local b = a task.wait(1) if b ~= a then return end g() end", "count previousCount"),
+        ("local a = 0 function f() a += 1 local b = a task.wait(1) if b ~= a then return end g() end", "count thisCount"),
         ("local a = x.Part local b = a while b do b = b.Parent end print(a, b)", "part currentPart"),
         ("local a = math.huge local b = a while b do b = f(b) end print(a, b)", "huge v"),
         ("local a = x.Color if y then a = z end print(a)", "color"),

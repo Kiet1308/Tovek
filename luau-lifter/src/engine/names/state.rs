@@ -35,6 +35,10 @@ enum Step {
     Same,
 }
 
+/// Of the stores and the reads of one variable that all are held against all of
+/// another so many are looked at.
+const FEW: usize = 8;
+
 impl Namer<'_> {
     pub(super) fn stored(&mut self, local: Local, best: &mut Best) {
         let binding = self.binding(local);
@@ -319,15 +323,16 @@ impl Namer<'_> {
                 self.member_of_module(local, base, name, best);
             }
             Expr::Local(source) => {
-                let copied = self.stores(local).find(|store| self.local(store.node) == Some(source));
+                let kept = self.stores(local).find(|store| self.local(store.node) == Some(source) && !store.has(DECLARED));
                 let (name, rank) = self.name(source);
-                if let Some(store) = copied.filter(|store| !store.has(DECLARED)) {
+                if let Some(store) = kept {
                     self.copies(local, source, store.has(BREAKS) && store.has(LOOP), best);
-                } else if self.binding(source).stores > 1 {
+                } else if self.binding(source).has(uses::LATER) && self.copies(local, source, false, best) {
                     // What it held then, as it gets something else now and then.
-                    self.copies(local, source, false, best);
-                } else if rank > HOW_MADE && !matches!(name, w::UNREAD | w::SELF) {
-                    best.offer(name, rank.min(60) - 1);
+                } else if self.binding(source).stores <= 1 && rank > HOW_MADE && !matches!(name, w::UNREAD | w::SELF) {
+                    // A name that waits for a better one makes no strong one.
+                    let most = if self.on.named[source.index()].noun { 60 } else { 36 };
+                    best.offer(name, rank.min(most) - 1);
                 }
             }
             _ => {}
@@ -864,9 +869,10 @@ impl Namer<'_> {
             w::now => w::time,
             _ => {
                 let text = self.pool.str(name);
-                let noun = ["new", "last", "currently", "current", "initial", "default"]
-                    .iter()
-                    .find_map(|word| text.strip_prefix(word).filter(|rest| rest.starts_with(words::upper)));
+                let noun = ["new", "last", "currently", "current", "previous", "this", "initial", "default"].iter().find_map(|word| {
+                    let rest = text.strip_prefix(word)?;
+                    rest.strip_prefix('_').filter(|noun| !noun.is_empty()).or(rest.starts_with(words::upper).then_some(rest))
+                });
                 match noun.map(words::uncapitalized) {
                     Some(noun) => self.pool.word(&noun),
                     None => self.pool.uncapitalized(name),
@@ -877,17 +883,24 @@ impl Namer<'_> {
     }
 
     /// A variable that keeps what another one held: the smallest one a loop
-    /// has seen, the last one, or what the loop looked for.
-    fn copies(&mut self, local: Local, source: Local, searched: bool, best: &mut Best) {
-        let (mut compared, mut least, mut most) = (false, false, false);
+    /// has seen, the last one, or what the loop looked for. Whether it is called
+    /// after that.
+    fn copies(&mut self, local: Local, source: Local, searched: bool, best: &mut Best) -> bool {
+        let copies = || self.stores(local).filter(|store| self.local(store.node) == Some(source));
+        let (mut compared, mut moved, mut above, mut least, mut most) = (false, false, false, false, false);
         for used in self.census.uses(local).iter().filter(|used| used.kind == Kind::Operand) {
             let Expr::Binary { op, left, right } = self.tree.expr(used.node) else { continue };
             if self.local(if used.slot == 0 { right } else { left }) != Some(source) {
                 continue;
             }
             match op {
-                Binary::Equal | Binary::NotEqual => compared = true,
-                Binary::Sub if used.slot == 1 => compared = true,
+                // Above the store it is still the one before.
+                Binary::Equal | Binary::NotEqual => {
+                    compared = true;
+                    above |= copies().take(FEW).any(|store| store.function == used.function && store.at > used.at);
+                }
+                // How far it has come since then.
+                Binary::Sub if used.slot == 1 => (compared, moved) = (true, true),
                 // `if size < smallest then smallest = size`.
                 Binary::Less | Binary::LessEqual => (least, most) = (least || used.slot == 1, most || used.slot == 0),
                 Binary::Greater | Binary::GreaterEqual => {
@@ -898,34 +911,95 @@ impl Namer<'_> {
         }
         // Made in a turn of a loop and kept behind it.
         let outlives = self.binding(source).visible > self.binding(local).visible;
-        let kept = self.stores(local).any(|store| store.has(LOOP) && self.local(store.node) == Some(source));
+        let kept = copies().any(|store| store.has(LOOP));
+        // Taken once, where it is declared; else kept from one call or turn to the next.
+        let once = self.binding(local).stores == 1;
+        let taken = copies().all(|store| store.has(DECLARED));
+        let outside = self.binding(source).function != self.binding(local).function;
         let (name, noun) = self.copied(source);
-        // The one before is told apart from the one there is.
-        let same = best.own.filter(|own| own.name == name).map(|own| own.rank);
+        let when = if once && (taken || !compared && !outside) && (moved || self.is_replaced(local, source)) {
+            Some(w::previous)
+        } else if once && taken && compared {
+            // Whether it is still the one, nobody knows here.
+            Some(w::this)
+        } else if compared && !taken && (above || moved || name == w::now || self.goes_on(local, source)) {
+            Some(if once && self.is_read_only_before(local) { w::previous } else { w::last })
+        } else if compared && !taken || outside {
+            Some(w::current)
+        } else {
+            None
+        };
         // Without a noun it waits for one, and names nothing else.
+        let known = noun.filter(|&noun| noun != w::value);
         let keeps = |namer: &mut Self, word: Word, best: &mut Best| {
+            // The one before is told apart from the one there is.
+            let same = best.own.take_if(|own| own.name == name).map_or(44, |own| own.rank);
             best.own(Some(Own {
-                name: namer.pool.joined(word, noun.unwrap_or(w::value)),
-                rank: same.map_or(if noun.is_some() { 45 } else { 44 }, |rank| rank.saturating_add(1)),
-                noun: noun.is_some() && word != w::previous,
+                name: namer.pool.joined(word, known.unwrap_or(w::value)),
+                rank: if known.is_some() { same.saturating_add(1) } else { 44 },
+                noun: known.is_some(),
             }));
         };
         if least != most {
             keeps(self, if least { w::min } else { w::max }, best);
-        } else if compared && !searched {
-            keeps(self, if self.binding(local).stores == 1 { w::previous } else { w::last }, best);
+        } else if compared && !searched && (once || !taken)
+            && let Some(when) = when
+        {
+            keeps(self, when, best);
         } else if searched || outlives && kept && noun.is_some() {
             best.offer(noun.map_or(w::found, |noun| self.pool.joined(w::found, noun)), 35);
+        } else if let Some(when) = when {
+            let Some(name) = self.copy_of(source, when) else { return false };
+            best.offer(name, 36);
+        } else if once && taken && noun.is_some_and(|noun| !vague(self.pool, noun)) {
+            best.offer(name, 35);
         } else {
-            // Kept outside of the function that was told, or read once from there.
-            let outside = self.binding(source).function != self.binding(local).function;
-            let then = !outside && self.binding(local).stores == 1 && self.binding(source).stores > 1;
-            if (outside || then)
-                && let Some(name) = self.copy_of(source, if outside { w::current } else { w::previous })
-            {
-                best.own(Some(Own { name, rank: 36, noun: outside }));
-            }
+            return false;
         }
+        true
+    }
+
+    /// The first store that takes the value of another variable.
+    fn copy_from(&self, local: Local, source: Local) -> Option<Use> {
+        self.stores(local).find(|store| self.local(store.node) == Some(source))
+    }
+
+    /// Whether the source of a copy gets a new value behind it or elsewhere.
+    fn goes_on(&self, local: Local, source: Local) -> bool {
+        let Some(copy) = self.copy_from(local, source) else { return false };
+        self.stores(source).any(|new| !new.has(DECLARED) && (new.function != copy.function || new.at > copy.at))
+    }
+
+    /// The variable that tells what a thing is called where it goes: it is a
+    /// `previousPart` only here.
+    pub(super) fn known_as(&self, local: Local) -> Local {
+        let name = self.pool.str(self.on.named[local.index()].name);
+        let only_here = name.starts_with("previous") || name.starts_with("this");
+        self.local(self.binding(local).only).filter(|_| only_here).unwrap_or(local)
+    }
+
+    /// Whether a variable gets a new value while a copy of it is still read: the
+    /// copy is the one before. What a function made above the new value reads may
+    /// be read before it.
+    fn is_replaced(&self, local: Local, source: Local) -> bool {
+        let Some(copy) = self.copy_from(local, source) else { return false };
+        let reads = self.census.uses(local).iter().rev().filter(|used| !used.writes()).take(FEW);
+        let mut later = self.stores(source).filter(|store| store.function == copy.function && store.at > copy.at).take(FEW);
+        later.any(|store| {
+            // `local old = draw draw = function() old() end`
+            let own = match self.bare(store.node) {
+                Expr::Function(function) => self.census.functions[function.index()].visible,
+                _ => store.at,
+            };
+            reads.clone().any(|read| read.at > own && (read.at < store.at || self.census.reaches(store.at, read.at)))
+        })
+    }
+
+    /// Whether what is read of a variable is always from the call or the turn
+    /// before: all of it stands above its one store.
+    fn is_read_only_before(&self, local: Local) -> bool {
+        let Some(own) = self.stores(local).find(|store| self.bare(store.node) != Expr::Nil) else { return false };
+        self.census.uses(local).iter().all(|used| used.writes() || used.function == own.function && used.at < own.at)
     }
 
     // ---- times
@@ -1353,6 +1427,7 @@ impl Namer<'_> {
     fn fill(&mut self, value: Id) -> Fill {
         let own = match self.local(value) {
             Some(local) => {
+                let local = self.known_as(local);
                 let (name, rank) = self.name(local);
                 let noun = self.on.named[local.index()].noun;
                 Some(Own { name, rank, noun }).filter(|own| own.rank > own::TYPE)
