@@ -128,7 +128,6 @@ pub(super) fn needs(program: &Program<'_>, ir: &Ir<'_>, ranges: &Ranges, plan: &
         asked: vec![VarId::NONE; ranges.ranges.len()],
         parts: Vec::new(),
         rooms: Vec::with_capacity(plan.literals.len()),
-
         needs: Vec::new(),
     };
     count.lists();
@@ -146,7 +145,6 @@ pub(super) fn needs(program: &Program<'_>, ir: &Ir<'_>, ranges: &Ranges, plan: &
 struct Count<'x, 'a> {
     program: &'x Program<'a>,
     ir: &'x Ir<'a>,
-
     ranges: &'x Ranges,
     plan: &'x Plan,
     /// By range: the registers of the loops around that no variable has.
@@ -447,7 +445,6 @@ impl Count<'_, '_> {
             [left, right] if self.compares(id) && self.is_constant(left) != self.is_constant(right) => self.is_constant(left),
             _ => self.plan.reversed[id.index()],
         };
-
         for index in first..operands.len() {
             let read = operands[if reversed { operands.len() - 1 - index } else { index }];
             if !self.is_named(read) {
@@ -639,10 +636,8 @@ impl Count<'_, '_> {
         }
         if call.known() {
             self.values[ir.op(call).writes.start as usize] = Some(Spot::new(next, id));
-
             return;
         }
-
         for &store in stores {
             let op = ir.op(store);
             let into = if is_place(store) { Into::New } else { Into::Variable };
@@ -686,7 +681,6 @@ impl Count<'_, '_> {
     fn listed(&mut self, literal: LiteralId, id: OpId, table: usize, stands: OpId) -> usize {
         let op = self.ir.op(id);
         let (operands, top) = (&self.plan.operands(op)[1..], table + self.rooms[literal.index()]);
-
         // The last one of all has the whole room below it.
         let ends = self.plan.literal(literal).last() == Some(&id) && !op.consumes.known();
         for (index, &read) in operands.iter().enumerate() {
