@@ -16,13 +16,16 @@ table and keeps the licence texts below it.
 | [reflex](https://github.com/littensy/reflex) | Copyright (c) 2023-present Richard | [MIT](https://github.com/littensy/reflex/blob/935f3e4ee2e61f1f9abfde58f4176da26b1d623f/LICENSE.md) |
 | [Janitor](https://github.com/howmanysmall/Janitor) | Copyright (c) 2021 Validark / howmanysmall | [MIT](https://github.com/howmanysmall/Janitor/blob/47acf39d7b265fad409e438e976affa9468ff0a2/LICENSE) |
 | [React 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
+| Roact in [React 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [ReactIs 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
 | [ReactReconciler 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
 | [ReactRoblox 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
+| Roact in [ReactRoblox 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [ReactGlobals 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
 | [Scheduler 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
 | [Shared 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
 | [RoactCompat 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) 2020-2025 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/Roblox/react-luau/blob/main/LICENSE) |
+| Roact in [RoactCompat 17.3.14](https://github.com/Roblox/react-luau) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [LuauPolyfill 1.2.3](https://github.com/Roblox/luau-polyfill) | Copyright (c) Roblox; Copyright Node.js contributors. All rights reserved. | [MIT](https://github.com/Roblox/luau-polyfill/blob/main/LICENSE) |
 | [Boolean 1.2.3](https://github.com/Roblox/luau-polyfill) | Copyright (c) Roblox; Copyright Node.js contributors. All rights reserved. | [MIT](https://github.com/Roblox/luau-polyfill/blob/main/LICENSE) |
 | [Collections 1.2.3](https://github.com/Roblox/luau-polyfill) | Copyright (c) Roblox; Copyright Node.js contributors. All rights reserved. | [MIT](https://github.com/Roblox/luau-polyfill/blob/main/LICENSE) |
@@ -41,7 +44,7 @@ table and keeps the licence texts below it.
 | [Dash 3.3.1](https://github.com/Roblox/dash) | Copyright (c) 2020-2025 Roblox Corporation | [MIT](https://github.com/Roblox/dash/blob/main/LICENSE.txt) |
 | [Rodux 3.3.2](https://github.com/Roblox/rodux) | Copyright (c) Roblox Corporation | [Apache-2.0](https://github.com/Roblox/rodux/blob/master/LICENSE) |
 | [RoactRodux 0.5.1](https://github.com/Roblox/roact-rodux) | Copyright (c) Roblox Corporation | [Apache-2.0](https://github.com/Roblox/roact-rodux/blob/master/LICENSE) |
-| [RoactNavigation 0.5.10](https://github.com/Roblox/roact-navigation) | Copyright (c) 2021-2023 Roblox Corporation; Copyright (c) 2021 React Navigation Contributors | [MIT](https://github.com/Roblox/roact-navigation/blob/master/LICENSE) |
+| [RoactNavigation 0.5.10](https://github.com/Roblox/roact-navigation) | Copyright (c) 2021-2023 Roblox Corporation; Copyright (c) 2021 React Navigation Contributors; Copyright (c) 2014 Blake Embrey (path-to-regexp); Copyright (c) Sindre Sorhus (query-string) | [MIT](https://github.com/Roblox/roact-navigation/blob/master/LICENSE) |
 | [GraphQL 15.6.3](https://github.com/Roblox/graphql-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) GraphQL Contributors | [MIT](https://github.com/Roblox/graphql-lua/blob/master/LICENSE) |
 | [ApolloClient 0.3.13](https://github.com/Roblox/apollo-client-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) 2021 Apollo Graph, Inc. (Formerly Meteor Development Group, Inc.); Copyright (c) 2016 Ben Newman | [MIT](https://github.com/Roblox/apollo-client-lua/blob/main/LICENSE) |
 | [ZenObservable 0.8.16-roblox.2](https://github.com/Roblox/zen-observable-lua) | Copyright (c) 2020 Roblox; Copyright (c) 2018 zenparsing (Kevin Smith) | [MIT](https://github.com/Roblox/zen-observable-lua/blob/main/LICENSE) |
@@ -51,6 +54,7 @@ table and keeps the licence texts below it.
 | [FocusBehaviors 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) 2021 Roblox Corporation | [MIT](https://github.com/Roblox/focus-navigation/blob/main/LICENSE.txt) |
 | [FocusNavigation 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) 2021 Roblox Corporation | [MIT](https://github.com/Roblox/focus-navigation/blob/main/LICENSE.txt) |
 | [FocusNavigationUtils 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) 2021 Roblox Corporation | [MIT](https://github.com/Roblox/focus-navigation/blob/main/LICENSE.txt) |
+| Roact in [FocusNavigationUtils 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [InputHandlers 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) 2021 Roblox Corporation | [MIT](https://github.com/Roblox/focus-navigation/blob/main/LICENSE.txt) |
 | [ReactFocusNavigation 2.2.0](https://github.com/Roblox/focus-navigation) | Copyright (c) 2021 Roblox Corporation | [MIT](https://github.com/Roblox/focus-navigation/blob/main/LICENSE.txt) |
 | [VirtualizedList 1.6.3](https://github.com/jsdotlua/virtualized-list-lua) | Copyright (c) 2023 JS.Lua; Copyright (c) Meta Platforms, Inc. and affiliates. | [MIT](https://github.com/jsdotlua/virtualized-list-lua/blob/main/LICENSE.md) |
@@ -79,23 +83,44 @@ table and keeps the licence texts below it.
 | [conch 0.2.5-rc.2](https://github.com/alicesaidhi/conch) | Copyright (c) 2025 alicesays_hallo | [MIT](https://github.com/alicesaidhi/conch/blob/cde28244c7abeb1c9363ecc8427aa65a903038fc/LICENSE) |
 | [conch 0.2.2](https://github.com/alicesaidhi/conch) | Copyright (c) 2025 alicesays_hallo | [MIT](https://github.com/alicesaidhi/conch/blob/f859176667b1d1d39fe828de652b1466321093f2/LICENSE) |
 | [TopbarPlus 3.2.0](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) the authors of 1ForeverHD/TopbarPlus | [MPL-2.0](https://github.com/1ForeverHD/TopbarPlus/blob/570275d98b7a345db46855a4dee0b2668994ea7e/LICENSE) |
+| GoodSignal in [TopbarPlus 3.2.0](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 Mark Langen | MIT |
+| Janitor in [TopbarPlus 3.2.0](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 howmanysmall | MIT |
 | [TopbarPlus 3.0.2](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) the authors of 1ForeverHD/TopbarPlus | [MPL-2.0](https://github.com/1ForeverHD/TopbarPlus/blob/1bb82d4e49e5144674ff633b7ce5d2ed0845e1f6/LICENSE) |
+| GoodSignal in [TopbarPlus 3.0.2](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 Mark Langen | MIT |
+| Janitor in [TopbarPlus 3.0.2](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 howmanysmall | MIT |
 | [TopbarPlus 2.9.1](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 Ben Horton | [MIT](https://github.com/1ForeverHD/TopbarPlus/blob/c6b81631e8dc8be1be081ffaffc367e39dbc969b/LICENSE) |
+| Maid in [TopbarPlus 2.9.1](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2014 Quenty | MIT |
+| FastSignal in [TopbarPlus 2.9.1](https://github.com/1ForeverHD/TopbarPlus) | Copyright (c) 2021 LucasMZ | MIT |
 | [ZonePlus 3.2.0](https://github.com/1ForeverHD/ZonePlus) | Copyright (c) 2021 Ben Horton | [MIT](https://github.com/1ForeverHD/ZonePlus/blob/948f9e21eacf6e73476dfec74ce740813e9a5a20/LICENSE) |
+| GoodSignal in [ZonePlus 3.2.0](https://github.com/1ForeverHD/ZonePlus) | Copyright (c) 2021 Mark Langen | MIT |
+| Janitor in [ZonePlus 3.2.0](https://github.com/1ForeverHD/ZonePlus) | Copyright (c) 2021 howmanysmall | MIT |
 | [HashLib 2022](https://github.com/boatbomber/HashLib) | Copyright (c) 2021 boatbomber; Copyright (c) 2018-2022 Egor Skriptunoff | [MIT](https://github.com/boatbomber/HashLib/blob/3c6564eed105de15c50bfc62dbf344e6400f187e/LICENSE) |
+| Base64 in [HashLib 2022](https://github.com/boatbomber/HashLib) | Copyright (c) 2020 Reselim | MIT |
 | [HashLib 2021](https://github.com/boatbomber/HashLib) | Copyright (c) 2021 boatbomber; Copyright (c) 2018-2022 Egor Skriptunoff | [MIT](https://github.com/boatbomber/HashLib/blob/8bcc8c1169122be7f0d111166c94c1f7261145bf/LICENSE) |
+| Base64 in [HashLib 2021](https://github.com/boatbomber/HashLib) | Copyright (c) 2020 Reselim | MIT |
 | [GameAnalytics 3.0.0](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2018 Game Analytics | [MIT](https://github.com/GameAnalytics/GA-SDK-ROBLOX/blob/ecf9557a17dd5d7450856135ffc2b0a645af34f5/LICENSE) |
+| Base64 in [GameAnalytics 3.0.0](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 Reselim | MIT |
+| HashLib in [GameAnalytics 3.0.0](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2021 boatbomber; Copyright (c) 2018-2022 Egor Skriptunoff | MIT |
+| Postie in [GameAnalytics 3.0.0](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 BenSBk | MIT |
 | [GameAnalytics 2.2.3](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2018 Game Analytics | [MIT](https://github.com/GameAnalytics/GA-SDK-ROBLOX/blob/0986823d54e35a2f21d385ee2551a60b64cf2f70/LICENSE) |
+| Base64 in [GameAnalytics 2.2.3](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 Reselim | MIT |
+| HashLib in [GameAnalytics 2.2.3](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2021 boatbomber; Copyright (c) 2018-2022 Egor Skriptunoff | MIT |
+| Postie in [GameAnalytics 2.2.3](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 BenSBk | MIT |
 | [GameAnalytics 2.1.30](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2018 Game Analytics | [MIT](https://github.com/GameAnalytics/GA-SDK-ROBLOX/blob/2d100c6ef3708aad4ded3fa1a2ba3f85b8af0a4a/LICENSE) |
+| Base64 in [GameAnalytics 2.1.30](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 Reselim | MIT |
+| HashLib in [GameAnalytics 2.1.30](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2021 boatbomber; Copyright (c) 2018-2022 Egor Skriptunoff | MIT |
+| Postie in [GameAnalytics 2.1.30](https://github.com/GameAnalytics/GA-SDK-ROBLOX) | Copyright (c) 2020 BenSBk | MIT |
 | [Squash 5.0.0](https://github.com/Data-Oriented-House/Squash) | Copyright (c) 2024 Sona | [MIT](https://github.com/Data-Oriented-House/Squash/blob/6ce4f1e67ffe2f67aa2757eda558fe3fdd7983f5/LICENSE) |
 | [Squash 3.1.0](https://github.com/Data-Oriented-House/Squash) | Copyright (c) 2024 Sona | [MIT](https://github.com/Data-Oriented-House/Squash/blob/8511b2581336b03d575c9902c614e96e84642b5d/LICENSE) |
 | [react 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/jsdotlua/react-lua/blob/v17.2.1/LICENSE) |
+| Roact in [react 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [react-reconciler 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/jsdotlua/react-lua/blob/v17.2.1/LICENSE) |
 | [react-roblox 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/jsdotlua/react-lua/blob/v17.2.1/LICENSE) |
+| Roact in [react-roblox 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) Roblox Corporation | Apache-2.0 |
 | [scheduler 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/jsdotlua/react-lua/blob/v17.2.1/LICENSE) |
 | [shared 17.2.1](https://github.com/jsdotlua/react-lua) | Copyright (c) 2020-2023 Roblox Corporation; Copyright (c) Facebook, Inc. and its affiliates. | [MIT](https://github.com/jsdotlua/react-lua/blob/v17.2.1/LICENSE) |
-| [luau-polyfill 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
-| [collections 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
+| [luau-polyfill 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox; Copyright Node.js contributors. All rights reserved. | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
+| [collections 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox; Copyright (c) GraphQL Contributors (inspect) | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
 | [console 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
 | [string 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
 | [number 1.2.7](https://github.com/jsdotlua/luau-polyfill) | Copyright (c) Roblox | [MIT](https://github.com/jsdotlua/luau-polyfill/blob/v1.2.7/LICENSE) |
@@ -113,7 +138,8 @@ table and keeps the licence texts below it.
 | [spr 2023-09](https://github.com/Fraktality/spr) | Copyright (c) 2023 Fractality | [MIT](https://github.com/Fraktality/spr/blob/88e9a04b8c3d1d067f8c4dfccbcf364d34986ef0/LICENSE) |
 | [spr 2.1.0](https://github.com/Fraktality/spr) | Copyright (c) 2023 Fractality | [MIT](https://github.com/Fraktality/spr/blob/e8703dd5a74816237a4c8bc1f546662c010e9eca/LICENSE) |
 | [spr 2.0.0](https://github.com/Fraktality/spr) | Copyright (c) 2023 Fractality | [MIT](https://github.com/Fraktality/spr/blob/37dae21263a1ffe970f8efb8374038197ef92889/LICENSE) |
-| [Moonlite](https://github.com/MaximumADHD/Moonlite) | Copyright (c) the authors of MaximumADHD/Moonlite; Copyright (c) 2010, Emmanuel Oga; Copyright (c) 2001 Robert Penner | [MIT AND BSD-3-Clause](https://github.com/MaximumADHD/Moonlite/blob/b7a2ee59bace05c37ed635a53a839146e8d03a38/wally.toml) |
+| [Moonlite](https://github.com/MaximumADHD/Moonlite) | Copyright (c) the authors of MaximumADHD/Moonlite | [MIT](https://github.com/MaximumADHD/Moonlite/blob/b7a2ee59bace05c37ed635a53a839146e8d03a38/wally.toml) |
+| easing in [Moonlite](https://github.com/MaximumADHD/Moonlite) | Copyright (c) 2010, Emmanuel Oga; Copyright (c) 2001 Robert Penner | MIT AND BSD-3-Clause |
 | [CameraShaker](https://github.com/Sleitnick/RbxCameraShaker) | Copyright (c) 2019 Stephen Leitnick | [MIT](https://github.com/Sleitnick/RbxCameraShaker/blob/15412099389d746af13a2a661ec1196f980d726b/LICENSE) |
 | [RbxUtil 2024-12](https://github.com/Sleitnick/RbxUtil) | Copyright © 2024 Stephen Leitnick | [MIT](https://github.com/Sleitnick/RbxUtil/blob/7c7a5eabfcd0906f5d56ddbaae6eefbaccf780ff/LICENSE.md) |
 | [RbxUtil 2023-10](https://github.com/Sleitnick/RbxUtil) | Copyright © 2022 Stephen Leitnick | [MIT](https://github.com/Sleitnick/RbxUtil/blob/aef8b14c428a3921374dba4981bf7ec2c20e0454/LICENSE.md) |
@@ -123,7 +149,7 @@ table and keeps the licence texts below it.
 | [greentea 0.4.7](https://github.com/corecii/greentea) | Copyright 2024 Shae A. | [MIT](https://github.com/corecii/greentea/blob/5d871b8846777bd28cfc472fb1e77a75e6df8aff/LICENSE) |
 | [Sift 0.0.11](https://github.com/csqrl/sift) | Copyright (c) 2022 csqrl | [MIT](https://github.com/csqrl/sift/blob/f71c9facd000f9d805f2293d7d4418161c390d0a/LICENSE) |
 | [Freeze 0.1.4](https://github.com/duckarmor/Freeze) | Copyright (c) 2022 Benjamin Brimeyer | [MIT](https://github.com/duckarmor/Freeze/blob/670bb6593d8cc54cdcbb96cd94d1273ee0420abb/LICENSE) |
-| [ripple 0.10.2](https://github.com/littensy/ripple) | Copyright (c) 2025 littensy; Copyright (c) 2020 Björn Ottosson | [MIT](https://github.com/littensy/ripple/blob/a4cd3fbe8305a9a54db77dee4ede8807cdd24380/LICENSE.md) |
+| [ripple 0.10.2](https://github.com/littensy/ripple) | Copyright (c) 2025 littensy; Copyright (c) 2020 Björn Ottosson (Oklab); Copyright (c) 2018-2023 Roblox Corporation (Otter) | [MIT](https://github.com/littensy/ripple/blob/a4cd3fbe8305a9a54db77dee4ede8807cdd24380/LICENSE.md) |
 | [ripple 0.9.2](https://github.com/littensy/ripple) | Copyright (c) 2023 Richard | [MIT](https://github.com/littensy/ripple/blob/1c592bd359c5823ae24f8b1bbe8023ac9201fe41/LICENSE) |
 | [Nevermore 2026-12](https://github.com/Quenty/NevermoreEngine) | Copyright (c) 2014-2026 James Onnen (Quenty) | [MIT](https://github.com/Quenty/NevermoreEngine/blob/b4e5d1ffe7b89062f0e722f24dbf7945e8f3e4e9/LICENSE.md) |
 | [Nevermore 2023-10](https://github.com/Quenty/NevermoreEngine) | Copyright (c) 2014-2023 James Onnen (Quenty) | [MIT](https://github.com/Quenty/NevermoreEngine/blob/440aca7ce2b50b74317ee05fdc0b8d1e58001af3/LICENSE.md) |
@@ -134,24 +160,28 @@ table and keeps the licence texts below it.
 | [png-luau](https://github.com/grilme99/png-luau) | Copyright (c) 2025 sircfenner | [MIT](https://github.com/grilme99/png-luau/blob/1dc75ea14ae55f64524602a0718515ad03394491/LICENSE) |
 | [WindShake 2025-02](https://github.com/boatbomber/WindShake) | Copyright (c) 2021 boatbomber | [MIT](https://github.com/boatbomber/WindShake/blob/c2161ba08c1974fbb7716cb83b643097ba72f896/LICENSE) |
 | [WindShake 1.1.0](https://github.com/boatbomber/WindShake) | Copyright (c) 2021 boatbomber | [MIT](https://github.com/boatbomber/WindShake/blob/8b9f3892f25d2ab51374374f7740b9b7d0ee7983/LICENSE) |
+| Octree in [WindShake 1.1.0](https://github.com/boatbomber/WindShake) | Copyright (c) 2014 Quenty | MIT |
 | [SmartBone 0.1.3](https://github.com/CelnakRBLX/SmartBone) | Copyright (c) 2022 silverlytebusiness@gmail.com | [MIT](https://github.com/CelnakRBLX/SmartBone/blob/58e60421dc45c7f0fcc931aa343da57758d387bd/LICENSE) |
 | [SmartBone2 0.5.1](https://github.com/smartbone-org/SmartBone-2) | Copyright (c) 2024 SmartBone | [MIT](https://github.com/smartbone-org/SmartBone-2/blob/1ae36f5673cf593bd10ee6701f95b4ea6a6e4f7b/LICENSE) |
+| CeiveImGizmo in [SmartBone2 0.5.1](https://github.com/smartbone-org/SmartBone-2) | Copyright (c) 2023 JakeyWasTaken | MIT |
+| CeiveImOverlay in [SmartBone2 0.5.1](https://github.com/smartbone-org/SmartBone-2) | Copyright (c) 2024 JakeyWasTaken | MIT |
 | [SmartBone2 2023-09](https://github.com/smartbone-org/SmartBone-2) | Copyright (c) 2023 Celnak | [MIT](https://github.com/smartbone-org/SmartBone-2/blob/20dcf2b0dee47f7246012dc9d7e3a278f0d9f878/LICENSE) |
+| CeiveImGizmo in [SmartBone2 2023-09](https://github.com/smartbone-org/SmartBone-2) | Copyright (c) 2023 JakeyWasTaken | MIT |
 | [Fusion 0.3](https://github.com/dphfox/Fusion) | Copyright (c) 2024 Daniel P H Fox | [MIT](https://github.com/dphfox/Fusion/blob/77e603534ff4013f4049611826ff0309d6000b15/LICENSE) |
 | [ui-labs-utils 2.3.3](https://github.com/PepeElToro41/ui-labs-utils) | Copyright (c) 2023-present, the authors of PepeElToro41/ui-labs-utils | [MIT](https://github.com/PepeElToro41/ui-labs-utils/blob/ab6b6be42a12f5e9b40987266461dee0e6bb67d6/LICENSE.md) |
 | [luau-hashing](https://github.com/Dekkonot/luau-hashing) | Copyright (c) 2023-2024 Micah Reid | [MIT](https://github.com/Dekkonot/luau-hashing/blob/d1ecede1ca11b3bc4c7918d43d88e929d6075aab/LICENSE) |
-| [chroma-luau 2.4.2](https://github.com/seaofvoices/chroma-luau) | Copyright (c) Sea of Voices; Copyright (c) 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University | [MIT AND Apache-2.0](https://github.com/seaofvoices/chroma-luau/blob/6ff3615744e8880eccad22c6daaed60c868bf81b/LICENSE.txt) |
+| [chroma-luau 2.4.2](https://github.com/seaofvoices/chroma-luau) | Copyright (c) Sea of Voices; Copyright (c) 2011-2019, Gregor Aisch (chroma.js, BSD-3-Clause); Copyright (c) 2002 Cynthia Brewer, Mark Harrower, and The Pennsylvania State University (Apache-2.0) | [MIT AND BSD-3-Clause AND Apache-2.0](https://github.com/seaofvoices/chroma-luau/blob/6ff3615744e8880eccad22c6daaed60c868bf81b/LICENSE.txt) |
 | [StudioComponents 1.2.0](https://github.com/sircfenner/StudioComponents) | Copyright (c) 2025 sircfenner | [MIT](https://github.com/sircfenner/StudioComponents/blob/64a8d6ea19fb7b121bc8f89ec45eb02d1a02b076/LICENSE) |
-| [Flipper 2.0.0](https://github.com/Reselim/Flipper) | Copyright (c) 2020 Reselim | [MIT](https://github.com/Reselim/Flipper/blob/2d91a5ed55332a3bf50f4eba82f9c812bd2343f8/LICENSE) |
+| [Flipper 2.0.0](https://github.com/Reselim/Flipper) | Copyright (c) 2020 Reselim; Copyright 2018 Parker Stebbins (Spring) | [MIT](https://github.com/Reselim/Flipper/blob/2d91a5ed55332a3bf50f4eba82f9c812bd2343f8/LICENSE) |
 | [roact-flipper 2022-01](https://github.com/Reselim/roact-flipper) | Copyright 2020 Reselim | [MIT](https://github.com/Reselim/roact-flipper/blob/b0e952797143972c5ac397fbb286ac4fb91b5def/LICENSE) |
-| [react-error-boundary 0.2.0](https://github.com/chriscerie/react-error-boundary) | Copyright (c) 2023 Christopher Chang | [MIT](https://github.com/chriscerie/react-error-boundary/blob/7d44990b1ebba080cd467ef4345960c2e17fcad2/LICENSE) |
+| [react-error-boundary 0.2.0](https://github.com/chriscerie/react-error-boundary) | Copyright (c) 2023 Christopher Chang; Copyright (c) 2020 Brian Vaughn | [MIT](https://github.com/chriscerie/react-error-boundary/blob/7d44990b1ebba080cd467ef4345960c2e17fcad2/LICENSE) |
 | [delta-compress 2024-08](https://github.com/nezuo/delta-compress) | Copyright (c) 2024 Micah | [MIT](https://github.com/nezuo/delta-compress/blob/46f083109a569bb3d7fa7a65a163d30351e831a3/LICENSE) |
 | [Replica 2025-08](https://github.com/MadStudioRoblox/Replica) | Copyright (c) the authors of MadStudioRoblox/Replica | [Apache-2.0](https://github.com/MadStudioRoblox/Replica/blob/9cae236aee840b1f436b6b1a63c76f4384e285b7/LICENSE) |
-| [charm 0.11.1](https://github.com/littensy/charm) | Copyright 2024-present Littensy | [MIT](https://github.com/littensy/charm/blob/af4eb5262d640cf89c56217ab7feb403e939cbd2/LICENSE) |
+| [charm 0.11.1](https://github.com/littensy/charm) | Copyright 2024-present Littensy; Copyright (c) 2024-present Johnson Chu (alien-signals) | [MIT](https://github.com/littensy/charm/blob/af4eb5262d640cf89c56217ab7feb403e939cbd2/LICENSE) |
 | [charm 0.10.0](https://github.com/littensy/charm) | Copyright 2024 Littensy | [MIT](https://github.com/littensy/charm/blob/990d71cd5b76d98439acaefd022d429b0dda8fbc/LICENSE.md) |
 | [SimplePath 2.2.1](https://github.com/grayzcale/simplepath) | Copyright (c) 2022 00xima | [MIT](https://github.com/grayzcale/simplepath/blob/6b8ee988d80b9159e0161210bb23db844cab59f3/LICENSE) |
 | [deque 0.2.1](https://github.com/EgoMoose/deque-luau) | Copyright (c) 2024 EgoMoose | [MIT](https://github.com/EgoMoose/deque-luau/blob/77124289a13db342ccaa3733b749ecefd85b7388/LICENSE) |
-| [Roblox-Utils 2026-08](https://github.com/MaximumADHD/Roblox-Utils) | Copyright (c) 2025-present Max G. (MaximumADHD) | [MIT](https://github.com/MaximumADHD/Roblox-Utils/blob/5926d8b5d49978d20bb641b8da13a2a8483697c4/LICENSE) |
+| [Roblox-Utils 2026-08](https://github.com/MaximumADHD/Roblox-Utils) | Copyright (c) 2025-present Max G. (MaximumADHD); Copyright (c) 2018-2025 The Rojo Developers (rbx_dom_lua) | [MIT](https://github.com/MaximumADHD/Roblox-Utils/blob/5926d8b5d49978d20bb641b8da13a2a8483697c4/LICENSE) |
 | [Roact 1.0.0-pre](https://github.com/Roblox/roact) | Copyright (c) the authors of Roblox/roact | [Apache-2.0](https://github.com/Roblox/roact/blob/28ea284c54a810b61f61a64462b4c00d954c4d81/LICENSE) |
 
 ## MIT
@@ -765,6 +795,8 @@ Exhibit B - "Incompatible With Secondary Licenses" Notice
 ## BSD-3-Clause
 
 The easing equations of Robert Penner, in `easing`, `BoatTween` and `Moonlite`. Copyright (c) 2001 Robert Penner. All rights reserved.
+
+chroma.js, of which `chroma-luau` is a port. Copyright (c) 2011-2019, Gregor Aisch. All rights reserved. Its third condition reads: The name Gregor Aisch may not be used to endorse or promote products derived from this software without specific prior written permission.
 
 ```text
 Redistribution and use in source and binary forms, with or without modification, are permitted provided that the following conditions are met:

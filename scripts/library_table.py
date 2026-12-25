@@ -5,9 +5,10 @@ the one inside a lifter against the sources with --check.
 A manifest has the form of docs/source_corpus_v2.json. A repository is a Git
 commit, or a folder in an archive: its own or that of the manifest. If `sources`
 lists none of its files, all below `production_root` are taken but tests and
-stories. The keys of the functions depend on how the engine shapes a program:
-after a change of that, or of the compiler, make the table again. Only names of
-variables go into it, never source text or comments.
+stories. Modules of other libraries among them stand under `carried`, with a home
+and a licence of their own. The keys of the functions depend on how the engine
+shapes a program: after a change of that, or of the compiler, make the table
+again. Only names of variables go into it, never source text or comments.
 """
 import argparse
 import concurrent.futures
@@ -83,11 +84,20 @@ def sources(manifest, vendor):
             files = [file for file in files if not TEST.search("/" + file)]
         if not files:
             raise ValueError(f"no sources: {repository['name']}")
+        carried = {}
+        for module in repository.get("carried", []):
+            own = [file for file in files if any(pathlib.PurePosixPath(file).is_relative_to(path) for path in module["paths"])]
+            if not own:
+                raise ValueError(f"no sources: {module['name']} in {repository['name']}")
+            carried |= dict.fromkeys(own, module)
         for file in files:
             path = fixture_path(root, file)
             named = version(root, path) if pinned and "version" not in repository else called(repository)
-            home = ", ".join(filter(None, (repository["lineage"], repository["license"]["spdx"])))
-            yield f"{named or repository['name']} ({home})", path
+            named = named or repository["name"]
+            owner = carried.get(file, repository)
+            named = named if owner is repository else f"{owner['name']} in {named}"
+            home = ", ".join(filter(None, (owner["lineage"], owner["license"]["spdx"])))
+            yield f"{named} ({home})", path
 
 
 def notices(manifests, vendor, texts):
@@ -96,19 +106,21 @@ def notices(manifests, vendor, texts):
             "of their variables from there. None of their text is in Tovek. `scripts/library_table.py` makes the\n"
             "table and keeps the licence texts below it.\n\n| Library | Copyright | Licence |\n| --- | --- | --- |\n")
     for repository in (entry for manifest in manifests for entry in manifest["repositories"]):
-        licence = repository["license"]
-        owners = licence.get("copyright")
-        if not owners:
-            lines = fixture_path(vendor / repository["name"], licence["path"]).read_text(encoding="utf-8").splitlines()
-            owners = [line.strip() for line in lines if re.match(r"\s*Copyright (?!.*\[)\S*\s*\d", line)]
-        owners = owners or [f"Copyright (c) the authors of {repository['lineage']}"]
-        name = called(repository)
-        name = f"[{name}]({repository['url'].removesuffix('.git')})" if "url" in repository else name
-        for part in (licence["spdx"] or "").split(" AND "):
-            if part and f"\n## {part}\n" not in texts:
-                raise ValueError(f"{NOTICES.name} has no text of {part}, the licence of {name}")
-        spdx = f"[{licence['spdx']}]({licence['url']})" if "url" in licence else licence["spdx"] or "none stated"
-        text += f"| {name} | {'; '.join(owners)} | {spdx} |\n"
+        for entry in (repository, *repository.get("carried", [])):
+            licence = entry["license"]
+            owners = licence.get("copyright")
+            if not owners:
+                lines = fixture_path(vendor / repository["name"], licence["path"]).read_text(encoding="utf-8").splitlines()
+                owners = [line.strip() for line in lines if re.match(r"\s*Copyright (?!.*\[)\S*\s*\d", line)]
+            owners = owners or [f"Copyright (c) the authors of {entry['lineage']}"]
+            name = called(repository)
+            name = f"[{name}]({repository['url'].removesuffix('.git')})" if "url" in repository else name
+            name = name if entry is repository else f"{entry['name']} in {name}"
+            for part in (licence["spdx"] or "").split(" AND "):
+                if part and f"\n## {part}\n" not in texts:
+                    raise ValueError(f"{NOTICES.name} has no text of {part}, the licence of {name}")
+            spdx = f"[{licence['spdx']}]({licence['url']})" if "url" in licence else licence["spdx"] or "none stated"
+            text += f"| {name} | {'; '.join(owners)} | {spdx} |\n"
     return text + texts
 
 

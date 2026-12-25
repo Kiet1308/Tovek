@@ -131,13 +131,14 @@ manifests and are loaded into `DIR` once:
 * `docs/library/community.json`: what else real games hold, in the versions they hold. Where
   two versions of a library name more functions than one, both are there.
 
-That is 12,444 different functions in 2,944 files of 69 repositories. A library more is an
+That is 12,347 different functions in 2,942 files of 69 repositories. A library more is an
 entry in the last one: name, home, licence, and a Git commit or a pinned archive. Its licence
-has to be known, also that of modules it carries from others: list the files under `sources`
-to leave some out. The text of the licence goes into `docs/library/NOTICES.md`, and only names
-into the table, never text or comments. `docs/library/roblox.json`, the scripts Roblox itself
-puts into every game, is not in it. Every score that compares names with a public source runs
-with `--no-library-names`.
+has to be known, also that of modules it carries from others: they stand under `carried`
+with a home and a licence of their own, which the line at the top names. List the files
+under `sources` to leave some out. The text of the licence goes into
+`docs/library/NOTICES.md`, and only names into the table, never text or comments.
+`docs/library/roblox.json`, the scripts Roblox itself puts into every game, is not in it.
+Every score that compares names with a public source runs with `--no-library-names`.
 
 A source is compiled once, as Roblox does it: by the newest compiler at `-O2`, with
 `Vector3.zero` and its like as constants. Built another way most functions have the same key.
