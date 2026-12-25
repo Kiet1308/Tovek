@@ -41,7 +41,8 @@ for the command line and the website: a `Request` is read with the key it has, o
 write, puts scripts with the same bytecode together, and hands sources to those threads again.
 What was tried in vain there is in [performance/dead_ends.md](performance/dead_ends.md).
 
-`run.rs` drives the stages. A plan that fails its check is made again in a tighter and
+`run.rs` drives the stages. It plans a few functions at once, one stage after the other for
+all of them, so that the code of a stage is at hand. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,
 the script is refused. `request.rs` and `report.rs` are what a caller sees: options,
 limits, statistics and the sidecars. `schedule.rs` spreads files and the functions
