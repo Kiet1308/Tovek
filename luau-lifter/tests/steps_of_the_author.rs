@@ -87,6 +87,17 @@ fn a_condition_of_several_lines_has_its_operands_in_place() {
     ]);
 }
 
+/// The line and the registers tell what was one statement.
+#[test]
+fn short_values_of_one_statement_stay_together() {
+    each_has(&[LINES], &[
+        "\tlocal x, y, z = data.X, data.Y, data.Z\n\tlocal dx, dy = vector.X - data.X, vector.Y - data.Y\n",
+        "\tlocal item, item2 = items[key], items[key + 1]\n\tlocal sum, count = 0, 0\n",
+        "\tlocal result = callback(key - 1)\n\tlocal result2 = callback(key)\n",
+        "\tlocal wide = data.Wide\n\tlocal v = wide + 2\n\tlocal open = data.Open\n\tlocal shut = data.Shut\n",
+    ]);
+}
+
 /// Native code records the types of its variables, but not those of its parameters.
 #[test]
 fn what_native_code_stores_into_a_parameter_goes_there() {

@@ -56,6 +56,8 @@ pub(super) struct Variables {
     /// The innermost range around all that has to do with it.
     common: Vec<u32>,
     first: Vec<OpId>,
+    /// (operation, variable) of those that are declared with a value, in order.
+    declared: Vec<(OpId, VarId)>,
 }
 
 impl Variables {
@@ -771,6 +773,34 @@ impl Variables {
         for at in 0..plan.vars.len() {
             if let Home::Before(below) = plan.vars[at].home {
                 plan.vars[at].home = Home::Before(in_order(ir, plan, plan.vars[at].reg, below));
+            }
+        }
+    }
+
+    /// Find declarations on one line, of registers in a row, that were one
+    /// statement. When a variable that closures share is stored matters.
+    pub(super) fn together(&mut self, ir: &Ir<'_>, plan: &mut Plan) {
+        self.declared.clear();
+        if ir.lines.is_empty() {
+            return;
+        }
+        self.declared.extend(plan.vars.iter().enumerate().filter_map(|(at, var)| match var.home {
+            Home::At(op) if op.known() && !var.shared => Some((op, VarId(at as u32))),
+            _ => None,
+        }));
+        self.declared.sort_unstable();
+        let place = |plan: &Plan, (op, var): (OpId, VarId)| (ir.op(op).block, ir.line(op), plan.vars[var.index()].reg.0);
+        let mut start = 0;
+        for end in 1..=self.declared.len() {
+            let goes_on = self.declared.get(end).is_some_and(|&next| {
+                let ((block, line, reg), next) = (place(plan, self.declared[end - 1]), place(plan, next));
+                line != 0 && (block, line, reg.wrapping_add(1)) == next
+            });
+            if !goes_on {
+                if end - start > 1 {
+                    assign::together(ir, plan, &self.declared[start..end]);
+                }
+                start = end;
             }
         }
     }

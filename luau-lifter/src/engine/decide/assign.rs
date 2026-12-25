@@ -477,3 +477,72 @@ pub(super) fn finish(plan: &mut Plan) {
         }
     }
 }
+
+/// The values of a declaration that has several are so many nodes at most, one of
+/// them and all together.
+const VALUE: usize = 5;
+const VALUES: usize = 15;
+
+/// `local x, y = p.X, p.Y`: make one statement of declarations if they were one.
+/// Their registers are taken before the first value is worked out, so what that
+/// needs stands above them all. Only for what is looked up or calculated from
+/// little: a call is a step and has a line of its own.
+pub(super) fn together(ir: &Ir<'_>, plan: &mut Plan, run: &[(OpId, VarId)]) {
+    let (&[(start, first), ..], &[.., (last, _)]) = (run, run) else { return };
+    if run.len() > TARGETS {
+        return;
+    }
+    // Where the statement begins, and what is between two values: their operands.
+    let is_part = |id: OpId| match plan.acts[id.index()] {
+        Act::Place | Act::Forward => true,
+        Act::Nothing => ir.op(id).form == Form::Dead,
+        _ => false,
+    };
+    let block = ir.block(ir.op(start).block).ops.start;
+    let mut from = (block..start.0).rev().take_while(|&at| is_part(OpId(at))).last().unwrap_or(start.0);
+    let above = plan.vars[first.index()].reg.0 + run.len() as u8;
+    let mut left = VALUES;
+    for (at, &(id, _)) in run.iter().enumerate() {
+        let own = |read: &ValueId| run[..at].iter().any(|&(_, var)| var == plan.variable[read.index()]);
+        let below = |op: &Op| at + 1 != run.len() && op.writes.range().any(|made| ir.values[made].reg.0 < above);
+        let parts = (from..id.0).map(OpId);
+        if plan.acts[id.index()] != Act::Store
+            || ir.op(id).writes.len() != 1
+            || ir.op(id).code == LOP_LOADNIL
+            || parts.clone().any(|part| !is_part(part) || below(ir.op(part)))
+            || parts.chain([id]).any(|part| plan.operands(ir.op(part)).iter().any(own))
+        {
+            return;
+        }
+        let Some(rest) = nodes(ir, plan, id, VALUE.min(left)).and_then(|nodes| left.checked_sub(nodes)) else { return };
+        (from, left) = (id.0 + 1, rest);
+    }
+    let stores = plan.stores.len();
+    for &(id, var) in run {
+        plan.stores.push(id);
+        plan.vars[var.index()].home = Home::At(last);
+        plan.acts[id.index()] = Act::Nothing;
+    }
+    plan.acts[last.index()] = Act::Multiple(plan.multiples.len() as u32);
+    plan.multiples.push(Multiple { stores: Span::between(stores, plan.stores.len()), call: OpId::NONE });
+}
+
+/// How many nodes an operation is with its operands in place. None: more than so
+/// many, or something in it does more than to look up and calculate.
+fn nodes(ir: &Ir<'_>, plan: &Plan, id: OpId, most: usize) -> Option<usize> {
+    let op = ir.op(id);
+    if matches!(op.effect, Effect::Call | Effect::Allocate) {
+        return None;
+    }
+    let mut all = 1;
+    for read in plan.operands(op) {
+        all += match ir.maker(*read) {
+            _ if plan.variable[read.index()].known() => 1,
+            Some(maker) => nodes(ir, plan, maker, most.checked_sub(all)?)?,
+            // One of several tests chooses it.
+            None if ir.value(*read).definition != Definition::Parameter => return None,
+            None => 1,
+        };
+    }
+    (all <= most).then_some(all)
+}

@@ -113,4 +113,24 @@ local function walked(node, kinds, change)
 	end
 end
 
-return { sums, tables, updates, declared, unread, entries, locked, told, walked }
+local function moved(from, to, list, i, later)
+	-- Several on one line: short ones stay together, calls have a line of their own.
+	local x, y, z = from.X, from.Y, from.Z
+	local dx, dy = to.X - from.X, to.Y - from.Y
+	local near, far = list[i], list[i + 1]
+	local total, count = 0, 0
+	local left, right = later(i - 1), later(i)
+	-- Two statements on a line: the second one needs the first.
+	local wide = from.Wide local high = wide + 2
+	local open, shut = from.Open, from.Shut
+	later(function()
+		open, shut = shut, open
+	end)
+	for _, item in list do
+		total += item
+		count += 1
+	end
+	return x, y, z, dx * dy, near, far, total, count, left, right, wide, high, open, shut
+end
+
+return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved }

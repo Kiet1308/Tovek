@@ -105,12 +105,14 @@ Nothing but recorded names says what was a variable, but the compiler leaves tra
   The newest compiler gives a register away after the last read, so through an operand this
   holds only for what stands on the same line.
 * A result that is moved down from where a call left it goes to a variable that was there.
-* `local a, b` without values have registers in the order they were written in.
+* `local a, b` without values have registers in the order they were written in. With values
+  they have one line, and what the first one needs stands above the registers of all.
 
 A step that had a variable keeps it: a call, an item of a table, a table that is an argument,
 two operations or more. It stands in place all the same where that is short and a name would
 only repeat it: one operation, a comparison, `a or b`, a path, and whatever is stored under a
-name at once. What had no variable gets none, unless the order asks for it.
+name at once. What had no variable gets none, unless the order asks for it. Short values of
+one statement stay together, `local x, z = p.X, p.Z`; calls have a line of their own.
 
 How many functions of public modules compile back to the very same code measures this. It is
 no goal by itself: `count += 1` stays, whatever the source says.
