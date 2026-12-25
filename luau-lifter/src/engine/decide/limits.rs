@@ -3,16 +3,18 @@
 //! too many would be in scope, the shortest stretches whose variables are not
 //! used behind them are put into `do ... end`, and no more than are needed.
 
-use super::{variables::Variables, *};
+use super::{
+    registers::{LOOP, Need, REGISTERS, needs},
+    variables::Variables,
+    *,
+};
 use crate::op_code::OpCode::*;
 use std::{cmp::Reverse, collections::BinaryHeap};
 
 /// The variables Luau has room for.
-const ROOM: usize = 200;
-/// The registers it has for them and what stands above them.
-const REGISTERS: usize = 255;
-/// Those of a loop that counts.
-const LOOP: usize = 3;
+pub(super) const ROOM: usize = 200;
+
+pub(in crate::engine) const CROWDED: &str = "more variables at once than Luau has room for";
 
 /// A variable from its declaration to the end of the last statement that has
 /// to do with it.
@@ -24,6 +26,8 @@ struct Life {
     end: OpId,
     /// It can stand in a block that begins with it.
     movable: bool,
+    /// It is declared above the statement at its start, not by that.
+    above: bool,
 }
 
 /// The statement in front of a rest that a flag skips. A block that begins in
@@ -60,6 +64,7 @@ fn list(ranges: &Ranges, tail: &Tail) -> u32 {
 /// Put blocks around variables if a function has more than Luau has room for.
 /// `size`: how many registers its bytecode uses.
 pub(super) fn scopes(
+    program: &Program<'_>,
     ir: &Ir<'_>,
     style: Style,
     size: u8,
@@ -82,29 +87,23 @@ pub(super) fn scopes(
     let mut kept = unnamed(ir, operands, variables, plan).into_iter();
     lives.retain(|_| kept.next() == Some(true));
     lives.extend(nameless(ir, ranges, plan));
-    // Outer ranges come first, and what they hold counts for the inner ones. The
-    // parameters are there before the first statement.
+    // Outer ranges come first, and what they hold counts for the inner ones.
     lives.sort_unstable_by_key(|life| (life.start, life.range, life.movable));
     let cuts: Vec<Cut> = plan.tails.iter().filter_map(|tail| Cut::of(ir, ranges, tail)).collect();
-    let needs = needs(ir, ranges, plan);
+    let needs = needs(program, ir, ranges, plan);
     let mut most = fit(&lives, &needs, &cuts, ranges, flags, plan);
-    if most > ROOM && style != Style::Readable {
+    if most > ROOM && matches!(style, Style::Tight | Style::Plain) {
         share(&mut lives, operands, ranges.ranges.len(), plan);
         most = fit(&lives, &needs, &cuts, ranges, flags, plan);
     }
     plan.full = most + LOOP > ROOM;
-    // Not all of them need a register: Luau works constants out.
-    let bare = |scopes: &[Scope]| crowded(&lives, &[], ranges, scopes, &mut vec![0; ranges.ranges.len()]) + flags;
-    if most <= ROOM || bare(&plan.scopes) <= ROOM || fit(&lives, &[], &cuts, ranges, flags, plan) <= ROOM {
-        return Ok(());
-    }
-    Err(Pc(0).fault("more variables at once than Luau has room for"))
+    if most <= ROOM { Ok(()) } else { Err(Pc(0).fault(CROWDED)) }
 }
 
 /// The `_` of `local a, _, b = f()`, of the parameters and of loops: they are in
 /// scope as long as the others of their block.
 fn nameless<'a>(ir: &'a Ir<'_>, ranges: &'a Ranges, plan: &'a Plan) -> impl Iterator<Item = Life> + 'a {
-    let life = |range, start, movable| Life { var: VarId::NONE, range, start, end: start, movable };
+    let life = |range, start, movable, above| Life { var: VarId::NONE, range, start, end: start, movable, above };
     let parameters = plan.variable[..usize::from(ir.parameters)].iter().filter(|var| !var.known());
     let results = ir.ops.iter().enumerate().flat_map(move |(at, op)| {
         let of = &plan.variable[op.writes.range()];
@@ -116,99 +115,33 @@ fn nameless<'a>(ir: &'a Ir<'_>, ranges: &'a Ranges, plan: &'a Plan) -> impl Iter
             _ => 0,
         };
         let range = ranges.of.get(op.block.index() + usize::from(looped)).copied().unwrap_or(0);
-        of[..last].iter().filter(|var| !var.known()).map(move |_| life(range, OpId(at as u32), !looped))
+        of[..last].iter().filter(|var| !var.known()).map(move |_| life(range, OpId(at as u32), !looped, false))
     });
-    parameters.map(move |_| life(0, OpId(0), false)).chain(results)
-}
-
-/// A statement that needs more registers above the variables than Luau has
-/// beside 200 of them: a long list of arguments, and the loops around it.
-#[derive(Clone, Copy, Debug)]
-struct Need {
-    at: OpId,
-    range: u32,
-    /// How many variables fewer there can be.
-    more: usize,
-}
-
-fn needs(ir: &Ir<'_>, ranges: &Ranges, plan: &Plan) -> Vec<Need> {
-    let mut hidden: Vec<usize> = Vec::with_capacity(ranges.ranges.len());
-    for range in &ranges.ranges {
-        let around = if range.depth == 0 { 0 } else { hidden[range.parent as usize] };
-        let counts = range.around.is_some_and(|around| plan.loops[around as usize].kind == LoopKind::For);
-        // `for k in t` has room for a second variable.
-        let single = counts && matches!(ir.op(range.opener).form, Form::For { numeric: false, .. }) && ir.op(range.opener).writes.len() == 1;
-        hidden.push(around + if counts { LOOP } else { 0 } + usize::from(single));
-    }
-    // How many registers of its statement are taken where a value, the results
-    // of a call or an operation inside a chosen value begins. A reader comes
-    // behind all it reads.
-    let mut values = vec![0; ir.values.len()];
-    let mut packs = vec![0; ir.packs.len()];
-    let mut inside = vec![0; ir.ops.len()];
-    let mut needs = Vec::new();
-    for (at, op) in ir.ops.iter().enumerate().rev() {
-        let taken = inside[at].max(match plan.acts[at] {
-            Act::Place if op.writes.is_empty() => packs[op.produces.index()],
-            Act::Place | Act::Forward => values[op.writes.start as usize],
-            Act::Literal(id) | Act::Entry(id) => {
-                values[ir.op(plan.literals[id.index()].table).writes.start as usize] + 1
-            }
-            _ => 0,
-        });
-        // Arguments and items stand side by side, also those that are variables;
-        // any other operation reads a variable where it is.
-        let row = matches!(op.code, LOP_CALL | LOP_NAMECALL | LOP_RETURN | LOP_SETLIST | LOP_CONCAT)
-            || matches!(op.form, Form::For { .. } | Form::Restored(_));
-        // Luau stores the items of a list by sixteen.
-        let most = if op.code == LOP_SETLIST { 17 } else { usize::MAX };
-        let mut held = 0;
-        for &read in plan.operands(op) {
-            let named = plan.variable[read.index()].known();
-            if !named {
-                let taken = taken + held.min(most);
-                values[read.index()] = taken;
-                if let Some(choice) = plan.choices.get(plan.chosen[read.index()].index()) {
-                    let last = ir.block(choice.last).ops.end as usize;
-                    inside[choice.head.index()..last].iter_mut().for_each(|inside| *inside = taken.max(*inside));
-                }
-            }
-            held += usize::from(row || !named);
-        }
-        let mut held = taken + held.min(most);
-        if op.consumes.known() {
-            packs[op.consumes.index()] = held;
-        }
-        held = match op.code {
-            LOP_RETURN => held,
-            // The results stand where the function and its arguments did.
-            LOP_CALL if op.form == Form::Plain => held.max(taken + op.writes.len()),
-            _ => held + 1,
-        };
-        let range = ranges.of[op.block.index()];
-        let more = (held + hidden[range as usize]).saturating_sub(REGISTERS - ROOM);
-        if more > 0 {
-            needs.push(Need { at: OpId(at as u32), range, more });
-        }
-    }
-    needs.reverse();
-    needs
+    parameters.map(move |_| life(0, OpId(0), false, true)).chain(results)
 }
 
 /// Find the blocks that are needed, shorter ones first, for no more variables
 /// at once than there is room for. If none of a length are enough, short ones
-/// stand inside longer ones; if that is not either, the longest are left. Gives
-/// how many variables there still are.
+/// stand inside longer ones; if that is not either, one begins wherever it can,
+/// and those that do not help go again. Gives how many variables there still are.
 fn fit(lives: &[Life], needs: &[Need], cuts: &[Cut], ranges: &Ranges, flags: usize, plan: &mut Plan) -> usize {
     const LENGTHS: [usize; 8] = [4, 8, 16, 32, 64, 128, 256, usize::MAX];
-    let alone = LENGTHS.map(|longest| (longest, false));
-    let inside = LENGTHS.map(|longest| (longest, longest != LENGTHS[0]));
+    let alone = LENGTHS.map(|longest| (longest, false, false));
+    let inside = LENGTHS.map(|longest| (longest, longest != LENGTHS[0], false));
     let mut held = vec![0usize; ranges.ranges.len()];
     let mut by_range = lives.to_vec();
     by_range.sort_by_key(|life| life.range);
+    // By range: the last that takes room in it, or in one inside.
+    let mut ends = vec![OpId(0); ranges.ranges.len()];
+    for (at, range) in lives.iter().map(|life| (life.start, life.range)).chain(needs.iter().map(|need| (need.at, need.range))) {
+        ends[range as usize] = ends[range as usize].max(at);
+    }
+    for (range, own) in ranges.ranges.iter().enumerate().skip(1).rev() {
+        ends[own.parent as usize] = ends[own.parent as usize].max(ends[range]);
+    }
     plan.scopes.clear();
     let mut most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
-    for (longest, joins) in alone.into_iter().chain(inside).chain([(usize::MAX, false)]) {
+    for (longest, joins, everywhere) in alone.into_iter().chain(inside).chain([(usize::MAX, false, true)]) {
         if most <= ROOM {
             break;
         }
@@ -216,11 +149,24 @@ fn fit(lives: &[Life], needs: &[Need], cuts: &[Cut], ranges: &Ranges, flags: usi
             plan.scopes.clear();
         }
         for own in by_range.chunk_by(|a, b| a.range == b.range) {
-            stretches(own, cuts, longest, &mut plan.scopes);
+            stretches(own, cuts, longest, everywhere, ends[own[0].range as usize], &mut plan.scopes);
         }
         plan.scopes.sort_unstable_by_key(|scope| (scope.first, Reverse(scope.last)));
         plan.scopes.dedup();
         most = crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags;
+        // Not for thousands of them: each is asked for alone.
+        if everywhere && most <= ROOM && plan.scopes.len() * lives.len() < 1 << 24 {
+            let begun = |op: OpId| lives.partition_point(|life| life.start <= op);
+            let mut all = plan.scopes.clone();
+            all.sort_by_key(|scope| begun(scope.last) - begun(scope.first));
+            for scope in all {
+                let at = plan.scopes.iter().position(|one| *one == scope).expect("one of them");
+                plan.scopes.remove(at);
+                if crowded(lives, needs, ranges, &plan.scopes, &mut held) + flags > ROOM {
+                    plan.scopes.insert(at, scope);
+                }
+            }
+        }
     }
     most
 }
@@ -316,10 +262,10 @@ fn crowded(lives: &[Life], needs: &[Need], ranges: &Ranges, scopes: &[Scope], he
         count
     };
     let (mut next, mut need) = (0, 0);
-    let behind = Life { var: VarId::NONE, range: 0, start: OpId::NONE, end: OpId::NONE, movable: false };
+    let behind = Life { var: VarId::NONE, range: 0, start: OpId::NONE, end: OpId::NONE, movable: false, above: false };
     for life in lives.iter().chain([&behind]) {
         // A variable is not there yet in the statement that makes it.
-        while let Some(&Need { at, range, more }) = needs.get(need).filter(|need| need.at <= life.start) {
+        while let Some(&Need { at, range, more }) = needs.get(need).filter(|need| need.at < life.start || need.at == life.start && !life.above) {
             need += 1;
             close(held, &mut open, at);
             most = most.max(count(held, range) + more);
@@ -339,9 +285,9 @@ fn crowded(lives: &[Life], needs: &[Need], ranges: &Ranges, scopes: &[Scope], he
 }
 
 /// Blocks for the variables of one range whose life is short: up to `longest`
-/// others begin before it ends.
-fn stretches(own: &[Life], cuts: &[Cut], longest: usize, scopes: &mut Vec<Scope>) {
-    let end = own.iter().map(|life| life.end).max().unwrap_or(OpId(0));
+/// others begin before it ends. `everywhere`: also inside of each other. Nothing
+/// behind `end` needs room.
+fn stretches(own: &[Life], cuts: &[Cut], longest: usize, everywhere: bool, end: OpId, scopes: &mut Vec<Scope>) {
     // Those behind that begin before all above them have ended go along into
     // the block. For each: the first that does not, and where the block ends;
     // and how many from there on live too long.
@@ -362,12 +308,12 @@ fn stretches(own: &[Life], cuts: &[Cut], longest: usize, scopes: &mut Vec<Scope>
         let (next, last) = along[at];
         // `local a, b = f()`: one statement goes into the block with all it declares.
         let whole = at.checked_sub(1).is_none_or(|above| own[above].start < first.start || !own[above].movable);
-        let fits = first.movable && whole && long[at] == long[next] && !cuts.iter().any(|cut| cut.parts(first, last));
         // What stands last in its block ends with it anyway.
-        if fits && last < end {
+        let fits = first.movable && whole && long[at] == long[next] && last < end && !cuts.iter().any(|cut| cut.parts(first, last));
+        if fits {
             scopes.push(Scope { first: first.start, last });
         }
-        at = if fits { next } else { at + 1 };
+        at = if fits && !everywhere { next } else { at + 1 };
     }
 }
 
@@ -471,15 +417,15 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
     };
     let mut lives: Vec<Life> = Vec::with_capacity(plan.vars.len());
     for (at, var) in plan.vars.iter().enumerate() {
-        let (range, start, movable) = match var.home {
-            Home::Parameter => (0, OpId(0), false),
-            Home::Loop(header) => (ranges.of[ir.op(header).block.index() + 1], header, false),
-            Home::At(op) => (variables.range(at), op, true),
+        let (range, start, movable, above) = match var.home {
+            Home::Parameter => (0, OpId(0), false, true),
+            Home::Loop(header) => (ranges.of[ir.op(header).block.index() + 1], header, false, false),
+            Home::At(op) => (variables.range(at), op, true, false),
             Home::Before(op) => {
-                (variables.range(at), op, ir.ops.get(op.index()).is_some_and(|op| op.form != Form::Step))
+                (variables.range(at), op, ir.ops.get(op.index()).is_some_and(|op| op.form != Form::Step), true)
             }
         };
-        lives.push(Life { var: VarId(at as u32), range, start, end: start, movable });
+        lives.push(Life { var: VarId(at as u32), range, start, end: start, movable, above });
     }
     let mut touch = |var: VarId, op: OpId| {
         if let Some(life) = lives.get_mut(var.index()) {
@@ -534,14 +480,14 @@ mod tests {
     use super::*;
 
     fn life(var: u32, start: u32, end: u32) -> Life {
-        Life { var: VarId(var), range: 0, start: OpId(start), end: OpId(end), movable: true }
+        Life { var: VarId(var), range: 0, start: OpId(start), end: OpId(end), movable: true, above: false }
     }
 
     #[test]
     fn a_block_holds_all_that_begins_before_it_ends() {
         let mut scopes = Vec::new();
         let own = [life(0, 1, 90), life(1, 2, 5), life(2, 4, 8), life(3, 9, 9), life(4, 20, 30), life(5, 30, 40)];
-        stretches(&own, &[], 4, &mut scopes);
+        stretches(&own, &[], 4, false, OpId(90), &mut scopes);
         let scopes: Vec<_> = scopes.iter().map(|scope| (scope.first.0, scope.last.0)).collect();
         assert_eq!(scopes, [(2, 8), (9, 9), (20, 40)]);
     }
@@ -551,7 +497,7 @@ mod tests {
         let mut scopes = Vec::new();
         let own = [life(0, 1, 90), life(1, 2, 3), life(2, 4, 12), life(3, 5, 6), life(4, 10, 11), life(5, 20, 30)];
         let cut = Cut { range: 0, first: OpId(2), rest: OpId(10) };
-        stretches(&own, &[cut], 4, &mut scopes);
+        stretches(&own, &[cut], 4, false, OpId(90), &mut scopes);
         let scopes: Vec<_> = scopes.iter().map(|scope| (scope.first.0, scope.last.0)).collect();
         assert_eq!(scopes, [(2, 3), (5, 6), (10, 11), (20, 30)]);
     }

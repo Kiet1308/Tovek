@@ -164,10 +164,14 @@ impl Planner {
 
     fn planned<'a>(&mut self, program: &'a Program<'a>, calls: &'a Calls, mut ir: Box<Ir<'a>>) -> Planned<'a> {
         calls.around(&mut ir);
-        let readable = self.checked(program, &ir, decide::Style::Readable);
-        let other = |fault, style, planner: &mut Self| planner.checked(program, &ir, style).map_err(|_| fault);
-        let plan = readable.or_else(|fault| other(fault, decide::Style::Tight, self));
-        match plan.or_else(|fault| other(fault, decide::Style::Plain, self)) {
+        let mut plan = self.checked(program, &ir, decide::Style::Readable);
+        for style in [decide::Style::Apart, decide::Style::Tight, decide::Style::Plain] {
+            let Err(fault) = plan else { break };
+            if style != decide::Style::Apart || fault.reason == decide::CROWDED && program.keeps_registers {
+                plan = self.checked(program, &ir, style).map_err(|_| fault);
+            }
+        }
+        match plan {
             Ok(plan) => Ok((ir, plan)),
             Err(fault) => {
                 self.values.recycle(*ir);

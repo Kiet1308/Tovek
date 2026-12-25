@@ -43,9 +43,13 @@ What was tried in vain there is in [performance/dead_ends.md](performance/dead_e
 
 `run.rs` drives the stages. A plan that fails its check is made again in a tighter and
 then in a plain style, which is right by the way it is made; if that fails too,
-the script is refused. `request.rs` and `report.rs` are what a caller sees: options,
-limits, statistics and the sidecars. `schedule.rs` spreads files and the functions
-of large files over threads; the text does not depend on it.
+the script is refused. Luau has room for 200 variables and 255 registers: a function near
+that gets blocks (`decide/limits.rs`), and `decide/registers.rs` counts what each statement
+takes, from the text that will be printed and as Luau gives registers out.
+
+`request.rs` and `report.rs` are what a caller sees: options, limits, statistics and the
+sidecars. `schedule.rs` spreads files and the functions of large files over threads; the
+text does not depend on it.
 
 ## What does not stand where the source had it
 
