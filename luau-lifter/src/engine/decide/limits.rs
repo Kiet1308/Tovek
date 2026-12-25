@@ -505,7 +505,7 @@ fn lives(ir: &Ir<'_>, operands: &Operands, variables: &Variables, ranges: &Range
         if let Form::Restored(call) = op.form
             && let Callee::Made(pc) = ir.restored[call as usize].callee
         {
-            touch(plan.variable[ir.op(ir.by_pc[pc.index()]).writes.start as usize], OpId(at as u32));
+            touch(plan.variable[ir.op(ir.op_at(pc)).writes.start as usize], OpId(at as u32));
         }
     }
     // One that calls put back name in the functions inside can be called by

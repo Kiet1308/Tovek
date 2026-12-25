@@ -770,7 +770,7 @@ impl<'a> Compare<'_, 'a, '_> {
                 Entry::Same(held) => self.made_at(held.value) == Some(place),
                 // The caller handed the function over.
                 parameter @ Entry::Parameter(_) if place.0 == self.caller.ir.proto() => {
-                    let made = ValueId(self.caller.ir.op(self.caller.ir.by_pc[place.1.index()]).writes.start);
+                    let made = ValueId(self.caller.ir.op(self.caller.ir.op_at(place.1)).writes.start);
                     self.unify(parameter, self.look(made, self.caller.before(spot.next)))?;
                     true
                 }

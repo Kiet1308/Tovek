@@ -430,8 +430,6 @@ pub(in crate::engine) struct Ir<'a> {
     pub parameters: u8,
     pub vararg: bool,
     pub ops: Vec<Op>,
-    /// The operation each word belongs to.
-    pub by_pc: Vec<OpId>,
     pub blocks: Vec<Block>,
     /// By source block.
     pub edges: Vec<Edge>,
@@ -481,6 +479,11 @@ impl Ir<'_> {
         &self.ops[id.index()]
     }
 
+    /// The operation a word belongs to.
+    pub fn op_at(&self, pc: Pc) -> OpId {
+        OpId(self.ops.partition_point(|op| op.end <= pc) as u32)
+    }
+
     pub fn word(&self, id: OpId) -> Word {
         self.code[self.op(id).pc.index()]
     }
@@ -513,7 +516,7 @@ impl Ir<'_> {
 
     /// What the function that is made at a word is given.
     pub fn given(&self, pc: Pc) -> &[Capture] {
-        let site = self.sites(self.op(self.by_pc[pc.index()])).iter().find(|site| site.pc == pc);
+        let site = self.sites(self.op(self.op_at(pc))).iter().find(|site| site.pc == pc);
         site.map_or(&[], |site| &self.captures[site.captures.range()])
     }
 
@@ -613,7 +616,7 @@ impl<'a> Ir<'a> {
     /// The operations that make [`Self::called`]. Code nothing leads to makes
     /// none, also where Luau put a copy there.
     pub fn named(&self) -> impl Iterator<Item = (&Named, OpId)> {
-        let made = self.called.iter().map(|named| (named, self.by_pc[named.pc.index()]));
+        let made = self.called.iter().map(|named| (named, self.op_at(named.pc)));
         made.filter(|&(_, made)| self.block(self.op(made).block).live)
     }
 
@@ -678,7 +681,7 @@ impl<'a> Ir<'a> {
             }
             let next = self.foreign.get(at + 1).map_or(u32::MAX, |next| next.start);
             end = end.min(next);
-            let id = self.by_pc[start as usize];
+            let id = self.op_at(Pc(start));
             let (mut line, mut waits) = (defined + 1, false);
             if id.0 > 0 {
                 let before = OpId(id.0 - 1);
@@ -840,7 +843,7 @@ macro_rules! own {
 
 impl Built {
     fn of(ir: Ir<'_>) -> Self {
-        Self(Box::new(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign)))
+        Self(Box::new(own!(ir, ops, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign)))
     }
 
     /// The function again. `restored`: the calls it was built with.
@@ -884,9 +887,9 @@ impl Workspace {
             ($($name:ident),+) => { $(ir.$name.clear();)+ };
         }
         if self.spare.len() < SPARE {
-            clear!(ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
+            clear!(ops, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign);
             ir.asks = Asks::Nothing;
-            self.spare.push(own!(ir, ops, by_pc, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign));
+            self.spare.push(own!(ir, ops, blocks, edges, into, reads, values, inputs, packs, closures, captures, foreign));
         }
     }
 }
@@ -937,8 +940,6 @@ pub(in crate::engine) fn build<'a>(
         None => (Ir::default(), words),
     };
     make_room(&mut spare.ops, words, most);
-    // One more: see `push`.
-    make_room(&mut spare.by_pc, words + 1, most + 1);
     make_room(&mut spare.reads, words, most);
     make_room(&mut spare.values, words, most);
     let mut ir = Ir::begin(spare, program, proto, restored);
