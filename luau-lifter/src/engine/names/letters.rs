@@ -12,8 +12,9 @@ use super::{
 };
 use crate::engine::tree::Local;
 
-/// `a` and `b` are two of a kind: both have a word, or none has.
-const PAIR: u8 = 64;
+/// `a` and `b` are two of a kind: both have a word, or none has. What some call
+/// passes there is no word for what a function takes two of.
+const PAIR: u8 = 4 | 64 | 128;
 
 impl Namer<'_> {
     /// Gives back the letters that say as much as what the rules have found.
@@ -22,18 +23,21 @@ impl Namer<'_> {
         if letters.is_empty() {
             return;
         }
-        // By function: which parts of a color are in it, and whether `a` or `b` stays.
+        // By function: which parts of a color are in it, `a`, and whether `a` or `b` stays.
         let mut beside = vec![0u8; self.tree.functions.len()];
         for &(local, text) in &letters {
-            let bit = match self.text(text) {
+            let name = self.text(text);
+            let has_own = || self.has_word(local) && self.on.named[local.index()].why != Reason::Call;
+            let bit = match name {
                 w::r => 1,
                 w::g => 2,
-                w::b if self.has_word(local) => 4,
-                w::b => 4 | PAIR,
+                w::b if has_own() => 4,
+                w::b => 4 | 128,
                 w::R => 8,
                 w::G => 16,
                 w::B => 32,
-                w::a if !self.has_word(local) => PAIR,
+                w::a if has_own() => 64,
+                w::a => 64 | 128,
                 _ => 0,
             };
             beside[self.binding(local).function as usize] |= bit;
@@ -46,7 +50,7 @@ impl Namer<'_> {
                 // `b` of `(t, b, c, d)` is no color.
                 w::r | w::g | w::b if beside & 7 == 7 => true,
                 w::R | w::G | w::B => beside & 56 == 56,
-                w::a | w::b => beside & PAIR != 0,
+                w::a | w::b => beside & PAIR == PAIR,
                 _ => false,
             };
             if is_word || !self.has_word(local) {

@@ -83,6 +83,10 @@ fn a_letter_that_is_a_word_stays() {
         ("function f(a!, b!) y(a) y.Text = b end", "a b"),
         ("function f(b!, a!) y.Text = a y(b) end", "b a"),
         ("function f(a!, b!) y.Text = a y.Name = b end", "text name"),
+        ("local a! = x.Part local b! = x.Size y(a, b)", "part size"),
+        // What a call passes there tells less.
+        ("local function f(a!, b!) y(a, b) end f(x.Part, x.Size)", "f a b"),
+        ("local function f(s!, a!) y(s, a) end f(x.Part, x.Size)", "f part size"),
         // What the rules call by that letter yields to it, whatever has it behind.
         ("function f(p) for k, v in p do y(k) local k! = v.q y(k, v) end end local function k() end y(k)", "items k2 item k k"),
     ]);
