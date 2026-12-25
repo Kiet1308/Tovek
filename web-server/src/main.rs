@@ -18,7 +18,7 @@ use std::borrow::Cow;
 use std::io;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use axum::{
@@ -47,6 +47,10 @@ use tracing::info;
 // links and cannot build mimalloc against).
 #[global_allocator]
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
+
+/// `mi_option_page_commit_on_demand`, as in the command line program. Otherwise
+/// every thread commits up to 4 MB at once for each size of block.
+const COMMIT_ON_DEMAND: libmimalloc_sys::mi_option_t = 40;
 
 const BIND_ADDR: &str = "127.0.0.1:3000";
 
@@ -220,6 +224,8 @@ impl FromRequest<AppState> for AdmittedBody {
 }
 
 fn main() -> Result<(), io::Error> {
+    // SAFETY: it stores a number, before any other thread runs.
+    unsafe { libmimalloc_sys::mi_option_set(COMMIT_ON_DEMAND, 2) };
     // A script is decompiled on a thread of a connection, a blocking one or
     // rayon's workers: all of them get the decompile stack, or a long `elseif` chain overflows it and aborts
     // the server (a 900-arm chain did with the default 2 MiB).
@@ -422,14 +428,16 @@ where
     done.map_err(|error| Error::Io(io::Error::other(format!("decompile task failed: {error}"))))
 }
 
-static JOBS: Jobs = Jobs::new(release_freed_memory);
+static JOBS: Jobs = Jobs::new(release_memory_of_this_thread);
 const IDLE_RELEASE_DELAY: Duration = Duration::from_millis(500);
+const WORKERS_MEET_WITHIN: Duration = Duration::from_millis(200);
 
 /// The jobs of the server, which gives back the memory they freed when it rests.
 struct Jobs {
     running: AtomicUsize,
     started: AtomicUsize,
     watched: AtomicBool,
+    /// What one thread gives back.
     release: fn(),
 }
 
@@ -456,7 +464,30 @@ impl Jobs {
         }
         // First: a job that ends from here on is watched again.
         self.watched.store(false, Ordering::SeqCst);
-        let _ = tokio::task::spawn_blocking(self.release).await;
+        let release = self.release;
+        release_on_workers(release).await;
+        let _ = tokio::task::spawn_blocking(move || { rayon::broadcast(|_| release()); release() }).await;
+    }
+}
+
+/// Small jobs ran on the threads of the runtime, so each of them has to give back
+/// its own. It gets one task: who waits for the others takes no second one.
+async fn release_on_workers(release: fn()) {
+    let workers = tokio::runtime::Handle::current().metrics().num_workers();
+    let here = Arc::new((Mutex::new(0), Condvar::new()));
+    let tasks: Vec<_> = (0..workers).map(|_| {
+        let here = here.clone();
+        tokio::spawn(async move {
+            release();
+            let mut count = here.0.lock().unwrap();
+            *count += 1;
+            here.1.notify_all();
+            // Not for ever: the one that is missing may have a job again.
+            drop(here.1.wait_timeout_while(count, WORKERS_MEET_WITHIN, |count| *count < workers));
+        })
+    }).collect();
+    for task in tasks {
+        let _ = task.await;
     }
 }
 
@@ -473,10 +504,10 @@ impl Drop for RunningJob {
 
 /// mimalloc keeps what a thread frees in that thread's heap for reuse, and an
 /// idle thread never gives it back: after a large batch the server would hold
-/// its peak memory while idle. Collect every decompile thread's heap.
-fn release_freed_memory() {
+/// its peak memory while idle.
+fn release_memory_of_this_thread() {
+    luau_lifter::forget_storage();
     // SAFETY: mi_collect only frees memory no live allocation uses.
-    rayon::broadcast(|_| { luau_lifter::forget_storage(); unsafe { libmimalloc_sys::mi_collect(true) } });
     unsafe { libmimalloc_sys::mi_collect(true) };
 }
 
@@ -1093,9 +1124,11 @@ mod tests {
 mod admission_tests {
     use super::*;
     use std::{
+        collections::HashSet,
         convert::Infallible,
         pin::Pin,
         task::{Context, Poll},
+        thread::ThreadId,
     };
     use tower::ServiceExt;
 
@@ -1564,17 +1597,33 @@ mod admission_tests {
         assert_eq!(semaphore.available_permits(), 1);
     }
 
-    #[tokio::test]
-    async fn memory_is_given_back_at_rest_and_not_between_two_jobs() {
-        static RELEASED: AtomicUsize = AtomicUsize::new(0);
-        static JOBS: Jobs = Jobs::new(|| _ = RELEASED.fetch_add(1, Ordering::SeqCst));
+    #[tokio::test(flavor = "multi_thread", worker_threads = 3)]
+    async fn every_thread_gives_its_memory_back_at_rest_and_not_between_two_jobs() {
+        static RELEASED: Mutex<Vec<ThreadId>> = Mutex::new(Vec::new());
+        static JOBS: Jobs = Jobs::new(|| RELEASED.lock().unwrap().push(std::thread::current().id()));
         for _ in 0..40 {
             drop(JOBS.start());
             tokio::time::sleep(IDLE_RELEASE_DELAY / 20).await;
         }
-        assert_eq!(RELEASED.load(Ordering::SeqCst), 0);
+        assert_eq!(RELEASED.lock().unwrap().len(), 0);
         tokio::time::sleep(IDLE_RELEASE_DELAY * 3).await;
-        assert_eq!(RELEASED.load(Ordering::SeqCst), 1);
+        let threads = std::mem::take(&mut *RELEASED.lock().unwrap());
+        assert_eq!(threads.iter().collect::<HashSet<_>>().len(), threads.len());
+        assert_eq!(threads.len(), 3 + rayon::current_num_threads() + 1);
+    }
+
+    /// The number of the option is that of the version that is built: mimalloc
+    /// reads its options by their names from the environment.
+    #[test]
+    fn the_option_of_the_allocator_is_the_one_it_should_be() {
+        const NAME: &str = "MIMALLOC_PAGE_COMMIT_ON_DEMAND";
+        if std::env::var_os(NAME).is_some() {
+            assert_eq!(unsafe { libmimalloc_sys::mi_option_get(COMMIT_ON_DEMAND) }, 7);
+            return;
+        }
+        let mut child = std::process::Command::new(std::env::current_exe().unwrap());
+        child.args(["--exact", "admission_tests::the_option_of_the_allocator_is_the_one_it_should_be"]).env(NAME, "7");
+        assert!(String::from_utf8_lossy(&child.output().unwrap().stdout).contains("1 passed"));
     }
 
     #[tokio::test]
