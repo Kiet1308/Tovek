@@ -12,6 +12,8 @@ pub(super) struct Cells {
     regs: Vec<Reg>,
     /// By block and place in `regs`: a value of the cell open at its end.
     open: Vec<ValueId>,
+    /// The same at the operation at hand.
+    now: Vec<ValueId>,
     /// (a value of it, first block of the loop): all turns of the loop share
     /// the cell, so the variable is declared above.
     pub kept: Vec<(ValueId, BlockId)>,
@@ -21,7 +23,7 @@ pub(super) struct Cells {
 
 /// Mark what is in a cell, and join the values of each.
 pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells: &mut Cells) {
-    let Cells { regs, open, kept, tables } = cells;
+    let Cells { regs, open, now, kept, tables } = cells;
     regs.clear();
     kept.clear();
     tables.clear();
@@ -35,6 +37,10 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
     regs.sort_unstable();
     regs.dedup();
     let width = regs.len();
+    // By register, one above its place in `regs`: most writes go to none of them.
+    let mut places = [0u16; 256];
+    regs.iter().zip(1..).for_each(|(reg, above)| places[usize::from(reg.0)] = above);
+    let place = |reg: Reg| usize::from(places[usize::from(reg.0)]).checked_sub(1);
     open.clear();
     open.resize(width * ir.blocks.len(), ValueId::NONE);
     let mut enter = |held: &mut ValueId, value: ValueId, webs: &mut Webs| {
@@ -53,8 +59,8 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
         for (at, block) in ir.blocks.iter().enumerate().filter(|(_, block)| block.live) {
             let id = BlockId(at as u32);
             let start = at * width;
-            let mut held = [ValueId::NONE; 256];
-            let now = &mut held[..width];
+            now.clear();
+            now.resize(width, ValueId::NONE);
             for &edge in ir.entries(id) {
                 let source = ir.edges[edge.index()].source.index() * width;
                 for (now, &there) in now.iter_mut().zip(&open[source..source + width]) {
@@ -68,7 +74,6 @@ pub(super) fn find(ir: &Ir<'_>, operands: &mut Operands, webs: &mut Webs, cells:
             if let Some(low) = ir.closed_above(id) {
                 now[regs.partition_point(|&reg| reg < low)..].fill(ValueId::NONE);
             }
-            let place = |reg: Reg| regs.binary_search(&reg).ok();
             for join in ir.joins(id) {
                 if let Some(place) = place(ir.value(join).reg)
                     && now[place].known()
