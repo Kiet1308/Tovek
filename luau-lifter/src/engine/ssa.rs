@@ -872,7 +872,10 @@ impl<'a> Ir<'a> {
 }
 
 /// So many functions leave their storage behind: a script may have thousands.
-const SPARE: usize = 4;
+pub(in crate::engine) const SPARE: usize = 16;
+/// Most have less words. The storage of each is made for that many, if the script
+/// has a function as long, and grows once for a longer one.
+const ROOM: usize = 512;
 
 impl Workspace {
     /// Take the storage of a function nobody needs any more.
@@ -928,10 +931,9 @@ pub(in crate::engine) fn build<'a>(
 ) -> Result<Box<Ir<'a>>, Fault> {
     let function = program.function(proto);
     let words = function.instructions.len();
-    // Storage that goes from function to function grows once for all of the
-    // chunk. Without any the functions are kept, and each has its own.
+    // Without any storage the functions are kept, and each has its own.
     let (mut spare, most) = match work.spare.pop() {
-        Some(spare) => (spare, program.longest),
+        Some(spare) => (spare, words.max(program.longest.min(ROOM))),
         None => (Ir::default(), words),
     };
     make_room(&mut spare.ops, words, most);

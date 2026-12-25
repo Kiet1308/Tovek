@@ -11,9 +11,9 @@ use super::{
     program::{self, Facts, Program},
     report::{Origins, Seen},
     schedule,
-    ssa::{self, Asks, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId},
+    ssa::{self, Asks, Built, Callee, Definition, Fault, Ir, Named, Pc, ProtoId, SPARE},
     stages::{Stage, timed},
-    tree::{FnId, Local, Tree},
+    tree::{FnId, Function, Local, Tree},
 };
 use crate::deserializer::chunk::Chunk;
 use left::{Asked, Left};
@@ -88,6 +88,9 @@ thread_local! {
 /// 200 bytes for a word. That of a larger one than this is given back: few are,
 /// and with many threads it would add up.
 const KEPT_WORDS: usize = 16 << 10;
+
+/// So many words are planned at once: what is known of them has to stay at hand.
+const TOGETHER: usize = 512;
 
 /// `work` with the storage of this thread, on a script of so many words.
 pub(in crate::engine) fn with_storage<T>(words: usize, work: impl FnOnce(&mut Workspace) -> T) -> T {
@@ -185,6 +188,62 @@ impl Planner {
                 Err(fault)
             }
         }
+    }
+
+    /// Plans some of the next functions, stage by stage: each stage is more code
+    /// than the processor has at hand, so it comes once for all of them. Gives how
+    /// many. One that is not proven right at once is left to [`Self::plan`].
+    fn together<'a>(
+        &mut self,
+        program: &'a Program<'a>,
+        calls: &'a Calls,
+        next: &[Function],
+        built: &mut [Option<Built>],
+        ahead: &mut [Option<Planned<'a>>],
+    ) -> usize {
+        let mut all = [const { None }; SPARE];
+        let (mut count, mut words, mut seen) = (0, 0, 0);
+        for function in next {
+            let proto = ProtoId(function.proto);
+            let there = |one: &Option<(ProtoId, _, _)>| one.as_ref().is_some_and(|one| one.0 == proto);
+            if ahead[proto.index()].is_some() || all[..count].iter().any(there) {
+                seen += 1;
+                continue;
+            }
+            words += program.function(proto).instructions.len();
+            if count == SPARE || count != 0 && words > TOGETHER {
+                break;
+            }
+            seen += 1;
+            let restored = calls.recovered.calls(proto);
+            let ir = match built[proto.index()].take() {
+                Some(built) => Ok(built.with(program, proto, restored)),
+                None => timed(Stage::Values, || ssa::build(program, proto, restored, &mut self.values)),
+            };
+            let Ok(mut ir) = ir else { continue };
+            if ir.asks != Asks::Nothing && !program.chunk.settled {
+                built[proto.index()] = Some(ir.kept());
+                continue;
+            }
+            calls.around(&mut ir);
+            all[count] = Some((proto, ir, None));
+            count += 1;
+        }
+        for (_, ir, plan) in all.iter_mut().flatten() {
+            *plan = timed(Stage::Decide, || decide::decide(program, ir, decide::Style::Readable, &mut self.plans)).ok();
+        }
+        for (proto, ir, plan) in all.into_iter().flatten() {
+            let Some(plan) = plan else {
+                self.values.recycle(*ir);
+                continue;
+            };
+            if timed(Stage::Check, || check::check(program, &ir, &plan, &mut self.proofs)).is_ok() {
+                ahead[proto.index()] = Some(Ok((ir, plan)));
+            } else {
+                self.recycle((ir, plan));
+            }
+        }
+        seen
     }
 
     fn recycle(&mut self, (ir, plan): (Box<Ir<'_>>, Box<decide::Plan>)) {
@@ -470,10 +529,10 @@ fn tree(
     // Functions know nothing of each other up to here, so those of a large
     // script are planned side by side.
     let mut ahead = left.planned(program, &calls, &mut built);
+    ahead.resize_with(functions.len(), || None);
     if schedule::workers(functions.len(), words) > 1 {
-        ahead.resize_with(functions.len(), || None);
         let weight = |&(id, _): &(usize, _)| functions[id].instructions.len();
-        let todo = built.drain(..).enumerate().filter(|&(id, _)| ahead[id].is_none()).collect();
+        let todo = built.iter_mut().map(Option::take).enumerate().filter(|&(id, _)| ahead[id].is_none()).collect();
         let planned = schedule::functions(todo, words, weight, |(_, (id, built))| {
             (id, PLANNER.with_borrow_mut(|planner| planner.plan(program, ProtoId(id as u32), &calls, built)))
         });
@@ -481,15 +540,17 @@ fn tree(
     }
     build.begin(program, settings.no_nan, &mut tree);
     owned.clear();
-    let mut at = 0;
+    let (mut at, mut tried) = (0, 0);
     while at < tree.functions.len() || build.lost(program, &mut tree) {
         let proto = ProtoId(tree.functions[at].proto);
         let refused = |fault: Fault| Stop::Refused(proto, fault);
+        if at >= tried {
+            tried = at + planner.together(program, &calls, &tree.functions[at..], &mut built, &mut ahead);
+        }
         // One made at two places is written at both.
-        let planned = ahead.get_mut(proto.index()).and_then(Option::take);
-        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built.get_mut(proto.index()).and_then(Option::take)));
+        let planned = ahead[proto.index()].take();
+        let planned = planned.unwrap_or_else(|| planner.plan(program, proto, &calls, built[proto.index()].take()));
         if let Err(Fault { reason: ssa::ASKS, .. }) = planned {
-            built.resize_with(functions.len(), || None);
             return Err(Stop::Asks(Asked::new(program, &calls, ahead, built, planner.settled.take())));
         }
         let mut planned = planned.map_err(refused)?;
