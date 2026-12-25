@@ -413,7 +413,8 @@ impl<'a> Side<'a> {
         // No variable is where a call has its function. The compiler puts it there
         // for `x = helper()` if the helper returns that call, and then does the
         // same for the call that is put back.
-        if reader.known() && self.ir.op(reader).code == LOP_CALL && self.ir.operands(reader)[0] == value {
+        let calls = |op: &Op| op.code == LOP_CALL && op.form == Form::Plain;
+        if reader.known() && calls(self.ir.op(reader)) && self.ir.operands(reader)[0] == value {
             return None;
         }
         let made = match definition {
