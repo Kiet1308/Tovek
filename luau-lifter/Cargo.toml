@@ -21,6 +21,9 @@ clap = { version = "4.0.26", features = ["derive"] }
 mimalloc = "0.1.52"
 sha2 = "0.10"
 
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
 [dev-dependencies]
 anyhow = "1.0.53"
 walkdir = "2.3.2"

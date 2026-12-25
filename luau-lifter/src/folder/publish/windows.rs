@@ -2,6 +2,7 @@
 //! that is swapped for a link between two steps is never followed.
 
 use super::*;
+use rayon::prelude::*;
 #[cfg(test)]
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
@@ -32,7 +33,8 @@ impl HeldDirectories {
 
 impl Drop for HeldDirectories {
     fn drop(&mut self) {
-        held().remove(&self.0);
+        let directories = held().remove(&self.0);
+        FILES.install(|| directories.into_par_iter().flatten().for_each(drop));
     }
 }
 
@@ -54,10 +56,13 @@ pub(super) fn end_between_files() {
     ONCE.call_once(|| unsafe { _ = SetConsoleCtrlHandler(Some(ended), 1) });
 }
 
-/// `directory`, which is `root` or below it: made, checked and held if nothing
-/// was written there yet; `None` if nobody holds the directories of `root`.
-fn held_directory(root: &Path, directory: &Path) -> io::Result<Option<Arc<File>>> {
+/// The folder `directory`, which is `root` or below it, opened step by step from
+/// there; `make`: those that are missing are made. If somebody holds the
+/// directories of `root`, this one stays open too.
+pub(super) fn open_folder(root: &Path, directory: &Path, make: bool) -> io::Result<Arc<File>> {
+    contained_components(root, directory)?;
     let key = path_key(root);
+    let find = |at: &Path| held().get(&key).and_then(|directories| directories.get(at).cloned());
     // Not locked while one is opened. If two threads open the same, either will do.
     let hold = |at: &Path, handle: File| {
         let handle = Arc::new(handle);
@@ -67,24 +72,21 @@ fn held_directory(root: &Path, directory: &Path) -> io::Result<Option<Arc<File>>
     let mut missing = Vec::new();
     let mut at = directory;
     let mut current = loop {
-        match held().get(&key).map(|directories| directories.get(at).cloned()) {
-            None => return Ok(None),
-            Some(Some(found)) => break found,
-            Some(None) => {}
+        if let Some(found) = find(at) {
+            break found;
         }
         if at == root {
-            let mut chain = open_directory_chain(root, &[], false)?;
-            break hold(root, chain.handles.pop().expect("directory chain contains root"));
+            break hold(root, open_root(root)?);
         }
         missing.push(at);
         at = at.parent().ok_or(io::ErrorKind::InvalidInput)?;
     };
     for at in missing.into_iter().rev() {
-        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), true)?;
+        let child = nt_open_relative_directory(&current, at.file_name().unwrap_or_default(), make)?;
         reject_reparse(&child)?;
         current = hold(at, child);
     }
-    Ok(Some(current))
+    Ok(current)
 }
 use std::ffi::{OsStr, c_void};
 use std::io;
@@ -233,86 +235,32 @@ unsafe extern "system" {
     ) -> NtStatus;
 }
 
-struct DirectoryChain {
-    handles: Vec<File>,
-}
-
 #[cfg(test)]
 thread_local! {
     static BEFORE_RENAME_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
     static BEFORE_DELETE_HOOK: RefCell<Option<Box<dyn FnOnce()>>> = RefCell::new(None);
 }
 
-impl DirectoryChain {
-    fn parent(&self) -> &File {
-        self.handles.last().expect("directory chain contains root")
-    }
+/// The mark of a file that is being made: nobody ends the run before it is whole.
+pub(super) fn begin_file() -> impl Sized {
+    WRITING.read()
 }
 
-pub(super) fn atomic_write<G>(
-    root: &Path,
-    path: &Path,
-    bytes: &[u8],
-    replace_existing: bool,
-    flush: bool,
-    before_publish: impl FnOnce() -> io::Result<G>,
-) -> io::Result<G> {
-    let _writing = WRITING.read();
-    let (components, file_name) = split_contained_path(root, path)?;
-    let held = held_directory(root, path.parent().unwrap_or(root))
-        .map_err(|error| contextual("open contained parent", error))?;
-    let chain;
-    let parent = match &held {
-        Some(directory) => directory.as_ref(),
-        None => {
-            chain = open_directory_chain(root, &components, true)
-                .map_err(|error| contextual("open contained parent", error))?;
-            chain.parent()
+/// Gives `temp`, a file in `parent`, the name of `path`, which is there too.
+pub(super) fn publish((temp, _): &(File, String), parent: &File, path: &Path, replace_existing: bool) -> io::Result<()> {
+    #[cfg(test)]
+    BEFORE_RENAME_HOOK.with(|hook| {
+        if let Some(hook) = hook.borrow_mut().take() {
+            hook();
         }
-    };
-    // A new file needs no temporary: FILE_CREATE neither follows a link nor
-    // opens what is there. An existing one is never written through.
-    if !flush {
-        // To make a file that is there takes as long to fail as to open it, and
-        // the other way round. So what was right for the last one goes first.
-        static THERE: AtomicBool = AtomicBool::new(false);
-        let look = replace_existing && THERE.load(Ordering::Relaxed);
-        let mut same = if look { holds(parent, file_name, bytes) } else { None };
-        if same.is_none() {
-            match create_whole(parent, file_name, bytes, false) {
-                Ok(_) => {
-                    THERE.store(false, Ordering::Relaxed);
-                    return before_publish();
-                }
-                Err(error) if error.kind() == io::ErrorKind::AlreadyExists && replace_existing => {
-                    THERE.store(true, Ordering::Relaxed);
-                    same = holds(parent, file_name, bytes);
-                }
-                Err(error) => return Err(error),
-            }
-        }
-        if same == Some(true) {
-            return before_publish();
-        }
-    }
-    let temp = create_temp(parent, bytes, flush)
-        .map_err(|error| contextual("create contained temporary file", error))?;
-    let publish = || {
-        let guard = before_publish()?;
-        #[cfg(test)]
-        BEFORE_RENAME_HOOK.with(|hook| {
-            if let Some(hook) = hook.borrow_mut().take() {
-                hook();
-            }
-        });
-        let rename = || rename_open_file(&temp, parent, file_name, replace_existing);
-        rename()
-            // One that is read-only has to go first.
-            .or_else(|error| if replace_existing { std::fs::remove_file(path).and_then(|()| rename()) } else { Err(error) })
-            .map_err(|error| contextual("rename contained temporary file", error))?;
-        Ok(guard)
-    };
-    publish().inspect_err(|_| _ = delete_open_file(&temp))
+    });
+    let rename = || rename_open_file(temp, parent, path.file_name().unwrap_or_default(), replace_existing);
+    // One that is read-only has to go first.
+    rename().or_else(|error| if replace_existing { std::fs::remove_file(path).and_then(|()| rename()) } else { Err(error) })
+}
+
+pub(super) fn discard((temp, _): &(File, String), _parent: &File) {
+    _ = delete_open_file(temp);
 }
 
 #[cfg(test)]
@@ -326,21 +274,8 @@ pub(super) fn set_before_rename_hook(hook: impl FnOnce() + 'static) {
     });
 }
 
-fn contextual(context: &str, error: io::Error) -> io::Error {
-    io::Error::new(error.kind(), format!("{context}: {error}"))
-}
-
-pub(super) fn ensure_directory(root: &Path, directory: &Path) -> io::Result<()> {
-    let relative = contained_components(root, directory)?;
-    if held_directory(root, directory)?.is_none() {
-        open_directory_chain(root, &relative, true)?;
-    }
-    Ok(())
-}
-
-pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, Option<File>)> {
-    let mut chain = open_directory_chain(root, &[], false)?;
-    let root_directory = chain.handles.pop().expect("directory chain contains root");
+pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, File)> {
+    let root_directory = open_root(root)?;
     let lock = nt_create_relative(
         &root_directory,
         OsStr::new(".tovek-output.lock"),
@@ -350,12 +285,11 @@ pub(super) fn open_generation_lock(root: &Path) -> io::Result<(File, Option<File
         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )?;
     reject_reparse(&lock)?;
-    Ok((lock, Some(root_directory)))
+    Ok((lock, root_directory))
 }
 
 pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
-    let (components, file_name) = split_contained_path(root, path)?;
-    let chain = open_directory_chain(root, &components, false)
+    let parent = open_folder(root, path.parent().unwrap_or(root), false)
         .map_err(|error| contextual("open contained parent for deletion", error))?;
     #[cfg(test)]
     BEFORE_DELETE_HOOK.with(|hook| {
@@ -364,18 +298,15 @@ pub(super) fn remove_regular_file(root: &Path, path: &Path) -> io::Result<()> {
         }
     });
     let file = nt_create_relative(
-        chain.parent(),
-        file_name,
+        &parent,
+        path.file_name().unwrap_or_default(),
         DELETE | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
         FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
         FILE_OPEN,
         FILE_NON_DIRECTORY_FILE | FILE_SYNCHRONOUS_IO_NONALERT | FILE_OPEN_REPARSE_POINT,
     )?;
     reject_reparse(&file)?;
-    delete_open_file(&file)?;
-    drop(file);
-    drop(chain);
-    Ok(())
+    delete_open_file(&file)
 }
 
 #[cfg(test)]
@@ -386,21 +317,7 @@ pub(super) fn set_before_delete_hook(hook: impl FnOnce() + 'static) {
     });
 }
 
-fn split_contained_path<'a>(
-    root: &Path,
-    path: &'a Path,
-) -> io::Result<(Vec<&'a OsStr>, &'a OsStr)> {
-    let mut components = contained_components(root, path)?;
-    let file_name = components.pop().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "publication path has no file name",
-        )
-    })?;
-    Ok((components, file_name))
-}
-
-fn contained_components<'a>(root: &Path, path: &'a Path) -> io::Result<Vec<&'a OsStr>> {
+pub(super) fn contained_components<'a>(root: &Path, path: &'a Path) -> io::Result<Vec<&'a OsStr>> {
     let relative = path.strip_prefix(root).map_err(|_| {
         io::Error::new(
             io::ErrorKind::PermissionDenied,
@@ -428,36 +345,20 @@ fn contained_components<'a>(root: &Path, path: &'a Path) -> io::Result<Vec<&'a O
     Ok(result)
 }
 
-fn open_directory_chain(
-    root: &Path,
-    components: &[&OsStr],
-    create: bool,
-) -> io::Result<DirectoryChain> {
+fn open_root(root: &Path) -> io::Result<File> {
     let canonical_root = std::fs::canonicalize(root)?;
+    let changed = |now: &Path| {
+        io::Error::new(io::ErrorKind::PermissionDenied, format!("output root {} is now {}", root.display(), now.display()))
+    };
     if path_key(&canonical_root) != path_key(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "trusted output root {} changed to {}",
-                root.display(),
-                canonical_root.display()
-            ),
-        ));
+        return Err(changed(&canonical_root));
     }
     // Canonical: a plain path may not be longer than 260 characters here.
-    let mut root_wide = canonical_root
-        .as_os_str()
-        .encode_wide()
-        .chain(Some(0))
-        .collect::<Vec<_>>();
+    let root_wide = canonical_root.as_os_str().encode_wide().chain(Some(0)).collect::<Vec<_>>();
     let raw = unsafe {
         CreateFileW(
-            root_wide.as_mut_ptr(),
-            FILE_LIST_DIRECTORY
-                | FILE_ADD_FILE
-                | FILE_ADD_SUBDIRECTORY
-                | FILE_READ_ATTRIBUTES
-                | SYNCHRONIZE,
+            root_wide.as_ptr(),
+            FILE_LIST_DIRECTORY | FILE_ADD_FILE | FILE_ADD_SUBDIRECTORY | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
             FILE_SHARE_READ | FILE_SHARE_WRITE,
             null_mut(),
             OPEN_EXISTING,
@@ -471,27 +372,10 @@ fn open_directory_chain(
     let root_file = unsafe { File::from_raw_handle(raw as RawHandle) };
     let final_root = final_path(&root_file)?;
     if path_key(&final_root) != path_key(root) {
-        return Err(io::Error::new(
-            io::ErrorKind::PermissionDenied,
-            format!(
-                "trusted output root handle resolved to {}",
-                final_root.display()
-            ),
-        ));
+        return Err(changed(&final_root));
     }
     reject_reparse(&root_file)?;
-
-    let mut handles = vec![root_file];
-    for component in components {
-        let child = nt_open_relative_directory(
-            handles.last().expect("root exists"),
-            component,
-            create,
-        )?;
-        reject_reparse(&child)?;
-        handles.push(child);
-    }
-    Ok(DirectoryChain { handles })
+    Ok(root_file)
 }
 
 fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::Result<File> {
@@ -509,23 +393,12 @@ fn nt_open_relative_directory(parent: &File, name: &OsStr, create: bool) -> io::
     )
 }
 
-fn create_temp(parent: &File, bytes: &[u8], flush: bool) -> io::Result<File> {
-    loop {
-        // Without the name it is for, which may be as long as names can be.
-        let name = format!(".{}.{}.tmp", std::process::id(), ATOMIC_WRITE_TEMP_ID.fetch_add(1, Ordering::Relaxed));
-        match create_whole(parent, OsStr::new(&name), bytes, flush) {
-            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
-            result => return result,
-        }
-    }
-}
-
 /// A new file with `bytes`; a full disk leaves none. If the run is ended by
 /// force while Windows makes the file, it stays empty. A file that vanishes
 /// unless it was finished (`FILE_DELETE_ON_CLOSE`) would mend that, but Defender
 /// then scans it only when somebody reads it: 0.4 s for the first search in
 /// 1,500 sources.
-fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::Result<File> {
+pub(super) fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::Result<File> {
     let mut file = nt_create_relative(
         parent,
         name,
@@ -541,7 +414,7 @@ fn create_whole(parent: &File, name: &OsStr, bytes: &[u8], flush: bool) -> io::R
 
 /// Whether `name` is a plain file of its own, no link and no second name of
 /// another, that has `bytes` in it; `None` if there is nothing.
-fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> Option<bool> {
+pub(super) fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> Option<bool> {
     let opened = nt_create_relative(
         parent,
         name,
@@ -552,7 +425,7 @@ fn holds(parent: &File, name: &OsStr, bytes: &[u8]) -> Option<bool> {
     );
     match opened {
         Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        opened => Some(opened.is_ok_and(|file| is_unaliased_file(&file) && same_bytes(file, bytes))),
+        opened => Some(opened.is_ok_and(|file| is_unaliased_file(&file, bytes.len()) && same_bytes(&file, bytes))),
     }
 }
 
@@ -685,9 +558,10 @@ fn delete_open_file(file: &File) -> io::Result<()> {
     }
 }
 
-/// Whether `file`, opened on a reparse point itself, is a plain file that
-/// no other name shares: no reparse point, one link.
-fn is_unaliased_file(file: &File) -> bool {
+/// Whether `file`, opened on a reparse point itself, is a plain file of that
+/// size that no other name shares: no reparse point, one link. (What `std` asks
+/// for the size takes as long as all the rest.)
+fn is_unaliased_file(file: &File, size: usize) -> bool {
     let mut tag = FileAttributeTagInfo { file_attributes: 0, reparse_tag: 0 };
     let mut standard = FileStandardInfo::default();
     let queried = unsafe {
@@ -700,6 +574,7 @@ fn is_unaliased_file(file: &File) -> bool {
         && tag.file_attributes & FILE_ATTRIBUTE_REPARSE_POINT == 0
         && standard.number_of_links == 1
         && standard.directory == 0
+        && standard.end_of_file == size as i64
 }
 
 fn reject_reparse(file: &File) -> io::Result<()> {

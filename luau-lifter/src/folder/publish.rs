@@ -5,9 +5,15 @@
 
 #[cfg(test)]
 mod tests;
+#[cfg(unix)]
+mod unix;
 #[cfg(windows)]
 mod windows;
 
+#[cfg(unix)]
+use unix as system;
+#[cfg(windows)]
+use windows as system;
 #[cfg(windows)]
 pub(super) use windows::HeldDirectories;
 
@@ -15,24 +21,19 @@ use super::threads::{FILES, everywhere};
 use super::work::{Work, validate_existing_output_chain};
 use rustc_hash::FxHashMap;
 use sha2::{Digest, Sha256};
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::fs::File;
-use std::io::Write as _;
+use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::mpsc::Sender;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Condvar, Mutex};
 
 static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 
 pub(super) fn prepare_analysis_root(out_root: &Path) -> Result<PathBuf, String> {
     let requested_root = out_root.join(".tovek-analysis");
     validate_existing_output_chain(out_root, &requested_root)?;
-    #[cfg(windows)]
-    windows::ensure_directory(out_root, &requested_root.join("scripts"))
-        .map_err(|error| format!("create analysis directories: {error}"))?;
-    #[cfg(not(windows))]
-    std::fs::create_dir_all(requested_root.join("scripts"))
+    system::open_folder(out_root, &requested_root.join("scripts"), true)
         .map_err(|error| format!("create analysis directories: {error}"))?;
     let analysis_root = std::fs::canonicalize(&requested_root)
         .map_err(|error| format!("resolve analysis directory: {error}"))?;
@@ -54,7 +55,7 @@ pub(super) struct GenerationLock {
     _file: File,
     // On Windows this handle denies delete-sharing for the output root, so the
     // path cannot be renamed and recreated around the held lock file.
-    _root_directory: Option<File>,
+    _root_directory: File,
     output_root: PathBuf,
 }
 
@@ -69,45 +70,12 @@ pub(super) fn acquire_output_generation_lock(out_root: &Path) -> Result<Generati
         .map_err(|error| format!("create output root before locking: {error}"))?;
     let canonical_root = std::fs::canonicalize(out_root)
         .map_err(|error| format!("resolve output root before locking: {error}"))?;
-    #[cfg(not(windows))]
-    let lock_path = canonical_root.join(".tovek-output.lock");
-    #[cfg(windows)]
-    let (file, root_directory) = windows::open_generation_lock(&canonical_root)
+    let (file, root_directory) = system::open_generation_lock(&canonical_root)
         .map_err(|error| format!("open output generation lock: {error}"))?;
-    #[cfg(not(windows))]
-    let (file, root_directory) = {
-        validate_existing_output_chain(&canonical_root, &lock_path)?;
-        if let Ok(metadata) = std::fs::symlink_metadata(&lock_path) {
-            if metadata.file_type().is_symlink() || !metadata.is_file() {
-                return Err(format!(
-                    "Output generation lock {} is not a regular file",
-                    lock_path.display()
-                ));
-            }
-        }
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create(true)
-            .open(&lock_path)
-            .map_err(|error| format!("open output generation lock: {error}"))?;
-        let canonical_lock = std::fs::canonicalize(&lock_path)
-            .map_err(|error| format!("resolve output generation lock: {error}"))?;
-        if !canonical_lock.starts_with(&canonical_root) {
-            return Err(format!(
-                "Output generation lock {} resolves outside output root {}",
-                lock_path.display(),
-                canonical_root.display()
-            ));
-        }
-        (file, None)
-    };
     file.lock()
         .map_err(|error| format!("lock output generation: {error}"))?;
     #[cfg(windows)]
     windows::end_between_files();
-    #[cfg(not(windows))]
-    validate_existing_output_chain(&canonical_root, &lock_path)?;
     Ok(GenerationLock {
         #[cfg(windows)]
         _held: HeldDirectories::new(&canonical_root),
@@ -126,38 +94,11 @@ pub(super) fn invalidate_analysis_manifest(out_root: &Path) -> Result<(), String
         ("manifest.json", "analysis manifest"),
     ] {
         let path = out_root.join(".tovek-analysis").join(name);
-        #[cfg(windows)]
-        {
-            match windows::remove_regular_file(out_root, &path) {
-                Ok(()) => continue,
-                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
-                Err(error) => {
-                    return Err(format!(
-                        "invalidate previous {description} {}: {error}",
-                        path.display()
-                    ));
-                }
+        match system::remove_regular_file(out_root, &path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
+                return Err(format!("invalidate previous {description} {}: {error}", path.display()));
             }
-        }
-        #[cfg(not(windows))]
-        validate_existing_output_chain(out_root, &path)?;
-        #[cfg(not(windows))]
-        match std::fs::symlink_metadata(&path) {
-            Ok(metadata) if metadata.file_type().is_symlink() || !metadata.is_file() => {
-                return Err(format!(
-                    "Existing {description} {} is not a regular file",
-                    path.display()
-                ));
-            }
-            Ok(_) => std::fs::remove_file(&path)
-                .map_err(|error| format!("invalidate previous {description}: {error}"))?,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(format!(
-                    "inspect previous {description} {}: {error}",
-                    path.display()
-                ));
-            }
+            _ => {}
         }
     }
     Ok(())
@@ -198,121 +139,140 @@ pub(super) fn validate_analysis_root_for_write(analysis_root: &Path) -> Result<(
 /// already holds `bytes` is left as it is: reading it back is some thirty times
 /// cheaper than writing it.
 pub(super) fn write_fresh(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    // Most files are new or as they were, and their folder was checked when it
-    // was made. On Windows it is held open, and that is all it takes.
-    #[cfg(not(windows))]
-    match create_whole(path, bytes) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            if holds(path, bytes) {
-                return Ok(());
-            }
-        }
-        done => return done,
-    }
     publish_contained(root, path, bytes, true)
 }
 
-/// Whether `file` has `bytes` in it and no more.
-fn same_bytes(file: File, bytes: &[u8]) -> bool {
-    use std::io::Read as _;
-    let mut written = Vec::with_capacity(bytes.len() + 1);
-    file.metadata().is_ok_and(|metadata| metadata.len() == bytes.len() as u64)
-        && file.take(bytes.len() as u64 + 1).read_to_end(&mut written).is_ok()
-        && written == bytes
+/// Whether `file`, which is as long as `bytes`, has them in it.
+fn same_bytes(mut file: &File, mut bytes: &[u8]) -> bool {
+    let mut read = [0; 1 << 15];
+    while !bytes.is_empty() {
+        let part = read.len().min(bytes.len());
+        match file.read(&mut read[..part]) {
+            Ok(got) if got > 0 && read[..got] == bytes[..got] => bytes = &bytes[got..],
+            _ => return false,
+        }
+    }
+    true
 }
 
-/// A new file with `bytes`. A full disk leaves none, but one of a run that is
-/// ended by force may be short.
-#[cfg(not(windows))]
-fn create_whole(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
-    File::create_new(path)?.write_all(bytes).inspect_err(|_| _ = std::fs::remove_file(path))
-}
-
-/// Whether `path` is a plain file of its own, no link and no second name of
-/// another, that has `bytes` in it.
-#[cfg(not(windows))]
-fn holds(path: &Path, bytes: &[u8]) -> bool {
-    use std::os::unix::fs::MetadataExt;
-    std::fs::symlink_metadata(path).is_ok_and(|metadata| metadata.is_file() && metadata.nlink() == 1)
-        && File::open(path).is_ok_and(|file| same_bytes(file, bytes))
-}
-
-/// Has the outputs of a folder run written by eight of the threads for files:
-/// more gain nothing. Making a file takes several times as long as decompiling
-/// the script.
+/// Has the outputs of a folder run written by the threads for files. One of them
+/// at a time is at a folder and writes all that waits for it: two that open or
+/// make neighbours wait for each other, and take up to four times as long.
 pub(super) struct OutputWriter<'a> {
     root: &'a Path,
-    jobs: Sender<(PathBuf, Vec<u8>)>,
-    pending: &'a AtomicUsize,
+    queue: Mutex<Queue>,
+    /// Another folder waits, or none will.
+    news: Condvar,
+    /// Less waits than [`OutputWriter::PENDING_LIMIT`].
+    room: Condvar,
+    /// So many make files at once: more gain nothing, and it is work for the
+    /// system. All of them look at what is there.
+    turns: [Mutex<()>; 8],
+    failed: Mutex<FxHashMap<PathBuf, std::io::Error>>,
+}
+
+#[derive(Default)]
+struct Queue {
+    /// What waits, by its folder. A folder that is here waits or somebody is at it.
+    files: FxHashMap<PathBuf, Vec<(PathBuf, Vec<u8>)>>,
+    folders: VecDeque<PathBuf>,
+    bytes: usize,
+    closed: bool,
 }
 
 impl OutputWriter<'_> {
-    /// Output bytes waiting to be written; past them a worker writes its own.
+    /// Output bytes that may wait. Who has more waits as well.
     const PENDING_LIMIT: usize = 64 << 20;
 
     /// Run `work` and return its result, and the outputs below `root` that
     /// could not be written.
     pub(super) fn scope<R>(root: &Path, work: impl FnOnce(&OutputWriter) -> R) -> (R, FxHashMap<PathBuf, std::io::Error>) {
-        let (jobs, queue) = std::sync::mpsc::channel::<(PathBuf, Vec<u8>)>();
-        let (queue, pending, failed) = (Mutex::new(queue), AtomicUsize::new(0), Mutex::new(FxHashMap::default()));
-        // They wait for the queue, not for tasks of the pool: that would look
-        // around for a while before it sleeps, after each output.
-        let write_all = || loop {
-            let job = queue.lock().unwrap().recv();
-            let Ok((path, bytes)) = job else { break };
-            let written = write_fresh(root, &path, &bytes);
-            pending.fetch_sub(bytes.len(), Ordering::Relaxed);
-            if let Err(error) = written {
-                failed.lock().unwrap().insert(path, error);
+        /// The writers end, even if `work` does not.
+        struct Close<'a>(&'a OutputWriter<'a>);
+        impl Drop for Close<'_> {
+            fn drop(&mut self) {
+                self.0.queue.lock().unwrap().closed = true;
+                self.0.news.notify_all();
             }
+        }
+        let writer = OutputWriter {
+            root,
+            queue: Default::default(),
+            news: Default::default(),
+            room: Default::default(),
+            turns: Default::default(),
+            failed: Default::default(),
         };
         let result = FILES.in_place_scope(|scope| {
-            for _ in 0..8 {
-                scope.spawn(|_| write_all());
+            // They wait for the queue, not for tasks of the pool: that would look
+            // around for a while before it sleeps, after each output.
+            for number in 0..FILES.current_num_threads() {
+                let writer = &writer;
+                scope.spawn(move |_| writer.write_folders(&writer.turns[number % writer.turns.len()]));
             }
-            // Dropped after `work`: the writers end with the last job.
-            let writer = OutputWriter { root, jobs, pending: &pending };
+            let _close = Close(&writer);
             work(&writer)
         });
-        (result, failed.into_inner().unwrap())
+        (result, writer.failed.into_inner().unwrap())
     }
 
-    pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) -> std::io::Result<()> {
-        if self.pending.fetch_add(bytes.len(), Ordering::Relaxed) > Self::PENDING_LIMIT {
-            self.pending.fetch_sub(bytes.len(), Ordering::Relaxed);
-            return write_fresh(self.root, path, &bytes);
+    pub(super) fn write(&self, path: &Path, bytes: Vec<u8>) {
+        let folder = path.parent().unwrap_or(self.root);
+        let mut queue = self.room.wait_while(self.queue.lock().unwrap(), |queue| queue.bytes > Self::PENDING_LIMIT).unwrap();
+        queue.bytes += bytes.len();
+        let file = (path.to_path_buf(), bytes);
+        if let Some(files) = queue.files.get_mut(folder) {
+            files.push(file);
+            return;
         }
-        self.jobs.send((path.to_path_buf(), bytes)).map_err(std::io::Error::other)
+        queue.files.insert(folder.to_path_buf(), vec![file]);
+        queue.folders.push_back(folder.to_path_buf());
+        self.news.notify_one();
     }
-}
 
-/// Makes `dir`, the output root or one below it, whose parent is there. None
-/// below the root may be a symbolic link, as on Windows, where each is opened
-/// without following a reparse point: a link could make two outputs one file
-/// (`out/B -> out/A`) or lead out of the root.
-#[cfg(not(windows))]
-fn make_directory(root: &Path, dir: &Path) -> std::io::Result<()> {
-    if dir == root {
-        return std::fs::create_dir_all(dir);
-    }
-    match std::fs::create_dir(dir) {
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {
-            let found = std::fs::symlink_metadata(dir)?.file_type();
-            if found.is_symlink() {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::PermissionDenied,
-                    format!("output directory {} is a symbolic link", dir.display()),
-                ));
+    fn write_folders(&self, turn: &Mutex<()>) {
+        let mut queue = self.queue.lock().unwrap();
+        loop {
+            queue = self.news.wait_while(queue, |queue| queue.folders.is_empty() && !queue.closed).unwrap();
+            let Some(folder) = queue.folders.pop_front() else { return };
+            loop {
+                let files = std::mem::take(queue.files.get_mut(&folder).expect("nobody else is at it"));
+                if files.is_empty() {
+                    break;
+                }
+                drop(queue);
+                let bytes: usize = files.iter().map(|file| file.1.len()).sum();
+                self.write_files(&folder, files, turn);
+                queue = self.queue.lock().unwrap();
+                queue.bytes -= bytes;
+                if queue.bytes <= Self::PENDING_LIMIT {
+                    self.room.notify_all();
+                }
             }
-            if found.is_dir() { Ok(()) } else { Err(error) }
+            queue.files.remove(&folder);
         }
-        result => result,
+    }
+
+    fn write_files(&self, folder: &Path, files: Vec<(PathBuf, Vec<u8>)>, turn: &Mutex<()>) {
+        let parent = system::open_folder(self.root, folder, true);
+        let mut mine = None;
+        for (path, bytes) in files {
+            let written = match &parent {
+                Ok(parent) => write_into(parent, &path, &bytes, true, false, || _ = mine.get_or_insert_with(|| turn.lock()), || Ok(())),
+                Err(error) => Err(std::io::Error::new(error.kind(), format!("open its folder: {error}"))),
+            };
+            if let Err(error) = written {
+                self.failed.lock().unwrap().insert(path, error);
+            }
+        }
     }
 }
 
-/// Makes and checks every directory the outputs need, each once, before the
-/// first output is written.
-pub(super) fn precreate_dirs(work: &[Work]) -> Result<(), i32> {
+/// Checks the directories that the outputs need and that are there, before
+/// anything is written: none below the root may be a link, which could make two
+/// outputs one file (`out/B -> out/A`) or lead out of the root. The others are
+/// made when the first output in them is written.
+pub(super) fn check_folders(work: &[Work]) -> Result<(), i32> {
     let Some(root) = work.first().map(|item| item.output_root.as_path()) else { return Ok(()) };
     let mut known: HashSet<&Path> = HashSet::from([root]);
     let mut below: HashMap<&Path, Vec<&Path>> = HashMap::new();
@@ -322,20 +282,28 @@ pub(super) fn precreate_dirs(work: &[Work]) -> Result<(), i32> {
             below.entry(dir.parent().unwrap_or(root)).or_default().push(dir);
         }
     }
-    let make = |dir: &Path| {
-        #[cfg(windows)]
-        let result = windows::ensure_directory(root, dir);
-        #[cfg(not(windows))]
-        let result = make_directory(root, dir);
-        result.map_err(|error| eprintln!("error: create dir {}: {error}", dir.display())).is_ok()
+    let refused = AtomicBool::new(false);
+    let there = |dir: &Path| {
+        let found = system::open_folder(root, dir, false);
+        if let Err(error) = &found
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            let link = std::fs::symlink_metadata(dir).is_ok_and(|found| found.is_symlink());
+            let why = if link { "it is a link".to_string() } else { error.to_string() };
+            eprintln!("error: output folder {}: {why}", dir.display());
+            refused.store(true, Ordering::Relaxed);
+        }
+        found.is_ok()
     };
-    let refused = AtomicBool::new(!make(root));
     // What is in one folder, one after the other: there they wait for each other.
-    everywhere(root, |parent| {
-        let mut next = below.get(parent).cloned().unwrap_or_default();
-        next.retain(|dir| !refused.load(Ordering::Relaxed) && (make(dir) || refused.swap(true, Ordering::Relaxed)));
-        next
-    });
+    // Below one that is missing nothing is there either.
+    if there(root) {
+        everywhere(root, |parent| {
+            let mut next = below.get(parent).cloned().unwrap_or_default();
+            next.retain(|dir| !refused.load(Ordering::Relaxed) && there(dir));
+            next
+        });
+    }
     if refused.into_inner() { Err(2) } else { Ok(()) }
 }
 
@@ -461,99 +429,80 @@ fn atomic_write_contained_flushing<G>(
     flush: bool,
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
-    #[cfg(windows)]
-    use windows::atomic_write;
-    atomic_write(root, path, bytes, replace_existing, flush, before_publish)
+    system::contained_components(root, path)?;
+    let parent = system::open_folder(root, path.parent().unwrap_or(root), true)
+        .map_err(|error| contextual("open contained parent", error))?;
+    write_into(&parent, path, bytes, replace_existing, flush, || (), before_publish)
 }
 
-#[cfg(not(windows))]
-fn atomic_write<G>(
-    root: &Path,
+fn contextual(context: &str, error: std::io::Error) -> std::io::Error {
+    std::io::Error::new(error.kind(), format!("{context}: {error}"))
+}
+
+/// Writes `bytes` to `path`, which is in the open folder `parent`. `before_making`
+/// is called once if there is something to do.
+fn write_into<G>(
+    parent: &File,
     path: &Path,
     bytes: &[u8],
     replace_existing: bool,
     flush: bool,
+    before_making: impl FnOnce(),
     before_publish: impl FnOnce() -> std::io::Result<G>,
 ) -> std::io::Result<G> {
-    use std::io::{Error, ErrorKind};
-    let denied = |why: String| Error::new(ErrorKind::PermissionDenied, why);
-    let relative = path
-        .strip_prefix(root)
-        .map_err(|_| denied(format!("publication path {} is outside {}", path.display(), root.display())))?;
-    if relative.components().any(|component| !matches!(component, std::path::Component::Normal(_))) {
-        return Err(denied("publication path contains a non-normal component".to_string()));
+    let name = path.file_name().ok_or(std::io::ErrorKind::InvalidInput)?;
+    // To make a file that is there takes as long to fail as to open it, and the
+    // other way round. So what was right for the last one goes first.
+    static THERE: AtomicBool = AtomicBool::new(false);
+    let look = !flush && replace_existing && THERE.load(Ordering::Relaxed);
+    let mut same = if look { system::holds(parent, name, bytes) } else { None };
+    if same == Some(true) {
+        return before_publish();
     }
-    let parent = path.parent().ok_or_else(|| Error::new(ErrorKind::InvalidInput, "path has no parent"))?;
-    std::fs::create_dir_all(parent)?;
-    let canonical_parent = std::fs::canonicalize(parent)?;
-    if !canonical_parent.starts_with(std::fs::canonicalize(root)?) {
-        return Err(denied("publication parent escaped the output root".to_string()));
-    }
-    // As on Windows: a new file needs no temporary when the manifest of the
-    // run, written last, vouches for it. None is created through a link.
-    if !flush {
-        match create_whole(path, bytes) {
-            Ok(()) => return before_publish(),
-            Err(error) if error.kind() == ErrorKind::AlreadyExists && replace_existing => {}
+    // First: who waits there must not keep the run from ending.
+    before_making();
+    let _whole = system::begin_file();
+    // A new file needs no temporary when the manifest of the run, written last,
+    // vouches for it. None is made through a link, and none is written through.
+    if !flush && same.is_none() {
+        match system::create_whole(parent, name, bytes, false) {
+            Ok(_) => {
+                THERE.store(false, Ordering::Relaxed);
+                return before_publish();
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists && replace_existing => {
+                THERE.store(true, Ordering::Relaxed);
+                same = system::holds(parent, name, bytes);
+            }
             Err(error) => return Err(error),
         }
-        if holds(path, bytes) {
+        if same == Some(true) {
             return before_publish();
         }
     }
-    let (temp_path, mut file) = create_atomic_temp_file(parent, &ATOMIC_WRITE_TEMP_ID)?;
-    let publish = || {
-        file.write_all(bytes)?;
-        if flush {
-            file.sync_all()?;
-        }
-        if std::fs::canonicalize(parent)? != canonical_parent
-            || !std::fs::symlink_metadata(&temp_path)?.is_file()
-            || std::fs::canonicalize(&temp_path)?.parent() != Some(canonical_parent.as_path())
-        {
-            return Err(denied("atomic write temporary path escaped or changed parent directory".to_string()));
-        }
+    let temp = create_temp(parent, bytes, flush, &ATOMIC_WRITE_TEMP_ID)
+        .map_err(|error| contextual("create contained temporary file", error))?;
+    let publish = || -> std::io::Result<G> {
         let guard = before_publish()?;
-        if replace_existing {
-            std::fs::rename(&temp_path, path)?;
-        } else {
-            std::fs::hard_link(&temp_path, path)?;
-        }
+        system::publish(&temp, parent, path, replace_existing).map_err(|error| contextual("rename contained temporary file", error))?;
         Ok(guard)
     };
-    let published = publish();
-    if published.is_err() || !replace_existing {
-        let _ = std::fs::remove_file(&temp_path);
+    let guard = publish().inspect_err(|_| system::discard(&temp, parent))?;
+    #[cfg(unix)]
+    if flush {
+        parent.sync_all()?;
     }
-    if flush && published.is_ok() {
-        sync_parent_directory(&canonical_parent)?;
-    }
-    published
+    Ok(guard)
 }
 
-/// The name does not hold the file's own, which may already be as long as a name can be.
-#[cfg(not(windows))]
-fn create_atomic_temp_file(parent: &Path, temp_id: &AtomicU64) -> std::io::Result<(PathBuf, File)> {
+/// A file with `bytes` that is not there for anybody yet, and its name. That does
+/// not hold the name it will get, which may be as long as names can be.
+fn create_temp(parent: &File, bytes: &[u8], flush: bool, id: &AtomicU64) -> std::io::Result<(File, String)> {
     loop {
-        let candidate = parent.join(format!(".{}.{}.tmp", std::process::id(), temp_id.fetch_add(1, Ordering::Relaxed)));
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&candidate)
-        {
-            Ok(file) => return Ok((candidate, file)),
+        let name = format!(".{}.{}.tmp", std::process::id(), id.fetch_add(1, Ordering::Relaxed));
+        match system::create_whole(parent, name.as_ref(), bytes, flush) {
             Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(error) => return Err(error),
+            made => return made.map(|file| (file, name)),
         }
     }
-}
-
-#[cfg(unix)]
-fn sync_parent_directory(parent: &Path) -> std::io::Result<()> {
-    File::open(parent)?.sync_all()
-}
-
-#[cfg(not(any(unix, windows)))]
-fn sync_parent_directory(_parent: &Path) -> std::io::Result<()> {
-    Ok(())
 }

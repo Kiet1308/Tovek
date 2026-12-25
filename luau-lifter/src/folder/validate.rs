@@ -8,7 +8,7 @@
 use super::{
     FILES, Scripts,
     process::{Outcome, Run, capture, print, size_pool},
-    publish::{acquire_output_generation_lock, invalidate_analysis_manifest, precreate_dirs},
+    publish::{acquire_output_generation_lock, check_folders, invalidate_analysis_manifest},
     work::build_work,
 };
 use crate::saved;
@@ -99,7 +99,7 @@ pub fn run(
     };
     // The output directories come first: a run they refuse leaves the
     // previous generation's manifest intact.
-    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, false));
+    let (made, scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, false));
     if let Err(code) = made {
         return code;
     }

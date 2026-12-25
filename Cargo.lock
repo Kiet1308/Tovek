@@ -614,6 +614,7 @@ dependencies = [
  "base64",
  "clap",
  "itoa",
+ "libc",
  "mimalloc",
  "rayon",
  "rustc-hash",

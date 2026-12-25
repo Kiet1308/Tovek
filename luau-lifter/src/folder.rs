@@ -12,8 +12,8 @@ mod work;
 
 use process::{AnalysisManifestEntry, Buffers, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
 use publish::{
-    OutputWriter, acquire_output_generation_lock, atomic_write_contained,
-    invalidate_analysis_manifest, precreate_dirs, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
+    OutputWriter, acquire_output_generation_lock, atomic_write_contained, check_folders,
+    invalidate_analysis_manifest, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
 };
 use threads::FILES;
 use work::{
@@ -119,7 +119,7 @@ pub fn run_with_cache(
         None => None,
     };
 
-    let (made, scripts) = FILES.join(|| precreate_dirs(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
+    let (made, scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
     if let Err(code) = made {
         return code;
     }

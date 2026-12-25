@@ -90,8 +90,8 @@ impl Script {
     }
 }
 
-/// What is in a file, in `buffer`. `std::fs::read` asks for the size first, which
-/// takes longer than to read most scripts.
+/// What is in a file, in `buffer`. `std::fs::read` asks for the size first: a sixth
+/// of the time that a small script takes.
 fn read_file<'a>(path: &Path, buffer: &'a mut Vec<u8>) -> std::io::Result<&'a [u8]> {
     let mut file = std::fs::File::open(path)?;
     let mut end = 0;
@@ -247,14 +247,23 @@ pub(super) fn script(
             sha256: sha256_hex(bytes),
         })
     };
+    // Nothing may lead an output that others rely on out of its folder, and what
+    // comes of it is known at once. The writer tells of the others at the end.
+    let write = |bytes: &mut Vec<u8>| {
+        if run.analysis.is_some() || work.volt_export.is_some() {
+            return publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none());
+        }
+        writer.write(&work.output, std::mem::take(bytes));
+        Ok(())
+    };
     if bytecode.is_empty() && work.kind == WorkKind::RawBytecode {
-        return match write(run, work, b"") {
+        return match write(&mut Vec::new()) {
             Ok(()) => Done { outcome: Outcome::Skipped, entry: None, unavailable: None, record: record(b"") },
             Err(error) => Done::failed(format!("write: {error}")),
         };
     }
     if work.kind == WorkKind::SourceFallback {
-        if let Err(error) = write(run, work, bytecode) {
+        if let Err(error) = write(&mut bytecode.to_vec()) {
             return Done::failed(format!("write source fallback: {error}"));
         }
         run.tell(format_args!("ok {} (source fallback)\n", work.rel));
@@ -272,12 +281,7 @@ pub(super) fn script(
     let mut source = source.into_bytes();
     source.push(b'\n');
     let record = record(&source);
-    let written = if contained(run, work) {
-        write(run, work, &source)
-    } else {
-        writer.write(&work.output, std::mem::take(&mut source))
-    };
-    if let Err(error) = written {
+    if let Err(error) = write(&mut source) {
         return Done::failed(format!("write: {error}"));
     }
     let (mut entry, mut unavailable) = (None, None);
@@ -362,19 +366,6 @@ fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&Duplicat
         print(&format!("{}: {}\n", work.rel, saved::SECOND));
     }
     Ok((key, artifact))
-}
-
-/// Whether nothing may lead the output of a script out of its folder.
-fn contained(run: &Run<'_>, work: &Work) -> bool {
-    run.analysis.is_some() || work.volt_export.is_some()
-}
-
-fn write(run: &Run<'_>, work: &Work, bytes: &[u8]) -> std::io::Result<()> {
-    if contained(run, work) {
-        publish_contained(&work.output_root, &work.output, bytes, work.volt_export.is_none())
-    } else {
-        write_fresh(&work.output_root, &work.output, bytes)
-    }
 }
 
 #[derive(Serialize)]
