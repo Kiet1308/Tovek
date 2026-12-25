@@ -80,6 +80,13 @@ fn a_variable_that_only_begins_as_a_number_is_any() {
         ("local a = 1 x, a = math.floor(z) y = 2 * a", &[0]),
         ("local a = 1 x, a = 2 y = 2 * a", &[0]),
         ("local a = 1 a ..= 2 y = 2 * a", &[0]),
+        // What Luau takes for a number, and what may be none at once.
+        ("local a = buffer.readi16(x, 0) a = x() y = 2 * a", &[0]),
+        ("local a = tonumber(x) y = 2 * a", &[0]),
+        ("local a = string.byte(x) a = x() y = 2 * a", &[0]),
+        // A vector is scaled from both sides.
+        ("local a = vector.create(1, 2, 3) a = x() y = 2 * a", &[0]),
+        ("local a = vector.create(1, 2, 3) a = x() y = 2 * (a * 3)", &[0]),
         // The other way round, or worked out in one operation, it stays as it is.
         ("local a = 1 a = x() y = a * 2 z = 2 - a", &[]),
         // It is a number whatever happens.
@@ -99,6 +106,12 @@ fn a_variable_that_only_begins_as_a_number_is_any() {
         ("local a = (x()) a = 1 y = 2 * a", &[]),
         ("local a = os.clock() a = x() y = 2 * a", &[]),
         ("local a = math.nothing(x) a = x() y = 2 * a", &[]),
+        ("local a = math.random(x) a = x() y = 2 * a", &[]),
+        ("local a = buffer.readstring(x, 0, 1) a = x() y = 2 * a", &[]),
+        // It is a vector whatever happens, or nothing a number is put to.
+        ("local a = vector.create(1, 2, 3) a *= 2 a = -a y = 2 * a", &[]),
+        ("local a = vector.create(1, 2, 3) a = x() y = 2 + a", &[]),
+        ("local a = math.floor(x) y = 2 * a", &[]),
         ("local a, b = math.floor(x) b = x() y = 2 * b", &[]),
         ("local a = 1 a = x() y = 2 * (a .. 1)", &[]),
     ];

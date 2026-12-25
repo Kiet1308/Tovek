@@ -73,6 +73,7 @@ pub(super) const NIL: Types = of("nil");
 pub(super) const BOOLEAN: Types = of("boolean");
 pub(super) const NUMBER: Types = of("number");
 pub(super) const STRING: Types = of("string");
+pub(super) const VECTOR: Types = of("vector");
 pub(super) const VECTOR3: Types = of("Vector3");
 const VECTOR2: Types = of("Vector2");
 const CFRAME: Types = of("CFrame");
@@ -103,7 +104,7 @@ const INSTANCES: Types = INSTANCE | PLAYER | MODEL | PART | HUMANOID | CAMERA | 
 pub(super) const CLASSES: Types = INSTANCES | RANDOM | PARAMS | OVERLAP | RESULT | SIGNAL | of("DateTime");
 /// What has no fields.
 pub(super) const PLAIN: Types = NIL | BOOLEAN | NUMBER | STRING | BUFFER | THREAD;
-const VECTORS: Types = of("vector") | VECTOR3 | VECTOR2;
+const VECTORS: Types = VECTOR | VECTOR3 | VECTOR2;
 /// What `*`, `/` and `-x` take, but for what a script makes itself.
 pub(super) const SCALED: Types = NUMBER | VECTORS | CFRAME;
 

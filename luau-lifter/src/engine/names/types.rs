@@ -180,13 +180,13 @@ struct Proof<'n, 'w> {
     /// Whether the script reaches for its environment.
     environment: &'n OnceCell<bool>,
     steps: Cell<u32>,
-    /// It holds a number before something is stored in it.
-    number: Cell<Option<Local>>,
+    /// What this variable holds before something is stored in it.
+    held_before: Cell<Option<(Local, Types)>>,
 }
 
 impl<'n, 'w> Proof<'n, 'w> {
     fn of_all(namer: &'n Namer<'w>, environment: &'n OnceCell<bool>) -> Self {
-        Self { namer, environment, steps: Cell::new(0), number: Cell::new(None) }
+        Self { namer, environment, steps: Cell::new(0), held_before: Cell::new(None) }
     }
 
     /// Whether a global is what the host put there: the script stores nothing
@@ -352,8 +352,10 @@ impl<'n, 'w> Proof<'n, 'w> {
     fn variable(&self, local: Local, depth: u32) -> Option<Types> {
         let binding = self.namer.binding(local);
         match binding.home {
-            Home::Local { .. } if self.number.get() == Some(local) => Some(NUMBER),
-            Home::Local { .. } => self.of(self.held(local)?, depth + 1),
+            Home::Local { .. } => match self.held_before.get().filter(|held| held.0 == local) {
+                Some((_, kind)) => Some(kind),
+                None => self.of(self.held(local)?, depth + 1),
+            },
             _ if binding.has(uses::LATER) => None,
             Home::Parameter(_) => {
                 let (name, optional) = self.namer.annotation(local)?;
@@ -577,18 +579,19 @@ impl<'n, 'w> Proof<'n, 'w> {
         locals
     }
 
-    /// The variables that begin as a number and may hold something else later,
-    /// where a number stands in front of one: `local x = 1 x = f() y = 2 * x`. Luau
-    /// goes by how it begins, and turns that round at `-O2`. As the bytecode has it
-    /// the other way, the source did not say so, and what `x` holds then may see
-    /// the difference, as does who reads the error.
+    /// The variables that begin as a number or a vector and may hold something else
+    /// later, where a number stands in front of one: `local x = 1 x = f() y = 2 * x`.
+    /// Luau goes by how it begins, and turns that round at `-O2`. As the bytecode has it
+    /// the other way, the source did not say so, and what `x` holds then may see the
+    /// difference, as does who reads the error.
     fn misjudged(&self) -> Vec<Local> {
         let Namer { tree, census, .. } = *self.namer;
         let mut locals = Vec::new();
         for &id in &census.first {
-            let Expr::Binary { right, .. } = tree.expr(id) else { continue };
+            let Expr::Binary { op, right, .. } = tree.expr(id) else { continue };
             let mut found = Vec::new();
-            if self.seems_number(right, &mut found, 0) {
+            // Nobody adds a number to a vector.
+            if self.guessed(right, &mut found, 0).is_some_and(|kind| kind == NUMBER || op == Binary::Mul) {
                 locals.extend(found);
             }
         }
@@ -597,64 +600,99 @@ impl<'n, 'w> Proof<'n, 'w> {
         locals
     }
 
-    /// Whether Luau takes a value for a number: a variable is what it is declared
-    /// with. `found`: those it is wrong about, as far as anybody knows.
-    fn seems_number(&self, id: Id, found: &mut Vec<Local>, depth: u32) -> bool {
+    /// What Luau takes a value for, if that is a number or a vector: a variable is
+    /// what it is declared with (`Compiler/src/Types.cpp`). `found`: those it is wrong
+    /// about, as far as anybody knows.
+    fn guessed(&self, id: Id, found: &mut Vec<Local>, depth: u32) -> Option<Types> {
         let Namer { tree, census, .. } = *self.namer;
         if depth == 64 {
-            return false;
+            return None;
         }
-        let mut all = |ids: &[Id]| ids.iter().all(|&id| self.seems_number(id, found, depth + 1));
+        let mut guessed = |id: Id| self.guessed(id, found, depth + 1);
         match tree.expr(id) {
-            Expr::Number(_) | Expr::Unary { op: Unary::Length, .. } => true,
-            Expr::One(value) | Expr::Unary { op: Unary::Minus, value } => all(&[value]),
+            Expr::Number(_) | Expr::Unary { op: Unary::Length, .. } => Some(NUMBER),
+            Expr::Vector(_) => Some(host::VECTOR),
+            Expr::One(value) | Expr::Unary { op: Unary::Minus, value } => guessed(value),
             Expr::Binary { op, left, right } => {
                 use Binary::*;
-                matches!(op, Add | Sub | Mul | Div | IDiv | Mod | Pow) && all(&[left, right])
+                matches!(op, Add | Sub | Mul | Div | IDiv | Mod | Pow).then_some(())?;
+                let (left, right) = (guessed(left)?, guessed(right)?);
+                Some(if left == right { left } else { host::VECTOR })
             }
             Expr::Select { arms, other } => {
-                let values: Vec<Id> = tree.list(arms).iter().skip(1).step_by(2).copied().chain([other]).collect();
-                all(&values)
+                let kind = guessed(other)?;
+                tree.list(arms).iter().skip(1).step_by(2).all(|&value| guessed(value) == Some(kind)).then_some(kind)
             }
-            Expr::Call { callee, .. } => {
-                matches!(self.library(callee), Some((b"math" | b"bit32", _))) && self.known(id) == Some(NUMBER)
-            }
+            Expr::Call { callee, .. } => self.library(callee).and_then(|(library, name)| guess(library, name)),
             Expr::Local(local) => match (self.namer.binding(local).home, census.uses(local).first()) {
                 // The type that is written tells.
-                _ if tree.locals[local.index()].annotation != 0 => false,
-                (Home::Counter(_), _) => true,
-                (Home::Parameter(_), _) => self.namer.annotation(local) == Some(("number", false)),
+                _ if tree.locals[local.index()].annotation != 0 => None,
+                (Home::Counter(_), _) => Some(NUMBER),
+                (Home::Parameter(_), _) => match self.namer.annotation(local)? {
+                    ("number", false) => Some(NUMBER),
+                    ("vector" | "Vector3", false) => Some(host::VECTOR),
+                    _ => None,
+                },
                 (Home::Local { .. }, Some(&Use { kind: Kind::Set, node, flags, .. }))
-                    if node != NONE && flags & (uses::DECLARED | uses::RESULT) == uses::DECLARED && all(&[node]) =>
+                    if node != NONE && flags & (uses::DECLARED | uses::RESULT) == uses::DECLARED =>
                 {
-                    // Without a later store it is wrong only about what this is made of.
-                    if self.namer.binding(local).has(uses::LATER) && !self.is_number(local) {
+                    let kind = guessed(node)?;
+                    // Without a later store it is wrong only about what this is made of,
+                    // or about what a function gives.
+                    let open = self.namer.binding(local).has(uses::LATER) || matches!(tree.expr(node), Expr::Call { .. });
+                    if open && !self.always_holds(local, kind) {
                         found.push(local);
                     }
-                    true
+                    Some(kind)
                 }
-                _ => false,
+                _ => None,
             },
-            _ => false,
+            _ => None,
         }
     }
 
-    /// Whether all that is ever stored in a variable is a number.
-    fn is_number(&self, local: Local) -> bool {
-        self.number.set(Some(local));
-        let is_number = self.namer.census.uses(local).iter().all(|used| match used.kind {
-            Kind::Set => used.node != NONE && used.flags & uses::RESULT == 0 && self.known(used.node) == Some(NUMBER),
-            Kind::Update => used.slot != CONCAT && self.known(used.node) == Some(NUMBER),
+    /// Whether all that is ever stored in a variable is of one kind, if what it held
+    /// before was.
+    fn always_holds(&self, local: Local, kind: Types) -> bool {
+        self.held_before.set(Some((local, kind)));
+        // Both libraries make the same.
+        let is = |value: Id| self.known(value).is_some_and(|known| known & !(kind | if kind == NUMBER { 0 } else { host::VECTOR3 }) == 0);
+        let always = self.namer.census.uses(local).iter().all(|used| match used.kind {
+            Kind::Set => used.node != NONE && used.flags & uses::RESULT == 0 && is(used.node),
+            // A vector may be scaled, and a number has only numbers put to it.
+            Kind::Update => used.slot != CONCAT && (is(used.node) || kind != NUMBER && self.known(used.node) == Some(NUMBER)),
             _ => true,
         });
-        self.number.set(None);
-        is_number
+        self.held_before.set(None);
+        always
     }
 
     /// The value of a variable nothing is stored in after its declaration.
     fn held(&self, local: Local) -> Option<Id> {
         let binding = self.namer.binding(local);
         (binding.only != NONE && binding.home.is_local() && !binding.has(uses::LATER)).then_some(binding.only)
+    }
+}
+
+/// What Luau takes the result of a library function for, whatever it is.
+fn guess(library: &[u8], name: &[u8]) -> Option<Types> {
+    match (library, name) {
+        // Not `random` or `noise`.
+        (
+            b"math",
+            b"abs" | b"acos" | b"asin" | b"atan" | b"atan2" | b"ceil" | b"clamp" | b"cos" | b"cosh" | b"deg" | b"exp" | b"floor"
+            | b"fmod" | b"frexp" | b"ldexp" | b"lerp" | b"log" | b"log10" | b"max" | b"min" | b"modf" | b"pow" | b"rad" | b"round"
+            | b"sign" | b"sin" | b"sinh" | b"sqrt" | b"tan" | b"tanh",
+        )
+        | (b"bit32", _)
+        | (b"string", b"byte" | b"len")
+        | (b"vector", b"magnitude" | b"dot")
+        | (b"", b"rawlen" | b"tonumber") => Some(NUMBER),
+        // `readi8` and `readf64`, not `readbits`.
+        (b"buffer", [b'r', b'e', b'a', b'd', b'i' | b'u' | b'f', b'0'..=b'9', ..]) => Some(NUMBER),
+        (b"vector", b"create" | b"normalize" | b"cross" | b"floor" | b"ceil" | b"abs" | b"sign" | b"clamp" | b"min" | b"max" | b"lerp")
+        | (b"Vector3", b"new") => Some(host::VECTOR),
+        _ => None,
     }
 }
 
