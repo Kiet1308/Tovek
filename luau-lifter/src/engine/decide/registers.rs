@@ -242,8 +242,12 @@ impl Count<'_, '_> {
         }
     }
 
-    /// A value goes to where its reader wants it. A variable stays where it is.
-    fn give(&mut self, value: ValueId, spot: Spot) {
+    /// A value goes to where its reader wants it, which sees through a copy. A
+    /// variable stays where it is.
+    fn give(&mut self, mut value: ValueId, spot: Spot) {
+        while let Some(copy) = self.ir.maker(value).filter(|copy| self.plan.acts[copy.index()] == Act::Forward) {
+            value = self.plan.operands(self.ir.op(copy))[0];
+        }
         self.choose(value, spot, Kept::Whole);
     }
 
@@ -426,7 +430,13 @@ impl Count<'_, '_> {
     }
 
     /// `local x = if a then b else c` may be written as an `if` below `local x`.
-    fn below(&self, node: NodeId, spot: Spot) -> Spot {
+    fn below(&self, mut node: NodeId, spot: Spot) -> Spot {
+        // The value may be another choice.
+        while let Node::Value { value, .. } = self.node(node)
+            && let Some(inner) = self.plan.choices.get(self.plan.chosen[value.index()].index()).filter(|_| !self.is_named(value))
+        {
+            node = inner.tree;
+        }
         match self.node(node) {
             Node::Select(test, first, second) if spot.into == Into::New && self.joined(test, first, second).is_none() => {
                 Spot { taken: spot.taken + 1, into: Into::Variable, ..spot }

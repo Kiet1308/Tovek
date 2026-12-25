@@ -6,7 +6,8 @@
 //! `crowded_restored` with `-g0`, `crowded_loops`, `crowded_blocks`,
 //! `crowded_registers`, `crowded_exactly`, `crowded_nested`, `crowded_leaving` and
 //! `refused/crowded_beside` with `-O1 -g0`,
-//! `crowded_together` with `-O1 -g1`, `crowded_constants` with `-O0 -g0`.
+//! `crowded_together` with `-O1 -g1`, `crowded_constants` and
+//! `refused/crowded_inner` with `-O0 -g0`.
 //! `crowded_restored` went through `scripts/roblox_opcodes.py`.
 
 fn decompile(bytecode: &[u8]) -> String {
@@ -122,12 +123,15 @@ fn what_an_if_that_only_leaves_asks_first_is_there_for_the_second() {
     assert_eq!(blocks(&source), [0, 0], "{source}");
 }
 
-/// What has no room is refused. This one came out as text that Luau refuses.
+/// What has no room is refused. These came out as text that Luau refuses.
 #[test]
-fn what_is_worked_out_beside_its_variable_takes_a_register() {
-    let bytecode = include_bytes!("fixtures/refused/crowded_beside.luaubc");
-    let refused = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default());
-    assert!(refused.is_err_and(|why| why.contains("more variables at once than Luau has room for")));
+fn what_takes_one_register_more_than_there_are_is_refused() {
+    let bytecodes: [&[u8]; 2] =
+        [include_bytes!("fixtures/refused/crowded_beside.luaubc"), include_bytes!("fixtures/refused/crowded_inner.luaubc")];
+    for bytecode in bytecodes {
+        let refused = luau_lifter::try_decompile_bytecode_with_options(bytecode, 1, None, Default::default());
+        assert!(refused.is_err_and(|why| why.contains("more variables at once than Luau has room for")));
+    }
 }
 
 /// `"a" and f() and p` is written without its constant, and counted like that.
