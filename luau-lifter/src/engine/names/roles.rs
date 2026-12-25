@@ -14,7 +14,7 @@ use super::{
 };
 use crate::{
     deserializer::function::LBC_TYPE_BOOLEAN,
-    engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text},
+    engine::tree::{Binary, Expr, FnId, Id, Local, NONE, Stmt, Text, Tree},
 };
 
 /// `onClose`, `setVisible`: a field that takes a function to call.
@@ -295,6 +295,12 @@ const RECKONING: uses::Kinds =
 /// The rank of `value` for a parameter that may be one thing or another.
 pub(super) const MIXED: u8 = 34;
 
+/// Whether a call makes the next value of the variable it takes, whose `later`
+/// uses are these: `x = f(x)`.
+fn makes_next(tree: &Tree, later: &[Use], call: Id) -> bool {
+    later.iter().take(4).any(|used| used.kind == Kind::Set && uses::bare(tree, used.node) == call)
+}
+
 /// What calls a function with each thing in a collection.
 fn goes_over(function: Word) -> bool {
     matches!(
@@ -371,7 +377,7 @@ impl Namer<'_> {
         let more = parameter && binding.has_other_than(RECKONING);
         let mut shape = Shape { titled: true, axes: true, more, ..Shape::default() };
         let mut said = Said::default();
-        let mut argument = Agreed::Unseen;
+        let (mut argument, mut step) = (Agreed::Unseen, Agreed::Unseen);
         let mut given = Agreed::Unseen;
         let mut checked = Agreed::Unseen;
         let mut classes = Vec::new();
@@ -379,7 +385,8 @@ impl Namer<'_> {
         // Whose members it has, and whether all of them could be of a table too.
         let (mut owners, mut common) = (Agreed::Unseen, true);
         let (mut parent, mut like, mut one_of) = (false, Agreed::Unseen, Agreed::Unseen);
-        for &used in self.census.uses(local) {
+        let uses = self.census.uses(local);
+        for (at, &used) in uses.iter().enumerate() {
             match used.kind {
                 Kind::Inner if used.slot == uses::ELEMENT => given.note(used.name),
                 Kind::Inner => {
@@ -519,7 +526,8 @@ impl Namer<'_> {
                     shape.more |= parameter && !matches!(known, Some((w::math, _)));
                     let word = self.passed(local, used, known, &mut shape, &mut said, best);
                     if word != w::NOTHING {
-                        argument.note(word);
+                        let next = makes_next(self.tree, &uses[at + 1..], used.node);
+                        if next { &mut step } else { &mut argument }.note(word);
                     }
                 }
                 Kind::Stored => {
@@ -634,6 +642,10 @@ impl Namer<'_> {
         }
         if let Some(name) = like.on() {
             best.offer(name, 33);
+        }
+        // What it is on the way says less than what is done with it then.
+        if argument == Agreed::Unseen {
+            argument = step;
         }
         // A name of something is no Instance, whatever else is said of it.
         if let Some(word) = argument.on()

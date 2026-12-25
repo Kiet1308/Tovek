@@ -183,7 +183,7 @@ fn a_loop_beside_the_capture_needs_no_line_information() {
 #[test]
 fn closures_in_two_arms_hold_one_variable() {
     outputs(include_bytes!("fixtures/captures_in_two_branches.luaubc"), |source| {
-        assert!(source.contains("\tv -= 1\n\tbump(2)\n\tv -= 1\n"), "{source}");
+        assert!(source.contains("\tresult -= 1\n\tbump(2)\n\tresult -= 1\n"), "{source}");
     });
 }
 
@@ -195,7 +195,7 @@ fn a_known_value_stays_a_variable() {
         assert!(source.contains("\tif kind == \"a\" then\n\t\treport(\"same\")\n"), "{source}");
         assert!(source.contains("\t\tif check(kind) then\n\t\t\treport(kind < p)\n"), "{source}");
         assert!(source.contains("\tif kind == nil then\n\t\treport(\"nil\")\n"), "{source}");
-        assert!(source.contains("\t\t\tv = false\n\t\telse\n\t\t\tlocal entry = dict[key]\n\t\t\tv = shaped(entry, entry)\n"), "{source}");
+        assert!(source.contains("\t\t\tresult = false\n\t\telse\n\t\t\tlocal entry = dict[key]\n\t\t\tresult = shaped(entry, entry)\n"), "{source}");
         assert!(source.contains("\t-- never runs, left out: report(..), report(\"never\")\n"), "{source}");
     });
 }

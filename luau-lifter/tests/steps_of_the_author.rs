@@ -94,6 +94,16 @@ fn a_test_that_chooses_nothing_takes_its_variable_along() {
     each_has(&[GIVEN_BACK], &["\tlocal _wheel = callback.Wheel\n\tlocal result4 = callback(4)\n"]);
 }
 
+#[test]
+fn a_step_of_a_variable_does_not_change_its_name() {
+    has(&[
+        "\tlocal xScale = data.done / data.all\n\txScale = math.clamp(xScale, 0, 1)\n",
+        "\tlocal result = callback(data)\n\tresult = math.min(result, 10)\n",
+    ]);
+    // One of its values is no product.
+    has(&["\tlocal v = 0\n\tif data.wide then\n\t\tv = data.wide * state.wide\n"]);
+}
+
 /// The line and the registers tell what was one statement.
 #[test]
 fn short_values_of_one_statement_stay_together() {
