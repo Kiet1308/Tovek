@@ -78,6 +78,16 @@ impl Drop for FileScope {
     }
 }
 
+/// The large ones first, which would be the last to end. What is less than a
+/// hundredth of a thread's share may come at any time, and stays in the order of
+/// the input: the files of one folder are written together then.
+fn order(sizes: &[usize], workers: usize) -> Vec<usize> {
+    let small = sizes.iter().fold(0, |sum: usize, &size| sum.saturating_add(size)) / workers / 100 + 1;
+    let mut order = (0..sizes.len()).collect::<Vec<_>>();
+    order.sort_unstable_by_key(|&i| (Reverse(sizes[i] / small), i));
+    order
+}
+
 fn fits(sizes: &[usize], workers: usize, budget: usize) -> bool {
     // Check only the largest possible simultaneous set. Once it fits,
     // every subset also fits and we need no synchronized reservations.
@@ -109,11 +119,7 @@ fn in_pool<R: Send>(sizes: &[usize], budget: usize, work: &(impl Fn(usize) -> R 
     if workers == 1 || sizes.len() < 2 {
         return (0..sizes.len()).map(work).collect();
     }
-    // What is less than a hundredth of a thread's share may come at any time, and
-    // comes in the order of the input: files of one folder are written together.
-    let small = sizes.iter().fold(0, |sum: usize, &size| sum.saturating_add(size)) / workers / 100 + 1;
-    let mut order = (0..sizes.len()).collect::<Vec<_>>();
-    order.sort_unstable_by_key(|&i| (Reverse(sizes[i] / small), i));
+    let order = order(sizes, workers);
     let mut results: Vec<_> = (0..sizes.len()).map(|_| None).collect();
     if fits(sizes, workers, budget) {
         let left = AtomicUsize::new(sizes.iter().sum());
@@ -242,6 +248,14 @@ mod tests {
             let _scope = FileScope::enter(40_000);
             assert_eq!([9999, 10_000].map(|words| workers(9, words)), [1, 4]);
         });
+    }
+
+    #[test]
+    fn only_the_large_ones_leave_the_order_of_the_input() {
+        assert_eq!(order(&[30, 5000, 2, 50, 9000, 4], 1), [4, 1, 0, 2, 3, 5]);
+        // With more threads the share of each is smaller, and 30 is much of it.
+        assert_eq!(order(&[2, 30, 90, 4], 4), [2, 1, 3, 0]);
+        assert_eq!(order(&[0, usize::MAX, 1], 2), [1, 0, 2]);
     }
 
     #[test]

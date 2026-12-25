@@ -33,12 +33,14 @@ static ATOMIC_WRITE_TEMP_ID: AtomicU64 = AtomicU64::new(0);
 /// far. What is written goes by these and not by its path, so it lands there
 /// whatever somebody puts in the place of a folder meanwhile, and the way from the
 /// root is not opened again for each file.
-static HELD: Mutex<BTreeMap<PathBuf, HashMap<PathBuf, Arc<File>>>> = Mutex::new(BTreeMap::new());
+static HELD: Mutex<Held> = Mutex::new(BTreeMap::new());
+
+type Held = BTreeMap<PathBuf, HashMap<PathBuf, Arc<File>>>;
 
 /// So many are held at once. A process may have 256 files open on macOS.
 const MOST_HELD: usize = if cfg!(windows) { usize::MAX } else { 100 };
 
-fn held() -> MutexGuard<'static, BTreeMap<PathBuf, HashMap<PathBuf, Arc<File>>>> {
+fn held() -> MutexGuard<'static, Held> {
     HELD.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
@@ -157,11 +159,10 @@ pub(super) fn invalidate_analysis_manifest(out_root: &Path) -> Result<(), String
         let path = out_root.join(".tovek-analysis").join(name);
         let removed = open_folder(out_root, path.parent().unwrap_or(out_root), false)
             .and_then(|parent| system::remove_regular_file(&parent, name.as_ref()));
-        match removed {
-            Err(error) if error.kind() != std::io::ErrorKind::NotFound => {
-                return Err(format!("invalidate previous {description} {}: {error}", path.display()));
-            }
-            _ => {}
+        if let Err(error) = removed
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(format!("invalidate previous {description} {}: {error}", path.display()));
         }
     }
     Ok(())
@@ -207,7 +208,7 @@ pub(super) fn write_fresh(root: &Path, path: &Path, bytes: &[u8]) -> std::io::Re
 
 /// Whether `file`, which is as long as `bytes`, has them in it.
 fn same_bytes(mut file: &File, mut bytes: &[u8]) -> bool {
-    let mut read = [0; 1 << 15];
+    let mut read = vec![0; bytes.len().min(1 << 16)];
     while !bytes.is_empty() {
         let part = read.len().min(bytes.len());
         match file.read(&mut read[..part]) {

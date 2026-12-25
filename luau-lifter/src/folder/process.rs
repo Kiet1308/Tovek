@@ -65,7 +65,8 @@ impl Run<'_> {
         keys.iter().map(|(&key, count)| format!("Scripts {}: {count}\n", saved::another_key(key, self.key))).collect()
     }
 
-    /// The same of the scripts with names from others.
+    /// The same of the games, if there are several, and of the scripts with names
+    /// from others.
     pub fn helped(&self) -> String {
         let games = self.games.map_or(0, <[_]>::len);
         let mut told = if games > 1 { format!("Games, told apart by their folders: {games}\n") } else { String::new() };

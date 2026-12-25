@@ -11,7 +11,7 @@ use std::path::PathBuf;
 static ALLOC: mimalloc::MiMalloc = mimalloc::MiMalloc;
 
 unsafe extern "C" {
-    /// Of mimalloc, from here to [`COMMIT_ON_DEMAND`]: the crate has no name for it.
+    /// A function of mimalloc that its crate does not offer.
     fn mi_option_set(option: c_int, value: c_long);
 }
 

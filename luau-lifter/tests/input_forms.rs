@@ -99,7 +99,7 @@ fn a_folder_of_comments_is_no_success() {
         let validated = (code == 1).then(|| folder.run(&["validate-folder", "src", "out", "--analyze", env!("CARGO_BIN_EXE_luau-lifter")]));
         for (exit, said) in [(exit, said)].into_iter().chain(validated.map(|(exit, _, said)| (exit, said))) {
             assert_eq!(exit, Some(code), "{said}");
-            assert_eq!(said.contains("error: no bytecode in any file under src, only comment lines"), code == 1, "{said}");
+            assert_eq!(said.contains("error: no file under src has bytecode in it, only comment lines"), code == 1, "{said}");
         }
     }
 }

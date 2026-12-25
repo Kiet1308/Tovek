@@ -37,7 +37,7 @@ fn nothing_found(src: &Path) -> i32 {
 /// Savers write a comment where they could not read a script. Nor is it a success
 /// if they could read none.
 fn no_bytecode(src: &Path) -> String {
-    format!("error: no bytecode in any file under {}, only comment lines: who saved the scripts could not read them\n", src.display())
+    format!("error: no file under {} has bytecode in it, only comment lines: what saved the scripts could not read them\n", src.display())
 }
 
 /// Runs the whole folder; the exit code. `game`: the scripts of a game tell each
