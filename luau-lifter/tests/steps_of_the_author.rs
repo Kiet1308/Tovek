@@ -90,7 +90,13 @@ fn a_condition_of_several_lines_has_its_operands_in_place() {
 /// Nobody reads what only such a test asks for, wherever its register goes next.
 #[test]
 fn a_test_that_chooses_nothing_takes_its_variable_along() {
-    has(&["(p, p2)\n\tp.run(p2)\n\treturn p2\n"]);
+    has(&["(p, p2)\n\tp.run(p2)\n"]);
+    // Nothing else tells of a call that only gives a result, and comparing two
+    // values may do something.
+    each_has(&[LINES], &[
+        "\tp.run(p2)\n\tlocal _ = tostring(p2)\n",
+        "\tlocal result = p.run(p2, 2)\n\tif result > p.limit then\n\tend\n",
+    ]);
     each_has(&[GIVEN_BACK], &["\tlocal _wheel = callback.Wheel\n\tlocal result4 = callback(4)\n"]);
 }
 

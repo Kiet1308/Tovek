@@ -146,6 +146,13 @@ local function asked(self, key)
 	local done = self.run(key)
 	if done then
 	end
+	-- Nothing else tells of this call, and to compare two values may do something.
+	local text = tostring(key)
+	if text then
+	end
+	local wide = self.run(key, 2)
+	if wide > self.limit then
+	end
 	return key
 end
 
