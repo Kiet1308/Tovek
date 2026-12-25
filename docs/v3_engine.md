@@ -142,6 +142,10 @@ What a key cannot see through: a constant that only one of the two builds folded
 a member at `-O1`), a call that was copied and not put back, and bytecode without the names of
 functions (`-g0`).
 
+Where `-O2` copied a small function, the variables of the copy are recorded too, in the
+registers of those around them. So a name comes from the outermost record of a register, and
+a variable that is two of the source has none.
+
 ## The scripts of a game
 
 A script on its own is all that any stage sees, with one exception. `names/game.rs` holds

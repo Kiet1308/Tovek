@@ -1,6 +1,6 @@
-//! `library_of_mine`, `library_small`, `library_unnamed` and `library_folder`
-//! are made a table of; the others are scripts that may hold some of them,
-//! compiled another way: `luau-compile --binary -O1 -g1`.
+//! `library_of_mine`, `library_small`, `library_copied`, `library_unnamed` and
+//! `library_folder` are made a table of; the others are scripts that may hold
+//! some of them, compiled another way: `luau-compile --binary -O1 -g1`.
 
 use super::{Table, table};
 use crate::engine::{
@@ -92,6 +92,19 @@ fn a_chunk_alone_says_nothing() {
     assert_eq!(rows(folder)[0].key, rows(used)[0].key);
     let text = source(used, &made(&[("themes", folder)]));
     assert!(!text.contains("same as") && !text.contains("theme"), "{text}");
+}
+
+/// `-O2` puts a copy of a small function where it is called, and records the
+/// variables of the copy in the registers of those around it.
+#[test]
+fn names_of_a_copied_function_stay_with_it() {
+    let copied: &[u8] = include_bytes!("../../../tests/fixtures/library_copied.luaubc");
+    let used: &[u8] = include_bytes!("../../../tests/fixtures/library_copied_used.luaubc");
+    let text = source(used, &made(&[("ramp", copied)]));
+    let slide = "function Ramp.slide(offset, crate)\n\tlocal along = unit(offset)\n\tlocal gap = crate.Position - offset\n";
+    assert!(text.contains(slide) && text.contains("(corners, crate)\n\tlocal floor = lowest(corners)\n"), "{text}");
+    // Two that have one register, one after the other, are one variable here: it is neither.
+    assert!(!text.contains("places") && !text.contains("lorry"), "{text}");
 }
 
 /// `-O2` compiles `2 * at` as `at * 2`, `-O1` does not.

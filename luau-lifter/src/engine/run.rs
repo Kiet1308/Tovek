@@ -508,6 +508,7 @@ fn tree(
         owned.push((first, Local(tree.locals.len() as u32)));
         if let Some(origins) = origins.as_deref_mut() {
             trace(&planned.0, &planned.1, first, origins);
+            origins.copies.extend(planned.0.restored.iter().map(|call| (FnId(at as u32), call.start..call.end)));
         }
         planner.recycle(planned);
         at += 1;

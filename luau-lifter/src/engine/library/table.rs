@@ -18,7 +18,10 @@ use crate::{
         tree::{Local, Tree},
     },
 };
-use std::collections::{BTreeMap, HashMap};
+use std::{
+    cmp::Reverse,
+    collections::{BTreeMap, HashMap},
+};
 
 /// A compiled source and the library it is from.
 pub struct Source {
@@ -182,7 +185,7 @@ fn names(tree: &Tree, chunk: &Chunk, recorded: &[Vec<DebugLocal>], origins: &Ori
     for &(local, pc) in &origins.stores {
         stores.entry(local).or_default().push(pc.0 as usize);
     }
-    for (function, &(first, last)) in tree.functions.iter().zip(&origins.functions) {
+    for (at, (function, &(first, last))) in tree.functions.iter().zip(&origins.functions).enumerate() {
         let recorded = &recorded[function.proto as usize];
         let mut name = |local: Local, index: usize| {
             if let Some(name) = index.checked_sub(1).and_then(|at| std::str::from_utf8(chunk.string_table.get(at)?).ok()) {
@@ -192,27 +195,33 @@ fn names(tree: &Tree, chunk: &Chunk, recorded: &[Vec<DebugLocal>], origins: &Ori
         // With `...` they are there from the second instruction on: the first puts them in place.
         let start = usize::from(function.vararg);
         for (register, &local) in tree.bindings[function.parameters.range()].iter().enumerate() {
-            if let Some(own) = recorded.iter().find(|own| usize::from(own.register) == register && own.start_pc == start) {
+            let same = recorded.iter().filter(|own| usize::from(own.register) == register && own.start_pc == start);
+            // The copy of a function it is given to records a name of its own there, for a shorter while.
+            if let Some(own) = same.min_by_key(|own| Reverse(own.end_pc)) {
                 name(local, own.name_index);
             }
         }
         let register = |local: Local| tree.locals[local.index()].register;
+        let copies = origins.copies.iter().filter(|copy| copy.0.index() == at).map(|(_, copy)| copy.start.index()..copy.end.index());
         for (&local, pcs) in stores.range(first..last).filter(|(local, _)| !tree.locals[local.index()].parameter) {
-            // The recorded variable that most of its stores go to: the one in the
-            // register there, else the next one, unless another store comes first.
-            let same = || recorded.iter().filter(|other| other.register == register(local));
-            let mut votes: BTreeMap<usize, usize> = BTreeMap::new();
-            for &pc in pcs {
-                let taken = |until: usize| stores.range(first..last).any(|(&other, pcs)| {
-                    other != local && register(other) == register(local) && pcs.iter().any(|&other| pc < other && other < until)
-                });
-                let held = same().find(|other| other.start_pc <= pc && pc < other.end_pc);
-                let next = || same().filter(|other| other.start_pc > pc).min_by_key(|other| other.start_pc);
-                if let Some(held) = held.or_else(|| next().filter(|next| !taken(next.start_pc))) {
-                    *votes.entry(held.name_index).or_default() += 1;
+            let same = recorded.iter().rev().filter(|own| own.register == register(local));
+            let others = stores.range(first..last).filter(|&(&other, _)| other != local && register(other) == register(local));
+            // The recorded variable a store goes to: the one in the register
+            // there, else the next one, unless another store comes first.
+            let mut stored = pcs.iter().filter_map(|&pc| {
+                // Where a copied function is a call again, its own variables are recorded too.
+                let copy = copies.clone().find(|copy| copy.contains(&pc)).unwrap_or(0..0);
+                let same = same.clone().filter(|own| !copy.contains(&own.start_pc));
+                if let Some(held) = same.clone().find(|own| own.start_pc <= pc && pc < own.end_pc) {
+                    return Some(held.name_index);
                 }
-            }
-            if let Some((&index, _)) = votes.iter().max_by_key(|vote| vote.1) {
+                // The longest, for the same reason as above.
+                let next = same.filter(|own| own.start_pc > pc).min_by_key(|own| (own.start_pc, Reverse(own.end_pc)))?;
+                let taken = others.clone().flat_map(|(_, pcs)| pcs).any(|&other| pc < other && other < next.start_pc);
+                (!taken).then_some(next.name_index)
+            });
+            // One that is two of the source is neither of them.
+            if let Some(index) = stored.next() && stored.all(|other| other == index) {
                 name(local, index);
             }
         }

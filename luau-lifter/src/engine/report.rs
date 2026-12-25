@@ -115,6 +115,8 @@ pub(in crate::engine) struct Origins {
     pub stores: Vec<(Local, Pc)>,
     /// The recorded range of a variable that has one, in the order of these.
     pub ranges: Vec<(Local, Range)>,
+    /// The words of every call that was put back, and the function they are in.
+    pub copies: Vec<(FnId, std::ops::Range<Pc>)>,
 }
 
 impl Seen {
