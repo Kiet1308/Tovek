@@ -35,7 +35,7 @@ const ONE_LINE: usize = 100;
 const GROUP: usize = 60;
 /// So many arguments that are single words stand on one line of up to that many
 /// columns, whatever the source had.
-const WORDS: u16 = 5;
+const WORDS: u32 = 5;
 const WORDS_WIDTH: usize = 80;
 
 /// Why a text cannot stand as it was tried.
