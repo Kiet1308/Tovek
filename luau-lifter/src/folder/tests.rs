@@ -55,7 +55,7 @@ fn write_manifest_of(
 /// One script with key 1, as a run writes it.
 pub(super) fn process_one(work: &Work, analysis: Option<&Path>) -> Done {
     let run = process::Run { key: 1, keys: Default::default(), options: EngineOptions::default(), verbose: None, analysis, cache: None,
-        game: None, helped: Default::default() };
+        games: None, helped: Default::default() };
     let bytecode = match Script::read(work, false, &mut Buffers::default()).bytecode {
         Ok(bytecode) => bytecode,
         Err(reason) => return Done::failed(reason),
@@ -84,6 +84,7 @@ fn scripts_are_put_together_by_what_is_in_them_and_what_they_are_called() {
         Work {
             input, output: PathBuf::new(), output_root: PathBuf::new(), rel: name.clone(), source_rel: String::new(),
             kind: WorkKind::RawBytecode, volt_export: None,
+            game: 0,
         }
     }).collect();
     work[same + 2].kind = WorkKind::SourceFallback;
@@ -1149,6 +1150,7 @@ fn base64_that_nobody_would_write_is_refused() {
         input: temp.0.join("Module.lua"), output: temp.0.join("Module.luau"),
         output_root: temp.0.clone(), rel: "Module.lua".into(), source_rel: "Module.luau".into(),
         kind: WorkKind::RawBytecode, volt_export: None,
+        game: 0,
     };
     // AQ== is what one writes for the byte 1. AR== has bits left over, and AQ
     // lacks its end.

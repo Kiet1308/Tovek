@@ -81,9 +81,10 @@ struct FolderSettings {
     /// and do not say so at the top.
     #[arg(long)]
     no_library_names: bool,
-    /// Name every script as if it were alone. Otherwise the scripts are taken for
-    /// those of one game: an object that only one of them has the methods of is
-    /// called after that script.
+    /// Name every script as if it were alone. Otherwise the scripts of a game help
+    /// each other: an object that only one of them has the methods of is called
+    /// after that script. A folder with folders of services in it, like
+    /// `ReplicatedStorage` or `Workspace`, is a game of its own.
     #[arg(long)]
     no_game_names: bool,
 }

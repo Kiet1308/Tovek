@@ -253,11 +253,12 @@ script that this key does not fit is read with the one it tells itself, since th
 every script begins with the same operation. With `-e` and for a folder it says
 so: `read with key 1 instead of 203`.
 
-The scripts of a folder are taken for those of one game and help each other with names:
-where `object:AimAt(point)` calls a method that only `Turret.lua` has, it is written
-`turret:AimAt(point)`. A script may so come out with other names than on its own, never
-with other code, and the end of the run says how many did. `--no-game-names` turns it off,
-for a folder with the scripts of several games, say.
+The scripts of a game help each other with names: where `object:AimAt(point)` calls a
+method that only `Turret.lua` has, it is written `turret:AimAt(point)`. A script may so
+come out with other names than on its own, never with other code, and the end of the run
+says how many did. A dump may hold several games: a folder that has folders of services in
+it, like `ReplicatedStorage`, `StarterPlayer` or `Workspace`, is a game of its own. Without
+any of these, all scripts are taken for those of one. `--no-game-names` turns it off.
 
 `-t N` (`--threads N`) says how many threads decompile, all logical CPUs if it is left out.
 Files are read and written by threads of their own, since they mostly wait; `-t 1` has them

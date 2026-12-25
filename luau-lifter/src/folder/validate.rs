@@ -6,7 +6,7 @@
 //! was decompiled and read without one.
 
 use super::{
-    FILES, Scripts,
+    FILES, Scripts, games,
     process::{Outcome, Run, capture, print, size_pool},
     publish::{acquire_output_generation_lock, check_folders, invalidate_analysis_manifest},
     work::build_work,
@@ -97,6 +97,9 @@ pub fn run(
             return 2;
         }
     };
+    if game {
+        FILES.install(|| games::tell_apart(&mut work));
+    }
     // The output directories come first: a run they refuse leaves the
     // previous generation's manifest intact.
     let (made, scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, false));
@@ -110,7 +113,7 @@ pub fn run(
         }
     }
     let settings = Run { key, keys: Default::default(), options, verbose: None, analysis: None, cache: None,
-        game: scripts.game.as_ref(), helped: Default::default() };
+        games: scripts.games.as_deref(), helped: Default::default() };
     let mut records: Vec<FileRecord> = work
         .par_iter()
         .enumerate()

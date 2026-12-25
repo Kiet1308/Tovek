@@ -33,10 +33,17 @@ pub(super) struct Run<'a> {
     /// Where the analysis of each script goes, if it is asked for.
     pub analysis: Option<&'a Path>,
     pub cache: Option<&'a Cache>,
-    /// All the scripts, if they are those of one game.
-    pub game: Option<&'a Game>,
+    /// What the scripts of each game tell each other, if they do.
+    pub games: Option<&'a [Among]>,
     /// How many scripts others of the game gave names to.
     pub helped: AtomicUsize,
+}
+
+/// The scripts of one game.
+pub(super) struct Among {
+    pub game: Game,
+    /// What they tell, as a hash, if a cache asks.
+    pub hash: Option<String>,
 }
 
 impl Run<'_> {
@@ -60,10 +67,12 @@ impl Run<'_> {
 
     /// The same of the scripts with names from others.
     pub fn helped(&self) -> String {
-        match self.helped.load(Ordering::Relaxed) {
-            0 => String::new(),
-            count => format!("Scripts with objects named after other scripts: {count}\n"),
+        let games = self.games.map_or(0, <[_]>::len);
+        let mut told = if games > 1 { format!("Games, told apart by their folders: {games}\n") } else { String::new() };
+        if let count @ 1.. = self.helped.load(Ordering::Relaxed) {
+            told += &format!("Scripts with objects named after other scripts: {count}\n");
         }
+        told
     }
 }
 
@@ -333,12 +342,17 @@ fn decode<'a>(work: &Work, text: &'a [u8], scratch: &'a mut Vec<u8>) -> Result<C
 fn decompile(run: &Run<'_>, work: &Work, bytecode: &[u8], memo: Option<&DuplicateMemo>) -> Result<Read, String> {
     let analysis = run.analysis.is_some();
     let script = work.script();
+    let among = run.games.map(|games| &games[work.game]);
     let compute = |encode_key| {
-        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game: run.game };
+        let game = among.map(|among| &among.game);
+        let request = Request { bytecode, encode_key, script_name: Some(script), settings: run.options, analysis, game };
         request.execute().map_err(|error| if analysis { error.to_string() } else { error.message })
     };
     let cached = |key| match run.cache {
-        Some(cache) => cache.get_or_compute(bytecode, key, script, run.options, analysis, || compute(key)),
+        Some(cache) => {
+            let among = among.and_then(|among| among.hash.as_deref());
+            cache.get_or_compute(bytecode, key, script, run.options, analysis, among, || compute(key))
+        }
         None => compute(key),
     };
     let read = || match saved::by_key(bytecode, run.key, cached) {

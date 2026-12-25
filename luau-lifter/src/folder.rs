@@ -2,6 +2,7 @@
 //! another one, and what a run says of itself there.
 
 mod cache;
+mod games;
 mod process;
 mod publish;
 #[cfg(test)]
@@ -10,7 +11,7 @@ mod threads;
 pub mod validate;
 mod work;
 
-use process::{AnalysisManifestEntry, Buffers, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
+use process::{AnalysisManifestEntry, Among, Buffers, Done, DuplicateMemo, GeneratedSourceRecord, Outcome, Script, size_pool};
 use publish::{
     OutputWriter, acquire_output_generation_lock, atomic_write_contained, check_folders,
     invalidate_analysis_manifest, prepare_analysis_root, sha256_hex, validate_analysis_root_for_write,
@@ -33,8 +34,8 @@ fn nothing_found(src: &Path) -> i32 {
     1
 }
 
-/// Runs the whole folder; the exit code. `game`: its scripts are those of one
-/// game, and tell each other what their objects are called.
+/// Runs the whole folder; the exit code. `game`: the scripts of a game tell each
+/// other what their objects are called.
 pub fn run_with_cache(
     src: &Path,
     out: &Path,
@@ -53,7 +54,7 @@ pub fn run_with_cache(
     let options = options.into();
     size_pool(threads);
 
-    let (src_root, out_root, work, inventory, discovery_failures) = match export_manifest {
+    let (src_root, out_root, mut work, inventory, discovery_failures) = match export_manifest {
         Some(manifest) => {
             match build_work_from_export_manifest(src, out, output_extension, manifest) {
                 Ok((src_root, out_root, work, inventory)) => (src_root, out_root, work, inventory, Vec::new()),
@@ -90,6 +91,9 @@ pub fn run_with_cache(
         return 2;
     }
 
+    if game {
+        FILES.install(|| games::tell_apart(&mut work));
+    }
     let generation_lock = match acquire_output_generation_lock(&out_root) {
         Ok(lock) => lock,
         Err(error) => {
@@ -101,7 +105,7 @@ pub fn run_with_cache(
     // Every check that can refuse the run (the cache, the output directories)
     // comes before the previous generation's manifest is invalidated: a
     // refused run leaves it intact.
-    let mut cache = match cache_dir {
+    let cache = match cache_dir {
         Some(_) if luau_lifter::requires_fresh_decompilation() => {
             eprintln!("cache bypassed: diagnostic environment requires fresh execution");
             None
@@ -119,12 +123,14 @@ pub fn run_with_cache(
         None => None,
     };
 
-    let (made, scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
+    let (made, mut scripts) = FILES.join(|| check_folders(&work), || Scripts::read(&work, key, game, emit_upvalue_analysis));
     if let Err(code) = made {
         return code;
     }
-    if let Some(cache) = &mut cache {
-        cache.among = scripts.game.as_ref().map(|game| sha256_hex(&serde_json::to_vec(game).expect("a list")));
+    if cache.is_some() {
+        for among in scripts.games.iter_mut().flatten() {
+            among.hash = Some(sha256_hex(&serde_json::to_vec(&among.game).expect("a list")));
+        }
     }
     if emit_upvalue_analysis || !work.is_empty() {
         if let Err(error) = invalidate_analysis_manifest(locked_out_root) {
@@ -152,7 +158,7 @@ pub fn run_with_cache(
         verbose: verbose.then(Default::default),
         analysis: emit_upvalue_analysis.then_some(analysis_root.as_path()),
         cache: cache.as_ref(),
-        game: scripts.game.as_ref(),
+        games: scripts.games.as_deref(),
         helped: Default::default(),
     };
     // The size and hash of what was read of it, and how it went.
@@ -342,17 +348,17 @@ struct FolderDiagnostic {
 
 /// The scripts of a run, read once, and those that look the same put together:
 /// they are decompiled one behind the other, and all but the first take what is
-/// there already, if they are the same byte for byte. The options and the other
-/// scripts are the same for a run; kind and module hint are the rest of what a
-/// source depends on. No lock is held while something is decompiled.
+/// there already, if they are the same byte for byte. The options are the same
+/// for a run; the game, the kind and the module hint are the rest of what a source
+/// depends on. No lock is held while something is decompiled.
 struct Scripts {
     /// Only within [`KEPT_BYTES`]: the rest is read again where it is
     /// decompiled, so memory does not grow with the folder.
     kept: Vec<std::sync::Mutex<Option<Script>>>,
     /// The scripts of each group, and how long the first of them is.
     groups: (Vec<Vec<usize>>, Vec<usize>),
-    /// If they are those of one.
-    game: Option<Game>,
+    /// The games they are of, if they help each other.
+    games: Option<Vec<Among>>,
     hashed: bool,
 }
 
@@ -370,7 +376,15 @@ impl Scripts {
         }).unzip();
         let groups = duplicate_groups(work, &prints);
         let sizes = groups.iter().map(|group| prints[group[0]].map_or(0, |(_, length)| length)).collect();
-        Self { kept, groups: (groups, sizes), game: game.then(|| Game::new(told.into_iter().flatten())), hashed }
+        let games = game.then(|| {
+            let mut of = Vec::new();
+            for (item, told) in work.iter().zip(told) {
+                of.resize_with(of.len().max(item.game + 1), Vec::new);
+                of[item.game].extend(told);
+            }
+            of.into_par_iter().map(|told| Among { game: Game::new(told), hash: None }).collect()
+        });
+        Self { kept, groups: (groups, sizes), games, hashed }
     }
 
     /// One of them, for whoever needs it, and only one does.
@@ -384,8 +398,8 @@ impl Scripts {
 const KEPT_BYTES: usize = 512 << 20;
 
 /// What a source depends on beside the bytecode.
-fn context(item: &Work) -> (bool, Option<String>) {
-    (item.kind == WorkKind::RawBytecode, luau_lifter::engine::script_module_hint(item.script()))
+fn context(item: &Work) -> (usize, bool, Option<String>) {
+    (item.game, item.kind == WorkKind::RawBytecode, luau_lifter::engine::script_module_hint(item.script()))
 }
 
 /// Only to put scripts together that may be the same.

@@ -258,6 +258,7 @@ fn analysis_empty_raw_output_replaces_a_hardlink_without_truncating_its_target()
         source_rel: "empty.lua".to_string(),
         kind: WorkKind::RawBytecode,
         volt_export: None,
+        game: 0,
     };
 
     let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
@@ -306,6 +307,7 @@ fn analysis_empty_raw_output_replaces_a_symlink_without_truncating_its_target() 
         source_rel: "empty.lua".to_string(),
         kind: WorkKind::RawBytecode,
         volt_export: None,
+        game: 0,
     };
 
     let Done { outcome, entry, unavailable, record } = process_one(&work, Some(&temp.0.join("out/.tovek-analysis")));
@@ -526,6 +528,7 @@ fn directory_links_under_the_output_root_are_refused() {
         source_rel: format!("{directory}/Item.luau"),
         kind: WorkKind::SourceFallback,
         volt_export: None,
+        game: 0,
     };
     assert!(check_folders(&[work("Real")]).is_ok());
     assert!(check_folders(&[work("Real"), work("Alias")]).is_err());
@@ -580,6 +583,7 @@ fn source_fallback_without_analysis_writes_a_fresh_file() {
         source_rel: "output.lua".to_string(),
         kind: WorkKind::SourceFallback,
         volt_export: None,
+        game: 0,
     };
 
     assert!(matches!(

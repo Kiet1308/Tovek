@@ -33,6 +33,8 @@ pub(super) struct Work {
     pub source_rel: String,
     pub kind: WorkKind,
     pub volt_export: Option<VoltExportMetadata>,
+    /// The number of the game it is of: see [`super::games`].
+    pub game: usize,
 }
 
 impl Work {
@@ -205,6 +207,7 @@ pub(super) fn build_work_with_extension(
                 source_rel: name(&source_rel_path),
                 kind: WorkKind::RawBytecode,
                 volt_export: None,
+                game: 0,
             }
         })
         .collect());
@@ -663,6 +666,7 @@ pub(super) fn build_work_from_export_manifest(
                 source_rel: source_rel_path.to_string_lossy().replace('\\', "/"),
                 kind,
                 volt_export: Some(script),
+                game: 0,
             },
             canonical_output_key,
         });

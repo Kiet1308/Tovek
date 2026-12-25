@@ -158,7 +158,9 @@ name on which such methods are called takes the name of the one script that has 
 caller reads every script once for it (`Told::read`), puts that together (`Game::new`) and
 gives it with every `Request`. `decompile-folder`, `validate-folder` and the library function
 `decompile_game` do; `decompile_batch`, the server and a single file do not, and pay the
-test of an `Option`. `LAB_GAME=1` makes a list of the lab one game.
+test of an `Option`. `LAB_GAME=1` makes a list of the lab one game. A folder may hold several
+games: `folder/games.rs` tells them apart by the folders of their services, since a class
+of one says nothing of an object of another.
 
 ## The data
 
