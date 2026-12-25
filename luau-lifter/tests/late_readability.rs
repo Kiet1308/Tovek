@@ -547,6 +547,10 @@ fn a_returned_copy_of_a_specialization_is_a_call() {
     {
         assert!(source.contains(call), "{call}\n{source}");
     }
+    // Whether a `return` gives a variable is told by the jumps as they were
+    // before the first of them was sent to another `return`.
+    let guard = "\tif flag then\n\t\treturn if p > p2 then -1 else 1\n\tend\n\treturn if p < p2 then -1 else 1\nend\n";
+    assert!(source.contains(guard), "{source}");
 }
 
 #[test]
