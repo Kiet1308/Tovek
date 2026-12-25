@@ -729,7 +729,14 @@ pub(crate) fn is_name(name: &[u8]) -> bool {
 
 /// A one, or the high bit, in each of eight bytes.
 pub(in crate::engine) const EACH: u64 = u64::from_le_bytes([1; 8]);
-const HIGH: u64 = EACH << 7;
+pub(in crate::engine) const HIGH: u64 = EACH << 7;
+
+/// High in every one of eight bytes that is one of `first..=last`, letters of ASCII.
+pub(in crate::engine) fn between(eight: u64, first: u8, last: u8) -> u64 {
+    let low = eight & !HIGH;
+    let from = low + EACH * u64::from(0x80 - first);
+    from & !(low + EACH * u64::from(0x7F - last)) & !eight & HIGH
+}
 
 /// Whether all bytes of a text are of one kind. Looks at eight at a time, and
 /// at the first and the last ones always: no two texts in a row have the same

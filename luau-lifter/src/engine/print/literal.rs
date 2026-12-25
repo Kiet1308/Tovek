@@ -102,7 +102,7 @@ impl<'a, const SEEN: bool> Printer<'a, SEEN> {
     pub(super) fn string(&mut self, text: &[u8]) -> Print {
         let plain = is_plain(text);
         // Most others are of another language, and stand as they are as well.
-        if plain || !text.iter().fold(false, |any, &byte| any | stops(byte)) && (self.trusts || std::str::from_utf8(text).is_ok()) {
+        if plain || goes_on(text) && (self.trusts || std::str::from_utf8(text).is_ok()) {
             self.has_room(text)?;
             self.byte(b'"');
             write(&mut self.out, text, self.bytes);
@@ -451,7 +451,6 @@ pub(super) fn hides(text: &[u8]) -> bool {
 
 /// Whether a byte of UTF-8 text may not stand for itself between quotes. Of
 /// those that characters begin with only three may begin one that [`hides`].
-/// Without a branch, so that many bytes are looked at together.
 fn stops(byte: u8) -> bool {
     (byte < b' ')
         | (byte == b'"')
@@ -460,6 +459,18 @@ fn stops(byte: u8) -> bool {
         | (byte == 0xC2)
         | (byte == 0xE2)
         | (byte == 0xEF)
+}
+
+/// Whether no byte of a text [`stops`].
+fn goes_on(text: &[u8]) -> bool {
+    all_bytes(text, |eight| {
+        let is = |byte: u8| {
+            let other = eight ^ EACH * u64::from(byte);
+            other.wrapping_sub(EACH) & !other
+        };
+        let control = eight.wrapping_sub(EACH * b' ' as u64) & !eight;
+        control | is(b'"') | is(b'\\') | is(0x7F) | is(0xC2) | is(0xE2) | is(0xEF)
+    })
 }
 
 /// Whether every byte stands for itself between quotes, as in most strings.
@@ -544,6 +555,13 @@ mod tests {
                 let mut text = vec![b' '; length];
                 text[at] = odd;
                 assert!(!is_plain(&text), "{odd} at {at} of {length}");
+            }
+        }
+        for (byte, length) in (0..=u8::MAX).flat_map(|byte| [1, 3, 5, 8, 20].map(|length| (byte, length))) {
+            for at in 0..length {
+                let mut text = vec![0xD0; length];
+                text[at] = byte;
+                assert_eq!(goes_on(&text), !stops(byte), "{byte} at {at} of {length}");
             }
         }
     }
