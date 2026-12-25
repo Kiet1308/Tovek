@@ -102,12 +102,8 @@ impl Walk<'_, '_> {
             }
         }
         let mut evidence = self.frame(value, reader, framed);
-        // `x = f()` moves the result down to `x`. A function that was copied
-        // moves what it returns as well, wherever that goes, and has the line of
-        // its `return`: neither says anything of the call.
-        let put_back = forwards
-            && ir.maker(ir.operands(maker)[0]).is_some_and(|made| matches!(ir.op(made).form, Form::Restored(_)));
-        if forwards && evidence == Frame::Open && !put_back {
+        // `x = f()` moves the result down to `x`.
+        if forwards && evidence == Frame::Open {
             evidence = Frame::Variable;
         }
         // An argument is copied at once, also for a call Luau copies.
@@ -121,7 +117,7 @@ impl Walk<'_, '_> {
         if evidence == Frame::Operand || pending {
             return (!self.is_receiver(maker, reader, value)).then_some(true);
         }
-        let (line, below) = (if put_back { 0 } else { ir.line(maker) }, ir.line(reader));
+        let (line, below) = (ir.line(maker), ir.line(reader));
         let told = line != 0 && below != 0;
         let above = told && line < self.first_line(reader, below, maker) && !self.is_free(value, reader);
         // A condition holds no statement but in its first block.
@@ -317,7 +313,8 @@ impl Walk<'_, '_> {
     }
 
     /// Whether something else is made in the register right behind a test. Then
-    /// it was an operand, on an earlier line of a long condition.
+    /// it was an operand, on an earlier line of a long condition, or its variable
+    /// ends there.
     fn is_free(&self, value: ValueId, test: OpId) -> bool {
         let ir = self.ir;
         let reg = ir.value(value).reg;
@@ -325,10 +322,20 @@ impl Walk<'_, '_> {
         let behind = || ir.blocks.get(ir.op(test).block.index() + 1);
         CONTROL.has(code)
             && code != LOP_RETURN
+            && !self.is_idle(test)
             && behind().is_some_and(|next| {
                 let ops = &ir.ops[next.ops.range()];
                 ops.iter().flat_map(|op| op.writes.range()).any(|made| ir.values[made].reg == reg)
             })
+    }
+
+    /// Whether `reader` is a test of one value that chooses nothing. It is not
+    /// written.
+    fn is_idle(&self, reader: OpId) -> bool {
+        let ir = self.ir;
+        CONTROL.has(ir.op(reader).code)
+            && ir.operands(reader).len() == 1
+            && matches!(self.plan.ends[ir.op(reader).block.index()], End::Idle(_))
     }
 
     /// The line a reader starts on. A `return` has the line of what was
@@ -391,7 +398,10 @@ impl Walk<'_, '_> {
         let made = self.behind_copies(maker);
         let step = matches!(ir.op(made).code, LOP_CALL | LOP_NAMECALL | LOP_GETTABLE | LOP_GETTABLEN);
         if !stored && step && matches!(from, From::Op(_)) {
-            return false;
+            // Without its reader the call is a statement.
+            return matches!(ir.op(made).code, LOP_CALL | LOP_NAMECALL)
+                && self.is_idle(reader)
+                && !self.has_variable(made);
         }
         let short = if !stored && ARITHMETIC.has(ir.op(made).code) { ONE } else { SHORT };
         self.look(OpId(end.0 + 1));

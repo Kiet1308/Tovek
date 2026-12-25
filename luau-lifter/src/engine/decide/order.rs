@@ -1047,7 +1047,7 @@ impl<'x, 'a> Walk<'x, 'a> {
 
     /// Whether the variable of a call's one result, which nothing reads, says
     /// something.
-    fn has_variable(&self, call: OpId) -> bool {
+    pub(super) fn has_variable(&self, call: OpId) -> bool {
         let ir = self.ir;
         let value = ValueId(ir.op(call).writes.start);
         let recorded = ir.ranges.get(ir.value(value).range.index()).is_some_and(|range| range.name != 0);

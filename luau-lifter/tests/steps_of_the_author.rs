@@ -87,6 +87,13 @@ fn a_condition_of_several_lines_has_its_operands_in_place() {
     ]);
 }
 
+/// Nobody reads what only such a test asks for, wherever its register goes next.
+#[test]
+fn a_test_that_chooses_nothing_takes_its_variable_along() {
+    has(&["(p, p2)\n\tp.run(p2)\n\treturn p2\n"]);
+    each_has(&[GIVEN_BACK], &["\tlocal _wheel = callback.Wheel\n\tlocal result4 = callback(4)\n"]);
+}
+
 /// The line and the registers tell what was one statement.
 #[test]
 fn short_values_of_one_statement_stay_together() {

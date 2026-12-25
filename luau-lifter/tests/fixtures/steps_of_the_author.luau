@@ -141,4 +141,27 @@ local function moved(from, to, list, i, later)
 	return x, y, z, dx * dy, near, far, total, count, left, right, wide, high, open, shut, over, below, best
 end
 
-return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved }
+local function asked(self, key)
+	-- A test that chooses nothing is not written, nor is the variable for it.
+	local done = self.run(key)
+	if done then
+	end
+	return key
+end
+
+local function scaled(quest, cell, find)
+	-- What a variable is on its way is not what it is for.
+	local share = quest.done / quest.all
+	share = math.clamp(share, 0, 1)
+	cell.Size = UDim2.new(share, 0, 1, 0)
+	-- What is worked out from a result is one, and zero is no product.
+	local best = find(quest)
+	best = math.min(best, 10)
+	local far = 0
+	if quest.wide then
+		far = quest.wide * cell.wide
+	end
+	return best, best, far, far
+end
+
+return { sums, tables, updates, declared, unread, entries, locked, told, walked, moved, asked, scaled }
