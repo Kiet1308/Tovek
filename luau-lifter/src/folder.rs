@@ -93,7 +93,8 @@ pub fn run_with_cache(
     }
 
     if let Some(output) = overwritten(&src_root, &out_root, &work) {
-        eprintln!("error: {} is a script of SRC and would be written over", output.display());
+        let output = output.strip_prefix(&out_root).unwrap_or(output);
+        eprintln!("error: output {} is a script of SRC and would be written over", output.display());
         return 2;
     }
 
