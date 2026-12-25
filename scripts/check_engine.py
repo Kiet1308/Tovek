@@ -26,7 +26,7 @@ REVISIONS = {
 }
 MODES = {"plain": 1, "stats": 1, "trace": 4, "both": 4}
 ROBLOX = {"events_shared_return", "vector_spelling_roblox", "folded_angles", "register_of_a_dead_local_roblox",
-          "more_variables_than_room", "vector_spelling_names"}
+          "more_variables_than_room", "vector_spelling_names", "crowded_restored"}
 
 
 def cases(public):
