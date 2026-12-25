@@ -253,18 +253,22 @@ impl Lines {
 }
 
 /// The source lines of an expression and of all below it: also those its
-/// arguments and entries start on, and of a function those of its own code.
+/// arguments and entries start on, and of a function those of its own code. One
+/// is made for each expression, so it fits into a register.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(in crate::engine) struct Reach {
     /// The largest number if no line is known, so that the least of two is
     /// that of both.
     first: u32,
+    /// The last line, and [`ASKS`] and [`PARTS`]: no source has so many lines.
     last: u32,
-    /// Has brackets or a body that may close further below.
-    pub asks: bool,
-    /// A call with lines of its own in [`Tree::parts`].
-    pub parts: bool,
 }
+
+/// Has brackets or a body that may close further below.
+const ASKS: u32 = 1 << 31;
+/// A call with lines of its own in [`Tree::parts`].
+const PARTS: u32 = 1 << 30;
+const LAST: u32 = PARTS - 1;
 
 /// The lines of an expression by itself, and with all below it.
 #[derive(Clone, Copy, Debug)]
@@ -274,23 +278,28 @@ pub(in crate::engine) struct Placed {
 }
 
 impl Reach {
-    pub const NONE: Self = Self { first: u32::MAX, last: 0, asks: false, parts: false };
+    pub const NONE: Self = Self { first: u32::MAX, last: 0 };
 
     pub fn of(lines: Lines) -> Self {
-        Self { first: if lines.known() { lines.first } else { u32::MAX }, last: lines.last, ..Self::NONE }
+        Self { first: if lines.known() { lines.first.min(LAST) } else { u32::MAX }, last: lines.last.min(LAST) }
     }
 
     pub fn with(self, other: Self) -> Self {
-        Self {
-            first: self.first.min(other.first),
-            last: self.last.max(other.last),
-            asks: self.asks | other.asks,
-            parts: self.parts,
-        }
+        let last = (self.last & LAST).max(other.last & LAST);
+        Self { first: self.first.min(other.first), last: last | self.last & PARTS | (self.last | other.last) & ASKS }
+    }
+
+    pub fn asks(self) -> bool {
+        self.last & ASKS != 0
+    }
+
+    pub fn parts(self) -> bool {
+        self.last & PARTS != 0
     }
 
     pub fn lines(self) -> Lines {
-        Lines { first: if self.last == 0 { 0 } else { self.first }, last: self.last }
+        let last = self.last & LAST;
+        Lines { first: if last == 0 { 0 } else { self.first }, last }
     }
 }
 
@@ -524,26 +533,27 @@ impl Tree {
     /// know what kind of expression it is.
     #[inline(always)]
     pub fn push(&mut self, expr: Expr, lines: Lines) -> Id {
-        self.placed(expr, lines, |tree| tree.reach_of(expr, lines))
+        let reach = if self.expr_lines.is_empty() { Reach::NONE } else { self.reach_of(expr, lines) };
+        self.placed(expr, lines, reach)
     }
 
     /// Adds one that is made of no others: a name or a literal, which has no
     /// line.
     #[inline(always)]
     pub fn leaf(&mut self, expr: Expr) -> Id {
-        self.placed(expr, Lines::default(), |_| Reach::NONE)
+        self.placed(expr, Lines::default(), Reach::NONE)
     }
 
     /// Adds one that is made of `inner` alone.
     #[inline(always)]
     pub fn around(&mut self, expr: Expr, lines: Lines, inner: Id) -> Id {
-        self.placed(expr, lines, |tree| Reach::of(lines).with(tree.expr_lines[inner.index()].reach))
+        let inner = self.expr_lines.get(inner.index()).map_or(Reach::NONE, |inner| inner.reach);
+        self.placed(expr, lines, Reach::of(lines).with(inner))
     }
 
     #[inline(always)]
-    fn placed(&mut self, expr: Expr, lines: Lines, reach: impl FnOnce(&Self) -> Reach) -> Id {
+    fn placed(&mut self, expr: Expr, lines: Lines, reach: Reach) -> Id {
         if !self.expr_lines.is_empty() {
-            let reach = reach(self);
             self.expr_lines.push(Placed { own: lines, reach });
         }
         self.exprs.push(expr);
@@ -579,16 +589,16 @@ impl Tree {
                     add(item.value);
                 }
                 self.items[items.range()].iter().for_each(|item| all = all.with(Reach::of(Lines::at(item.line))));
-                all.asks |= !items.is_empty();
+                all.last |= if items.is_empty() { 0 } else { ASKS };
             }
             Expr::Function(function) => {
                 all = all.with(Reach::of(self.functions[function.index()].lines.below(lines.first)));
-                all.asks = true;
+                all.last |= ASKS;
             }
             Expr::Class(class) => {
                 let methods = self.methods(class);
                 self.classes[class as usize].base().into_iter().chain(methods).for_each(|id| add(id));
-                all.asks = true;
+                all.last |= ASKS;
             }
         }
         all
@@ -598,7 +608,8 @@ impl Tree {
     pub fn part(&mut self, argument: u32, line: u32) {
         self.parts.push((Id(self.exprs.len() as u32 - 1), argument, line));
         let reach = &mut self.expr_lines.last_mut().expect("the call").reach;
-        *reach = Reach { asks: true, parts: true, ..reach.with(Reach::of(Lines::at(line))) };
+        *reach = reach.with(Reach::of(Lines::at(line)));
+        reach.last |= ASKS | PARTS;
     }
 
     /// Finds what follows from the lines anew, for trees where they are filled in
@@ -608,7 +619,8 @@ impl Tree {
         for at in 0..self.expr_lines.len() {
             let mut all = self.reach_of(self.exprs[at], self.expr_lines[at].own);
             for part in self.parts.iter().filter(|part| part.0.index() == at) {
-                all = Reach { asks: true, parts: true, ..all.with(Reach::of(Lines::at(part.2))) };
+                all = all.with(Reach::of(Lines::at(part.2)));
+                all.last |= ASKS | PARTS;
             }
             self.expr_lines[at].reach = all;
         }
@@ -656,7 +668,7 @@ impl Tree {
             }
         };
         let first = Reach::of(own).with(above).with(held).lines().first;
-        Row { sort, own, first, last: held.last, asks: held.asks }
+        Row { sort, own, first, last: held.lines().last, asks: held.asks() }
     }
 
     #[inline(always)]

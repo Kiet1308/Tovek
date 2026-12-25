@@ -179,7 +179,7 @@ impl<'a> Source<'a> {
                 0 => start,
                 line => line,
             };
-            if !self.reach(id).asks {
+            if !self.reach(id).asks() {
                 return end.max(start).max(self.of(id).last);
             }
             match self.ends[id.index()].get() {
@@ -265,7 +265,7 @@ impl<'a> Source<'a> {
     /// The lines of the arguments of a call that start one.
     pub fn parts(&self, call: Id) -> &'a [(Id, u32, u32)] {
         let parts = &self.tree.parts;
-        if self.tree.expr_lines.get(call.index()).is_none_or(|lines| !lines.reach.parts) {
+        if self.tree.expr_lines.get(call.index()).is_none_or(|lines| !lines.reach.parts()) {
             return &[];
         }
         let start = parts.partition_point(|part| part.0 < call);
