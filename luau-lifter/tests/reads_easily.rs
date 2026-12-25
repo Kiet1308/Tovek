@@ -57,7 +57,7 @@ fn a_table_opens_around_a_function_that_does_not_fit_beside_it() {
 fn a_comparison_begins_with_what_is_tested() {
     has("\t\tif distance >= data.near and distance < minDistance then\n");
     has("\tif difference > data.MaxAge or data.now() - difference >= p2 then\n");
-    has("\t\treturn data.weight(a) > data.weight(b)\n");
+    has("\t\tlocal weight2 = data.weight(b)\n\t\treturn weight > weight2\n");
 }
 
 /// Luau writes the call in place and asks the last argument for as many

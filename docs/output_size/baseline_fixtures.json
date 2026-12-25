@@ -2453,16 +2453,16 @@
       "lines": 350
     },
     "semantic/long_accumulation_chain__O0.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "semantic/long_accumulation_chain__O1.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "semantic/long_accumulation_chain__O2.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "semantic/long_bracket_prose_only__O0.luau": {
       "bytes": 405,
@@ -11549,36 +11549,36 @@
       "lines": 352
     },
     "v14/long_accumulation_chain__O0.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "v14/long_accumulation_chain__O0g0.luau": {
-      "bytes": 12839,
-      "lines": 125
+      "bytes": 30066,
+      "lines": 3006
     },
     "v14/long_accumulation_chain__O0g2.luau": {
       "bytes": 30067,
       "lines": 3005
     },
     "v14/long_accumulation_chain__O1.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "v14/long_accumulation_chain__O1g0.luau": {
-      "bytes": 12839,
-      "lines": 125
+      "bytes": 30066,
+      "lines": 3006
     },
     "v14/long_accumulation_chain__O1g2.luau": {
       "bytes": 30067,
       "lines": 3005
     },
     "v14/long_accumulation_chain__O2.luau": {
-      "bytes": 20314,
-      "lines": 758
+      "bytes": 30067,
+      "lines": 3005
     },
     "v14/long_accumulation_chain__O2g0.luau": {
-      "bytes": 12839,
-      "lines": 125
+      "bytes": 30066,
+      "lines": 3006
     },
     "v14/long_accumulation_chain__O2g2.luau": {
       "bytes": 30067,

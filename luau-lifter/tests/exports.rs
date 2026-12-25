@@ -41,7 +41,7 @@ fn a_module_declares_what_it_exports() {
 #[test]
 fn a_name_that_means_two_things_keeps_the_table() {
     let source = text(include_bytes!("fixtures/exports_kept.luaubc"));
-    assert_eq!(source, "print(limit)\n\nprint(10)\nreturn table.freeze({ limit = 10 })");
+    assert_eq!(source, "print(limit)\n\nprint(10)\nlocal Module = { limit = 10 }\nreturn table.freeze(Module)");
 }
 
 /// A module that exports nothing but types gives away an empty table, and types
@@ -49,7 +49,7 @@ fn a_name_that_means_two_things_keeps_the_table() {
 #[test]
 fn a_module_of_types_returns_its_table() {
     let source = text(include_bytes!("fixtures/exports_types.luaubc"));
-    assert_eq!(source, "print(\"types\")\nreturn table.freeze({})");
+    assert_eq!(source, "print(\"types\")\nlocal Module = {}\nreturn table.freeze(Module)");
 }
 
 /// `-O1 -g0`. `extends` takes a name and one field of it, and what is exported

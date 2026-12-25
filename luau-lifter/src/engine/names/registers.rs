@@ -5,7 +5,7 @@
 use std::cell::RefCell;
 
 use super::{
-    own::{self, Is, MEANINGFUL, Values},
+    own::{self, Is, Values},
     pool::{Pool, Word},
     vocabulary as w,
 };
@@ -25,8 +25,8 @@ thread_local! {
     static POOL: RefCell<Pool> = RefCell::default();
 }
 
-/// Whether `value` calls itself something that is worth a variable.
-pub(in crate::engine) fn has_name(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> bool {
+/// How much the name says that `value` calls itself; zero without one.
+pub(in crate::engine) fn rank(program: &Program<'_>, ir: &Ir<'_>, value: ValueId) -> u8 {
     POOL.with_borrow_mut(|pool| {
         let mut registers = Registers { program, ir, pool };
         let own = match ir.maker(value).map(|op| ir.op(op).writes) {
@@ -37,7 +37,7 @@ pub(in crate::engine) fn has_name(program: &Program<'_>, ir: &Ir<'_>, value: Val
             _ => own::name(&mut registers, Part::Value(value)),
         };
         pool.forget_many();
-        own.is_some_and(|own| own.rank >= MEANINGFUL)
+        own.map_or(0, |own| own.rank)
     })
 }
 

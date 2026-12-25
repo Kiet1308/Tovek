@@ -261,7 +261,7 @@ impl Finder<'_, '_> {
                 continue;
             }
             let moves = |id: OpId| ir.op(id).code == LOP_MOVE && ir.op(id).form == Form::Plain;
-            if !moves(copy) || ir.op(copy).block != op.block || !self.stores(copy) {
+            if !moves(copy) || ir.op(copy).block != op.block || !self.stores(copy) || self.is_apart(copy, ValueId(at as u32)) {
                 continue;
             }
             let to = ir.op(copy).writes.start as usize;
@@ -283,6 +283,15 @@ impl Finder<'_, '_> {
                 self.direct.push(copy);
             }
         }
+    }
+
+    /// Whether a copy of a result goes down to a variable that was there, on a line
+    /// below the call: that is another statement. A new variable, above, would be
+    /// a second name for the result.
+    fn is_apart(&self, copy: OpId, result: ValueId) -> bool {
+        let ir = self.ir;
+        let call = ir.maker(result).map_or(0, |call| ir.line(call));
+        call != 0 && ir.line(copy) > call && ir.values[ir.op(copy).writes.start as usize].reg < ir.value(result).reg
     }
 
     /// Where a result of a call is stored, and how many copies stand between.
@@ -309,7 +318,7 @@ impl Finder<'_, '_> {
             let to = ValueId(ir.op(store).writes.start);
             let down = ir.value(to).reg < ir.value(value).reg;
             if self.stores(store) {
-                return down.then_some((store, copies));
+                return (down && !self.is_apart(store, result)).then_some((store, copies));
             }
             if self.plan.acts[store.index()] != Act::Forward {
                 return None;
@@ -317,7 +326,7 @@ impl Finder<'_, '_> {
             let reader = self.operands.of[to.index()].reader;
             let down_again = ir.op(reader).code == LOP_MOVE && self.goes_down(reader);
             if down && !framed(ir, reader, to) && !down_again {
-                return Some((store, copies));
+                return (!self.is_apart(store, result)).then_some((store, copies));
             }
             (value, copies) = (to, copies + 1);
         }
@@ -466,5 +475,94 @@ pub(super) fn finish(plan: &mut Plan) {
         for &store in stores {
             plan.acts[store.index()] = if store == last { Act::Multiple(at as u32) } else { Act::Nothing };
         }
+    }
+}
+
+/// A declaration with several values is about so many letters wide at most, and
+/// one of them so many.
+const WIDE: usize = 88;
+const VALUE: usize = 24;
+/// What a variable is called has about so many.
+const NAME: usize = 5;
+
+/// `local x, y = p.X, p.Y`: make one statement of declarations if they were one.
+/// Their registers are taken before the first value is worked out, so what that
+/// needs stands above them all. Only for what is looked up or calculated from
+/// little: a call is a step and has a line of its own.
+pub(super) fn together(program: &Program<'_>, ir: &Ir<'_>, plan: &mut Plan, run: &[(OpId, VarId)]) {
+    let (&[(start, first), ..], &[.., (last, _)]) = (run, run) else { return };
+    if run.len() > TARGETS {
+        return;
+    }
+    // Where the statement begins, and what is between two values: their operands.
+    let is_part = |id: OpId| match plan.acts[id.index()] {
+        Act::Place | Act::Forward => true,
+        Act::Nothing => ir.op(id).form == Form::Dead,
+        _ => false,
+    };
+    let block = ir.block(ir.op(start).block).ops.start;
+    let mut from = (block..start.0).rev().take_while(|&at| is_part(OpId(at))).last().unwrap_or(start.0);
+    let above = plan.vars[first.index()].reg.0 + run.len() as u8;
+    let mut wide = "local = ".len();
+    for (at, &(id, _)) in run.iter().enumerate() {
+        let own = |read: &ValueId| run[..at].iter().any(|&(_, var)| var == plan.variable[read.index()]);
+        let below = |op: &Op| at + 1 != run.len() && op.writes.range().any(|made| ir.values[made].reg.0 < above);
+        let parts = (from..id.0).map(OpId);
+        if plan.acts[id.index()] != Act::Store
+            || ir.op(id).writes.len() != 1
+            || ir.op(id).code == LOP_LOADNIL
+            || parts.clone().any(|part| !is_part(part) || below(ir.op(part)))
+            || parts.chain([id]).any(|part| plan.operands(ir.op(part)).iter().any(own))
+        {
+            return;
+        }
+        let Some(value) = width(program, ir, plan, id, VALUE) else { return };
+        // `x` for `p.X`.
+        wide += value + key(program, ir, id).unwrap_or(NAME) + 2 * ", ".len();
+        from = id.0 + 1;
+    }
+    if wide > WIDE {
+        return;
+    }
+    let stores = plan.stores.len();
+    for &(id, var) in run {
+        plan.stores.push(id);
+        plan.vars[var.index()].home = Home::At(last);
+        plan.acts[id.index()] = Act::Nothing;
+    }
+    plan.acts[last.index()] = Act::Multiple(plan.multiples.len() as u32);
+    plan.multiples.push(Multiple { stores: Span::between(stores, plan.stores.len()), call: OpId::NONE });
+}
+
+/// About how many letters an operation is with its operands in place. None: more
+/// than so many, or something in it does more than to look up and calculate.
+fn width(program: &Program<'_>, ir: &Ir<'_>, plan: &Plan, id: OpId, most: usize) -> Option<usize> {
+    let op = ir.op(id);
+    if matches!(op.effect, Effect::Call | Effect::Allocate) {
+        return None;
+    }
+    let mut all = match op.code {
+        LOP_MOVE => 0,
+        LOP_GETTABLEKS => ".".len() + key(program, ir, id)?,
+        _ if op.reads.is_empty() => NAME,
+        _ => " + ".len(),
+    };
+    for read in plan.operands(op) {
+        all += match ir.maker(*read) {
+            _ if plan.variable[read.index()].known() => NAME,
+            Some(maker) => width(program, ir, plan, maker, most.checked_sub(all)?)?,
+            // One of several tests chooses it.
+            None if ir.value(*read).definition != Definition::Parameter => return None,
+            None => NAME,
+        };
+    }
+    (all <= most).then_some(all)
+}
+
+/// How long the name of a field is that an operation reads.
+fn key(program: &Program<'_>, ir: &Ir<'_>, id: OpId) -> Option<usize> {
+    match (ir.op(id).code, ir.constant(id)) {
+        (LOP_GETTABLEKS, Some(&crate::deserializer::constant::Constant::String(name))) => program.string(name).map(<[u8]>::len),
+        _ => None,
     }
 }

@@ -5,7 +5,7 @@
 //! repositories agree on are listed; still each is a guess.
 
 use super::{
-    Named, Namer, Reason,
+    Agreed, Named, Namer, Reason,
     methods::Receiver,
     own::{self, Is, Values},
     pool::{self, GENERATED, Pool, Word, mixed},
@@ -455,7 +455,7 @@ const KIND: u8 = 10;
 pub(super) const HOW_MADE: u8 = 5;
 
 impl Namer<'_> {
-    /// The kind of the one value a variable has, by how it is made.
+    /// The kind of the values a variable has, by how they are made.
     fn kind_of(&mut self, local: Local) -> Option<Word> {
         let binding = self.binding(local);
         if binding.home.is_parameter() {
@@ -466,10 +466,30 @@ impl Namer<'_> {
                 self.census.uses(local).iter().any(|&used| self.meets_a_text(used)).then_some(w::kind)
             };
         }
-        if !binding.home.is_local() || binding.only == NONE {
+        if !binding.home.is_local() {
             return None;
         }
-        Some(match self.is(binding.only) {
+        if binding.only != NONE {
+            return self.how_made(binding.only);
+        }
+        let (mut made, mut mixed) = (Agreed::Unseen, false);
+        for &store in self.census.uses(local).iter().filter(|used| used.writes()) {
+            if self.is_constant(store.node) || !store.has(RESULT) && self.step(local, store).is_some() {
+                mixed = true;
+            } else if store.has(RESULT) || own::name(self, store.node).is_some() {
+                // What has a name is something else than the others.
+                return None;
+            } else if self.bare(store.node) != Expr::Nil {
+                made.note(self.how_made(store.node)?);
+            }
+        }
+        // What is worked out from a result is one as well, but zero is no product.
+        made.on().filter(|word| !mixed || matches!(*word, w::result | w::response))
+    }
+
+    /// The word for how a value is made.
+    fn how_made(&mut self, value: Id) -> Option<Word> {
+        Some(match self.is(value) {
             Is::Binary(op, left, right) => {
                 // `x + 1` and `x / 2` are still what `x` is.
                 if self.number(left).is_some() || self.number(right).is_some() {
@@ -486,16 +506,16 @@ impl Namer<'_> {
             Is::Index { .. } => w::entry,
             Is::Method { name: w::InvokeServer | w::InvokeClient, .. } => w::response,
             Is::Method { .. } => w::result,
-            Is::Call { .. } => match self.callee(binding.only) {
+            Is::Call { .. } => match self.callee(value) {
                 Some((w::bit32, _)) => w::bits,
                 Some((w::NOTHING, w::tonumber)) => w::number,
                 Some((w::math, w::floor | w::ceil | w::round)) => w::rounded,
                 Some((w::math, bound @ (w::max | w::min))) => {
-                    let limited = self.arguments(binding.only).iter().any(|&value| self.number(value).is_some());
+                    let limited = self.arguments(value).iter().any(|&value| self.number(value).is_some());
                     if limited { w::clamped } else { bound }
                 }
                 Some((w::math, w::abs))
-                    if let &[of] = self.arguments(binding.only)
+                    if let &[of] = self.arguments(value)
                         && matches!(self.bare(of), Expr::Binary { op: Binary::Sub, .. }) =>
                 {
                     w::difference

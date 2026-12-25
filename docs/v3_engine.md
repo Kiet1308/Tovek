@@ -89,12 +89,37 @@ In `build`, on the finished statements:
   unless the script does anything else with that table.
 * **Loops written out** (`shape/alike.rs`). `-O2` writes a short loop as its passes, one
   behind the other. Passes that are the same but for numbers a counter can make, bit for
-  bit, are a loop again. So is a value that each pass goes on with (`shape/steps.rs`):
-  `0 + a[1] + a[2] + a[3]`.
+  bit, are a loop again. Where no line tells it takes four statements, or three that go on
+  with a value a loop starts from: `local sum = 0`, then `sum += a[1]`, `sum += a[2]`.
 * **Recorded types** (`types.rs`). Native code records the types of its variables: what the
   source said, and what the compiler works out by itself. The first is written where the
   value does not tell it, `local size: vector = p.size`; the second is wrong for some
   fields and is left out.
+
+## Variables where the author had them
+
+Nothing but recorded names says what was a variable, but the compiler leaves traces, and
+`decide/place.rs` and `decide/variables.rs` read them:
+
+* An operand is made above what it is an operand of, and copied into the frame of a call. A
+  value in a register of its own below, on a line above its reader, or in a register that the
+  next statement still leaves alone was a variable.
+* A new variable gets its register before its value is worked out. So what is made of a
+  variable, in the register of that variable, is stored there: `label = label or "none"`.
+  The newest compiler gives a register away after the last read, so through an operand this
+  holds only for what stands on the same line.
+* A result that is moved down from where a call left it goes to a variable that was there.
+* `local a, b` without values have registers in the order they were written in. With values
+  they have one line, and what the first one needs stands above the registers of all.
+
+A step that had a variable keeps it: a call, an item of a table, a table that is an argument,
+two operations or more. It stands in place all the same where that is short and a name would
+only repeat it: one operation, a comparison, `a or b`, a path, and whatever is stored under a
+name at once. What had no variable gets none, unless the order asks for it. Short values of
+one statement stay together, `local x, z = p.X, p.Z`; calls have a line of their own.
+
+How many functions of public modules compile back to the very same code measures this. It is
+no goal by itself: `count += 1` stays, whatever the source says.
 
 ## Public libraries
 

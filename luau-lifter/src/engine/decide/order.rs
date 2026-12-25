@@ -19,7 +19,7 @@
 
 use super::{
     operands::{CLOSE, EASY, frame, framed},
-    place::DEEP,
+    place::{self, DEEP},
     variables::Variables,
     *,
 };
@@ -195,7 +195,7 @@ pub(super) struct Walk<'x, 'a> {
 }
 
 /// What evaluates its operands and makes no value.
-static CONTROL: Codes = Codes::of(&[
+pub(super) static CONTROL: Codes = Codes::of(&[
     LOP_JUMPIF,
     LOP_JUMPIFNOT,
     LOP_JUMPIFEQ,
@@ -213,6 +213,11 @@ static CONTROL: Codes = Codes::of(&[
     LOP_FORGPREP,
     LOP_FORGPREP_NEXT,
     LOP_FORGPREP_INEXT,
+]);
+
+/// They have a constant for their other operand.
+static WITH_CONSTANT: Codes = Codes::of(&[
+    LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK, LOP_IDIVK, LOP_MODK, LOP_POWK, LOP_SUBRK, LOP_DIVRK, LOP_ANDK, LOP_ORK,
 ]);
 
 /// Comparisons that Luau turns round: `b > a` is `a < b`.
@@ -412,7 +417,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     }
 
     /// Whether the test at the end of a block chooses a value.
-    fn chooses(&self, block: BlockId) -> bool {
+    pub(super) fn chooses(&self, block: BlockId) -> bool {
         self.is_inside(block)
             && match self.plan.ends[block.index()] {
                 End::Choose(choice) => self.plan.choices[choice.index()].kind != ChoiceKind::Kept,
@@ -461,8 +466,9 @@ impl<'x, 'a> Walk<'x, 'a> {
                 self.plan.acts[id.index()] = Act::Store;
             }
             // A script that asks for one result and never looks at it had a
-            // variable for it, which is worth reading if it has a name of its own.
-            Act::Statement if self.style != Style::Tight && op.writes.len() == 1 && self.has_name(ValueId(op.writes.start)) => {
+            // variable for it. That is worth reading if it has a name, or if the
+            // call would be one for nothing.
+            Act::Statement if self.style != Style::Tight && op.writes.len() == 1 && self.has_variable(id) => {
                 self.keep(ValueId(op.writes.start), id);
                 self.plan.acts[id.index()] = Act::Store;
             }
@@ -646,7 +652,7 @@ impl<'x, 'a> Walk<'x, 'a> {
     /// has them if the operation is written with its operands in place.
     fn evaluate(&mut self, id: OpId, op: &Op, act: Act) -> Result<Seen, Again> {
         let ir = self.ir;
-        let mut all = Seen { nodes: 1, start: id, ..Seen::NONE };
+        let mut all = Seen { nodes: 1 + u16::from(WITH_CONSTANT.has(op.code)), start: id, ..Seen::NONE };
         let reads = op.reads.range();
         let mut from = 0;
         let mut around = 0;
@@ -1048,9 +1054,18 @@ impl<'x, 'a> Walk<'x, 'a> {
         self.statement(end, From::Choice(id), Span { start: output.0, end: output.0 + 1 })
     }
 
-    /// Whether a value says what it is.
-    pub(super) fn has_name(&self, value: ValueId) -> bool {
-        names::has_name(self.program, self.ir, value)
+    /// Whether the variable of a call's one result, which nothing reads, says
+    /// something.
+    pub(super) fn has_variable(&self, call: OpId) -> bool {
+        let ir = self.ir;
+        let value = ValueId(ir.op(call).writes.start);
+        let recorded = ir.ranges.get(ir.value(value).range.index()).is_some_and(|range| range.name != 0);
+        recorded || place::only_calculates(self.program, ir, call) || self.rank(value) >= names::MEANINGFUL
+    }
+
+    /// How well a value says what it is.
+    pub(super) fn rank(&self, value: ValueId) -> u8 {
+        names::rank(self.program, self.ir, value)
     }
 
     // ---- statements

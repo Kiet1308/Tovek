@@ -49,6 +49,11 @@ impl Webs {
         a == b || self.any() && root(a) == root(b)
     }
 
+    /// Whether a variable had a value before this one.
+    pub fn follows(&self, value: ValueId) -> bool {
+        self.any() && self.parent[value.index()] != value.0
+    }
+
     /// Whether some variable has several values.
     pub fn any(&self) -> bool {
         !self.parent.is_empty()

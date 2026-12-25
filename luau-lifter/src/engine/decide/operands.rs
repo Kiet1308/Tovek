@@ -25,12 +25,16 @@ pub(super) const SEVERAL: u8 = 16;
 pub(super) const MOVED: u8 = 32;
 /// It is a new table.
 pub(super) const FRESH: u8 = 64;
+/// It is a sum or a text put together, or the like. The registers of what goes
+/// into it are above its own, so what it reads in its own is the variable it is
+/// stored in.
+pub(super) const STEP: u8 = 128;
 
 /// What the code of an operation alone says of it, in one look.
 #[derive(Clone, Copy)]
 struct Traits {
-    /// [`FRESH`] if it makes a table.
-    table: u8,
+    /// [`FRESH`] if it makes a table, [`STEP`] if it calculates.
+    made: u8,
     /// [`EASY`], unless calls and tables may ask for a name, `and` and `or` for
     /// another order.
     easy: u8,
@@ -51,7 +55,7 @@ struct Row {
 }
 
 static TRAITS: [Traits; 256] = {
-    let mut all = [Traits { table: 0, easy: EASY, moves: false, row: None }; 256];
+    let mut all = [Traits { made: 0, easy: EASY, moves: false, row: None }; 256];
     const fn set(all: &mut [Traits; 256], codes: &[OpCode], what: Traits) {
         let mut at = 0;
         while at < codes.len() {
@@ -63,12 +67,20 @@ static TRAITS: [Traits; 256] = {
         Some(Row { from_b, above, first })
     }
     let none = all[0];
-    set(&mut all, &[LOP_NEWTABLE, LOP_DUPTABLE], Traits { table: FRESH, easy: 0, ..none });
+    set(&mut all, &[LOP_NEWTABLE, LOP_DUPTABLE], Traits { made: FRESH, easy: 0, ..none });
+    set(
+        &mut all,
+        &[
+            LOP_ADD, LOP_SUB, LOP_MUL, LOP_DIV, LOP_IDIV, LOP_MOD, LOP_POW, LOP_ADDK, LOP_SUBK, LOP_MULK, LOP_DIVK,
+            LOP_IDIVK, LOP_MODK, LOP_POWK, LOP_SUBRK, LOP_DIVRK,
+        ],
+        Traits { made: STEP, ..none },
+    );
     set(&mut all, &[LOP_NEWCLOSURE, LOP_DUPCLOSURE, LOP_AND, LOP_OR], Traits { easy: 0, ..none });
     set(&mut all, &[LOP_MOVE, LOP_GETUPVAL, LOP_SETTABLE, LOP_SETTABLEKS, LOP_SETTABLEN, LOP_SETUPVAL], Traits { moves: true, ..none });
     set(&mut all, &[LOP_CALL], Traits { easy: 0, row: row(false, 0, 0), ..none });
     set(&mut all, &[LOP_NAMECALL], Traits { easy: 0, row: row(false, 2, 1), ..none });
-    set(&mut all, &[LOP_CONCAT], Traits { row: row(true, 0, 0), ..none });
+    set(&mut all, &[LOP_CONCAT], Traits { made: STEP, row: row(true, 0, 0), ..none });
     set(&mut all, &[LOP_SETLIST], Traits { row: row(true, 0, 1), ..none });
     all
 };
@@ -186,7 +198,7 @@ impl Operands {
         if !needed && !says(ir, id, op) {
             return Act::Nothing;
         }
-        if traits(op).table != 0 {
+        if traits(op).made & FRESH != 0 {
             self.tables.push(id);
         }
         if is_header(op) {
@@ -406,14 +418,14 @@ fn is_header(op: &Op) -> bool {
 /// Bits of [`Reading::told`] for what one operation makes. `alone`: it goes into
 /// no join.
 fn told(ir: &Ir<'_>, maker: &Op, of: &Reading, alone: bool) -> u8 {
-    let &Traits { table, easy, .. } = traits(maker);
+    let &Traits { made, easy, .. } = traits(maker);
     if of.uses != 1 || of.forced {
-        return table;
+        return made;
     }
     let reader = ir.op(of.reader);
     let close = (reader.block == maker.block) & (reader.code != LOP_MOVE) & (reader.code != LOP_RETURN);
     let easy = if alone & (maker.form == Form::Plain) { easy } else { 0 };
-    table | if close { CLOSE | easy } else { 0 }
+    made | if close { CLOSE | easy } else { 0 }
 }
 
 fn nothing_made(op: &Op) -> Act {

@@ -32,8 +32,8 @@ function Ramp.walk(crates: { [number]: any })
 		table.insert(places, place)
 	end
 	table.sort(places)
-	local first = places[1]
-	local lorry = crates[first]
+	-- On one line nothing tells `lorry`, which gets the register, from `places`.
+	local first = places[1] local lorry = crates[first]
 	while lorry do
 		print(lorry.Name)
 		lorry = lorry.Next

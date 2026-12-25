@@ -61,6 +61,9 @@ is the lifter for Lua 5.1.
   left in part by a full disk or by Ctrl+C.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
   statements, temporaries or `:format`; no parentheses around library calls.
+- Local variables stand where the author had them, as far as registers and lines tell: a step stays a
+  step, `x = x or 5` stays an assignment and `local x, z = p.X, p.Z` one statement. 87 % of the functions
+  of 381 public modules compile back to the very same bytecode, from 81 %.
 - In bytecode that is not Roblox's, folded vectors stand where they are used instead of in a
   `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one

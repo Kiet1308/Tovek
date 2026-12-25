@@ -24,7 +24,7 @@ pub(super) enum Clock {
 }
 
 /// How a variable goes on from its own value.
-enum Step {
+pub(super) enum Step {
     /// `x + value` or `x - value`.
     Add(Id),
     Sub(Id),
@@ -153,7 +153,7 @@ impl Namer<'_> {
         self.census.uses(local).iter().copied().filter(|used| used.writes())
     }
 
-    fn is_constant(&self, value: Id) -> bool {
+    pub(super) fn is_constant(&self, value: Id) -> bool {
         matches!(self.bare(value), Expr::True | Expr::False | Expr::Number(_) | Expr::String(_) | Expr::Integer(_))
     }
 
@@ -488,7 +488,7 @@ impl Namer<'_> {
     // ---- roles of variables that change
 
     /// `x + 1` for `x`, and so on: how a store goes on from the old value.
-    fn step(&mut self, local: Local, store: Use) -> Option<Step> {
+    pub(super) fn step(&mut self, local: Local, store: Use) -> Option<Step> {
         let is = |id: Id| self.local(id) == Some(local);
         let binary = |op, left: bool, other| match op {
             Binary::Add => Step::Add(other),

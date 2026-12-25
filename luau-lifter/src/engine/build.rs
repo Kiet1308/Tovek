@@ -388,8 +388,10 @@ impl Builder<'_, '_> {
         }
         work.kept.sort_unstable();
         work.kept_heads.sort_unstable();
-        work.before.sort_unstable();
-        work.before_loops.sort_unstable();
+        // Those at one place have the order of their registers, as in the source.
+        let order = |&(op, var): &(OpId, VarId)| (op, plan.vars[var.index()].reg, var);
+        work.before.sort_unstable_by_key(order);
+        work.before_loops.sort_unstable_by_key(order);
         // Every parameter has a place in the list, read or not.
         for reg in 0..ir.parameters {
             let local = match plan.variable.get(usize::from(reg)) {

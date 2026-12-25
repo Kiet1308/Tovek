@@ -128,6 +128,10 @@ pub(super) trait Values {
 /// From here on a name says enough to give a value a variable for it alone.
 pub(in crate::engine) const MEANINGFUL: u8 = 45;
 
+/// From here on it says more than the operation that makes the value, and is
+/// worth the variable the source had for it.
+pub(in crate::engine) const TELLING: u8 = 35;
+
 /// The rank of a type that names a value only by its kind.
 pub(super) const TYPE: u8 = 20;
 

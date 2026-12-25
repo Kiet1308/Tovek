@@ -61,7 +61,7 @@ fn a_result_nothing_takes_is_still_worked_out() {
 #[test]
 fn an_open_list_goes_into_a_closed_table_item_by_item() {
     let source = output(include_bytes!("fixtures/combined_statement_in_an_open_table.luaubc"));
-    let filled = "dict[key] = 1\ndict[1] = 2\nlocal result = Next()\ndict.k = result + result\n\ndo\n\tlocal v2 = table.pack(v, Next(nil, 3, nil))\n\tfor i = 1, v2.n do\n\t\tdict[1 + i] = v2[i]\n\tend\nend\n";
+    let filled = "dict[key] = 1\ndict[1] = 2\nlocal result = Next()\nresult += result\ndict.k = result\n\ndo\n\tlocal v2 = table.pack(v, Next(nil, 3, nil))\n\tfor i = 1, v2.n do\n\t\tdict[1 + i] = v2[i]\n\tend\nend\n";
     assert!(source.contains(filled), "{source}");
 }
 
@@ -81,7 +81,7 @@ fn a_call_with_something_false_is_none_with_something_true() {
 fn keys_raise_as_luau_has_it_and_entries_do_not() {
     let source = output(include_bytes!("fixtures/combined_keys_that_raise.luaubc"));
     assert!(source.contains("\t[vector.create(1, 2, 3)] = value2,\n"), "{source}");
-    assert!(source.contains("[(0 / 0)] = 1\nlocal result"), "{source}");
+    assert!(source.contains("[(0 / 0)] = 1\nlocal result = Next(1)\nresult += result\n"), "{source}");
     assert!(source.contains("if Next(1) or { 1, 2, 3 } then\n"), "{source}");
 }
 
@@ -140,7 +140,7 @@ fn an_assignment_may_be_the_first_thing_taken_back() {
 #[test]
 fn a_copy_of_a_shared_variable_stays_in_front_of_a_call() {
     let source = output(include_bytes!("fixtures/combined_copy_before_the_closure.luaubc"));
-    assert!(source.contains("local v2 = v\nlocal list = { next(), v2, v2 }\n") && source.ends_with("print(#list)"), "{source}");
+    assert!(source.contains("local v = result\nlocal list = { next(), v, v }\n") && source.ends_with("print(#list)"), "{source}");
 }
 
 /// -O1 -g0. Behind the loop only the variable of its last turn is closed, and
@@ -198,7 +198,7 @@ fn an_empty_arm_leads_to_the_return_behind_it() {
 fn a_return_reads_what_its_test_stored() {
     let source = output(include_bytes!("fixtures/combined_return_of_a_kept_choice.luaubc"));
     assert_eq!(source.matches("second()").count(), 1, "{source}");
-    assert!(source.contains("\t\t\tif v then\n\t\t\t\treturn v\n"), "{source}");
+    assert!(source.contains("\t\t\tif result then\n\t\t\t\treturn result\n"), "{source}");
 }
 
 /// -O2 -g1. The first argument was copied in front of the call that changes it.

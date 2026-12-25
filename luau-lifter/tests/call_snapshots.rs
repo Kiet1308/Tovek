@@ -21,12 +21,12 @@ fn source(bytes: &[u8], libraries: Libraries) -> String {
 }
 
 /// The callee is a library function, which nobody sees read before or after
-/// the argument.
+/// the argument. That is in a register below the call: a variable.
 #[test]
-fn an_argument_that_changes_a_capture_goes_into_its_call() {
+fn an_argument_that_changes_a_capture_is_a_variable() {
     for libraries in [Libraries::Compatibility, Libraries::Replaceable, Libraries::Standard] {
         let source = source(PREFIX, libraries);
-        assert!(source.contains("return math.max(fn(), 2), fn\n"), "{source}");
+        assert!(source.contains("\tlocal result = fn()\n\treturn math.max(result, 2), fn\n"), "{source}");
     }
 }
 
