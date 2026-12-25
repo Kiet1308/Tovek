@@ -38,6 +38,14 @@ class LibraryTableTests(unittest.TestCase):
             self.assertEqual([(library, path.read_text()) for library, path in found],
                              [("Shelf 1.0 (me/shelf, MIT)", "return 1"), ("shelf 2.0 (me/shelf, MIT)", "return 2")])
 
+    def test_the_folder_of_the_sources_may_be_a_relative_one(self):
+        here = pathlib.Path.cwd()
+        with tempfile.TemporaryDirectory(dir=here) as directory:
+            archive = packed(pathlib.Path(directory), {"src/init.luau": "return 1"})
+            shelf = {"name": "Shelf", "lineage": "me/shelf", "license": {"spdx": "MIT"}, "production_root": "src", "archive": archive}
+            found = sources({"sources": [], "repositories": [shelf]}, pathlib.Path(directory).relative_to(here))
+            self.assertEqual([library for library, _ in found], ["Shelf (me/shelf, MIT)"])
+
     def test_a_module_of_another_library_has_its_own_home_and_licence(self):
         with tempfile.TemporaryDirectory() as directory:
             vendor = pathlib.Path(directory)

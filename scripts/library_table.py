@@ -73,6 +73,7 @@ def called(repository):
 
 def sources(manifest, vendor):
     """The library and the path of every source."""
+    vendor = vendor.resolve()
     checkout({**manifest, "repositories": [entry for entry in manifest["repositories"] if "commit" in entry]}, vendor, fetch=True)
     for repository in manifest["repositories"]:
         pinned = "commit" in repository
