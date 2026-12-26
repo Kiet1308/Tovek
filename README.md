@@ -5,9 +5,9 @@
 
 **A high-readability, high-performance Luau decompiler.** **Tovek V3**
 
-[![Tovek V3 Beta: watch the film](docs/changelog/v3-beta/og.jpg)](https://kiet1308.github.io/Tovek/changelog/v3-beta/)
+[![Read any Roblox script. A shore at sunrise, and in the wet sand lines of code written in light](docs/assets/home/og.jpg)](https://kiet1308.github.io/Tovek/)
 
-[**Download V3 for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3.0) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3 Beta](https://kiet1308.github.io/Tovek/changelog/v3-beta/) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
+[**Download V3 for Windows, Linux or macOS**](https://github.com/Kiet1308/Tovek/releases/tag/v3.0) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [What’s new in V3](https://kiet1308.github.io/Tovek/changelog/v3/) · [Watch the film](https://kiet1308.github.io/Tovek/changelog/v3/#film) · [DIX, the decompiler index](https://kiet1308.github.io/Tovek/dix/) · [All release notes](https://kiet1308.github.io/Tovek/changelog.html)
 
 Builds are published for Windows x86_64, Linux x86_64, Linux aarch64 and macOS on Apple silicon. Each package holds the two programs, `luau-lifter` (CLI) and `web-server` (local HTTP server), plus the licence; the executor client scripts live in this repository. The release tag is `v3.0`; Rust package versions are `3.0.0`.
 
@@ -19,10 +19,9 @@ decompilers hand you a wall of `v1, v2, v3 …` and inlined compiler noise, Tove
 reconstructs names, methods, control flow and idioms so the result reads close to the
 source a human would have written — without sacrificing correctness.
 
-AI features are disabled. The current decompiler uses deterministic rules and
-does not load or download models or call AI services. AI is not part of this release. Model weights and model caches
-stay local and must not be committed or uploaded to GitHub, including release
-assets, workflow artifacts or Git LFS.
+There is no AI in Tovek. It follows fixed rules, loads no models and calls no AI
+services. Model weights and model caches must not be committed or uploaded to GitHub,
+including release assets, workflow artifacts or Git LFS.
 
 ---
 
@@ -32,29 +31,33 @@ One engine for every function. The Beta gave about a tenth of the functions, and
 every script compiled with full debug info, to the engine of V2; that one is gone, and so
 is the lifter for Lua 5.1.
 
-- None of 46,491 real scripts is refused, as with the Beta. In 9,000
-  of them 12,723 calls are back where the compiler had copied a function, from 12,525.
-- Calls come back in stripped scripts too: a small function that nothing uses any more is one
+- None of 46,504 real scripts is refused, as with the Beta (13 of them hold only an error
+  message of Roblox's compiler). In 9,000 of them 12,723 calls are back where the compiler
+  had copied a function, from 12,525.
+- Decompiling alone, on one thread, is 5 times as fast as with the Beta and 12 times as fast as with
+  V2.7. On a Core Ultra 9 285K with 24 threads, 46,504 scripts that are in memory take 11 s,
+  and 1 s once their sources are there.
+- More calls come back in stripped scripts: a small function that nothing uses anymore is one
   that Luau copied.
-- A short loop that `-O2` wrote out is a loop again: `for i = 0, 3 do buffer.writef32(buf, i * 4, list[i + 1]) end`.
+- More of the short loops that `-O2` wrote out are loops again: `for i = 0, 3 do buffer.writef32(buf, i * 4, list[i + 1]) end`.
 - Classes, private members and `export` of Luau 0.751 are printed as such.
 - Two kinds of scripts the Beta refused are read: those whose calls the VM had rewritten while
   they ran (`CMPPROTO`), and those whose blocks somebody put in another order.
 - A function flattened into a state machine is printed in the order it runs. A branch behind a
   test the code answers itself is left out; if it did anything, a comment says what.
-- Functions that no code creates any more, because Luau dropped the branch around them, are
+- Functions that no code creates anymore, because Luau dropped the branch around them, are
   printed too.
 - The scripts of a game name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)`
   if only `Turret.lua` of the game has that method (`--no-game-names`). A dump may hold several games.
 - Functions that are the same as in a public library, such as Promise, React or Trove, take the
   names their author gave them, and a line at the top says so (`--no-library-names`). The website
   does it too.
-- Parameters are called `self`, or after the field they are stored in, more often; counters,
-  sums, last values and lists have names of their own. What a script waits for is called after what
+- Parameters are called `self`, or after the field they are stored in, more often, and
+  more counters, sums, last values and lists have names of their own. What a script waits for is called after what
   the event gives: `dt = RunService.Heartbeat:Wait()`.
 - A variable whose type the bytecode recorded for native code says it where nothing else does:
   `local size: vector = p.size`.
-- A function says the types of its parameters and results where its code leaves only one:
+- A function says the types of its parameters too, and more results, where its code leaves only one:
   `function Turret:FindPlayer(p): Player?`.
 - Constants read as somebody writes them: `Price = 2_500_000`, `Chance = 1 / 4500`, `Vector3.zero`.
 - Scripts are read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64, with
@@ -62,7 +65,7 @@ is the lifter for Lua 5.1.
 - A folder run reads and writes files beside the decompiling, on threads of their own. No source is
   left in part by a full disk or by Ctrl+C.
 - `return a < b`, `x = if a then b else c`, `` `{a}: {b}` `` and `t.x, t.y = f()` where the Beta wrote
-  statements, temporaries or `:format`; no parentheses around library calls.
+  statements, temporaries or `:format`; no needless parentheses around library calls.
 - Local variables stand where the author had them, as far as registers and lines tell: a step stays a
   step, `x = x or 5` an assignment, `local x, z = p.X, p.Z` one statement and
   `expect(...).to.be.ok()` a chain, also over several lines. 87 % of the functions
@@ -74,7 +77,7 @@ is the lifter for Lua 5.1.
   `createVector` at the top.
 - An output that is compiled again at the levels of its input makes a new function or one
   object where the bytecode does, and tables of the same size, so `==` and `pairs` agree.
-- The decompiler on the website is 1.7 MB, from 6.6 MB.
+- The decompiler on the website is 1.8 MB, from 6.6 MB.
 - `--engine`, `--no-synth-helpers` and `--synthesize-arithmetic-loops` are accepted and do
   nothing. `--emit-binding-provenance` writes schema 2.
 
@@ -88,7 +91,7 @@ is the lifter for Lua 5.1.
 | Scripts it cannot decompile, of 46,504 from 13 games | 75 | **0** |
 | Rebuilt helper calls in those scripts | 56,263 | **74,843** |
 | Test programs that still behave the same, of 1,555 | 1,527 | **1,555** |
-| [DIX](https://kiet1308.github.io/Tovek/dix/), out of 100 | 77.4 | **89.4** |
+| [DIX](https://kiet1308.github.io/Tovek/dix/), out of 100 | 77.3 | **89.4** |
 
 V3 Beta has a new core. It reads a whole function first (facts, then one
 intermediate form), plans how the source should look, verifies that plan against
@@ -278,9 +281,9 @@ files. Only a run that is killed may leave a few new files in part. The next run
 
 On Windows most of that waiting is for Microsoft Defender. It looks at every script the
 first time somebody reads it, and at every source that is written, and needs some 5 ms of
-processor time for each, as much as Tovek for 25 scripts. On 24 threads a first run over
-46,504 scripts takes 12 s, but 3 s where Defender does not look. Once the sources are there,
-a run over them takes 1 s. If you trust your dumps, keep them and the output in a folder
+processor time for each, as much as Tovek for 25 scripts. On 24 threads 46,504 scripts that
+are in memory take 11 s when all sources are new, but 3 s where Defender does not look. Once
+the sources are there, a run over them takes 1 s. If you trust your dumps, keep them and the output in a folder
 that Defender leaves out (`Add-MpPreference -ExclusionPath D:\dumps` in a PowerShell run as
 administrator), or on a Dev Drive, where it looks at files later. Tovek never changes such
 settings.
@@ -435,7 +438,7 @@ them, and a line at the top says so and names the functions that are not the sam
 author's `v` or `t` is `item` or `list` where Tovek can tell what it is:
 
 ```lua
--- 41 of 44 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemove
+-- 17 of 20 functions are the same as in trove 1.8.0 (Sleitnick/RbxUtil, MIT) and take their names from there; others: new, Clean, _findAndRemoveFromObjects
 ```
 
 Nothing but names and that line depends on it, and nothing is loaded: the table is in
@@ -549,14 +552,14 @@ Prebuilt binaries are attached to each [release](https://github.com/Kiet1308/Tov
 They are built by `scripts/pgo_build.py`, which takes the same arguments as `cargo build` and lays the
 code out for what the test fixtures use most: about 4% faster, and twice as long to build.
 
-### Worker: build và cấu hình xác thực
+### Worker: build and authentication
 
-Worker cần `worker-build 0.8.7` và chế độ `--panic-unwind` để lỗi của một script
-không dừng cả batch. Phiên bản công cụ này gọi `cargo +nightly` khi build lại
-std. Kênh nightly mới nhất đã bỏ những feature workspace còn dùng, và rustup không cho đặt tên
-`nightly` cho toolchain tự tạo, nên CI dùng một shim `cargo` nhỏ để chuyển
-`+nightly` sang toolchain đã ghim (job `worker` trong `.github/workflows/ci.yaml`).
-Khi build cục bộ trong shell POSIX, làm tương tự:
+The Worker needs `worker-build 0.8.7` and `--panic-unwind`, so that an error in one script
+does not end the whole batch. This version of the tool calls `cargo +nightly` to build std
+again. The newest nightly has dropped features the workspace still uses, and rustup does not
+allow the name `nightly` for a toolchain of one's own, so CI uses a small `cargo` shim that
+turns `+nightly` into the pinned toolchain (job `worker` in `.github/workflows/ci.yaml`). Do
+the same for a local build in a POSIX shell:
 
 ```sh
 rustup toolchain install nightly-2026-06-15 --component rust-src --target wasm32-unknown-unknown
@@ -573,11 +576,11 @@ cd luau-worker
 worker-build --release --panic-unwind --no-opt
 ```
 
-Trên Windows, sau khi cài toolchain và `worker-build` đúng phiên bản ở trên,
-chạy từ thư mục gốc trong PowerShell. Script chỉ đổi môi trường trong lúc
-build Worker. Bản nightly đã ghim gặp lỗi liên kết wasm với cả LTO và
-ThinLTO trên Windows, nên script dùng 16 đơn vị biên dịch và tắt LTO riêng
-cho Worker. Cấu hình release native được giữ nguyên.
+On Windows, once the toolchain and the `worker-build` version above are installed, run this in
+PowerShell from the root folder. The script changes the environment only while it builds the
+Worker. The pinned nightly cannot link wasm on Windows with LTO or ThinLTO, so the script uses
+16 codegen units and turns LTO off, for the Worker only. The native release profile stays as
+it is.
 
 ```powershell
 ./scripts/build_worker_windows.ps1
@@ -585,90 +588,92 @@ npm install --prefix target/worker-runtime --no-audit --no-fund miniflare@5.2026
 node scripts/check_worker_runtime.mjs target/worker-bundle target/worker-runtime
 ```
 
-Không dùng bản WASM mặc định `panic=abort`; source Worker sẽ từ chối build cấu
-hình này. `--no-opt` giữ nguyên exception handling; profile Worker cũng giữ
-metadata mà wasm-bindgen cần. Kiểm tra runtime cục bộ từ thư mục gốc:
+Do not use the default WASM build with `panic=abort`: the Worker's source refuses to compile
+that way. `--no-opt` keeps exception handling as it is, and the Worker's profile keeps the
+metadata wasm-bindgen needs. To check the runtime here, from the root folder:
 
 ```sh
 npm install --prefix out/worker-runtime --no-audit --no-fund miniflare@5.20260925.0-alpha
 node scripts/check_worker_runtime.mjs luau-worker/build out/worker-runtime
 ```
 
-Các endpoint đọc `AUTH_SECRET` từ Worker secret binding. Trước khi triển khai,
-dùng `wrangler secret put AUTH_SECRET` trong `luau-worker` và nhập một giá trị
-mới; không tái sử dụng khóa từng được commit. Thiếu binding trả HTTP 503, sai
-khóa trả HTTP 403. Khóa cũ vẫn tồn tại trong lịch sử Git cho tới khi quản trị
-viên xử lý; xóa literal khỏi source không tự xoay khóa trên deployment đang chạy.
+The endpoints read `AUTH_SECRET` from the Worker's secret binding. Before you deploy, run
+`wrangler secret put AUTH_SECRET` in `luau-worker` and enter a new value; never use a key again
+that was once committed. Without the binding the answer is HTTP 503, with a wrong key HTTP 403.
+The old key stays in the Git history until an administrator deals with it; deleting it from the
+source does not change the key of a deployment that is running.
 
-### Kiểm thử hồi quy của đợt deep review
+### Regression tests of the deep review
 
-`scripts/check_deep_review.py` biên dịch fixture bằng Luau 0.736, chạy bytecode
-gốc bằng VM, decompile, biên dịch lại và so sánh hành vi, với cả ba mức tối ưu.
-Chương trình thay hàm thư viện được decompile với `--preserve-builtin-arity`.
-`--cross-optimization` biên dịch output ở mức khác với input: ở đó output phải làm
-như input hoặc như chính source ở mức ấy; ngoại lệ đã xem xét nằm trong
-`docs/failure_fixtures/deep_review_cross_level_limits.json`. Kết quả được sinh vào
-`--work`, kèm bytecode và `result.json` từng ca.
+`scripts/check_deep_review.py` compiles the fixtures with Luau 0.736, runs the original
+bytecode in the VM, decompiles it, compiles the result again and compares what the two do, at
+all three optimization levels. Programs that replace library functions are decompiled with
+`--preserve-builtin-arity`. `--cross-optimization` compiles the output at another level than the
+input: there it has to do what the input does, or what the source itself does at that level; the
+exceptions that were looked into are in
+`docs/failure_fixtures/deep_review_cross_level_limits.json`. The results go to `--work`, with
+the bytecode and a `result.json` for each case.
 
-`scripts/semantic_roundtrip.py` chạy mọi chương trình trong
-`docs/failure_fixtures/semantic_roundtrip` trước và sau khi decompile, ở bytecode v9
-hoặc v14 (`--bytecode-version`) và mọi mức debug (`--debug-level`).
+`scripts/semantic_roundtrip.py` runs every program in
+`docs/failure_fixtures/semantic_roundtrip` before and after decompiling, with bytecode v9 or v14
+(`--bytecode-version`) and at every debug level (`--debug-level`).
 
 ```sh
 python scripts/check_deep_review.py --compiler /path/to/luau-compile --vm /path/to/benchmark-vm --lifter target/release/luau-lifter --work out/deep-review
 ```
 
-### Fuzz có kiểu, đối chiếu với chính bytecode
+### Typed fuzzing against the bytecode itself
 
-`scripts/fuzz_roundtrip.py` sinh chương trình ngẫu nhiên từ một grammar có kiểu,
-với các nhóm tính năng lấy từ những lớp lỗi các đợt review đã tìm (capture bị
-ghi giữa các toán hạng, metamethod, method call, nhiều giá trị trả về, constructor
-với key `±0` và `nil`, so sánh NaN, vòng lặp với `break`/`continue`, closure trong
-vòng lặp, helper cạnh bản sao inline, thư viện bị che, `debug.info`, áp lực
-register). Hai nhóm `capture-factory` và `recursive-arm` rút từ luồng ngẫu nhiên
-riêng, nên seed không rút chúng vẫn sinh đúng chương trình cũ: closure gán đè lên
-biến đang giữ chính giá trị nó capture (qua factory mà -O2 inline, hoặc làm đối
-số gọi ở mọi mức tối ưu), và hàm đệ quy cục bộ trong một nhánh của phép chọn giá
-trị. Năm nhóm de-inline rút từ luồng thứ ba theo cùng cách, mỗi nhóm một helper mà
--O2 thật sự inline cạnh code có dạng bản sao của nó: `written-param` (tham số bị
-ghi, bản sao ghi vào biến của caller còn được đọc sau `if`, quanh vòng lặp hay
-trong điều kiện `while`), `returned-cell` (trả về biến ngoài cho câu lệnh đọc
-trạng thái khác trước), `error-level` (`error(msg, level)` trong `pcall`),
-`closure-identity` (so sánh `==` closure tạo trong vòng lặp; seed có nhóm này
-được biên dịch lại cùng phía -O1 với bytecode, vì DUPCLOSURE chỉ có từ -O1) và
-`service-handle` (handle GetService/require qua stub toàn cục). Tham chiếu là
-bytecode đã biên dịch, chạy trên benchmark VM; output
-được biên dịch lại ở một mức ngẫu nhiên và chạy cùng driver. Bytecode -O0 được
-biên dịch lại ở -O0 khi chính chương trình in khác nhau giữa -O0 và mức đã rút
-(từ -O1 Luau đọc local truyền vào builtin lúc gọi, nên một đối số sau ghi local
-đó chỉ thấy ở -O1); dòng kết quả ghi `source_differs`. `--mutate` sửa
-bytecode theo cách chỉ chunk tự tạo mới có (string không phải identifier, NaN
-payload): decompiler phải từ chối hoặc giữ nguyên hành vi. Grammar tránh những
-gì chính Luau làm khác nhau giữa các mức tối ưu (từ -O1 POWK tính `^ 0.5` bằng
-`sqrt`; ở -O2 vòng `for i = -0, 1` được unroll và bắt đầu từ `0`; inliner -O2 bỏ
-frame; DUPCLOSURE chỉ dùng chung closure từ -O1, nên mọi hàm in ra là `fn`) và
-những gì phụ thuộc layout bảng (thứ tự `pairs`, `#` khi có lỗ `nil`, dấu của key
-`0` trên slot đang giữ `nil`). Địa chỉ heap mà một chunk bị sửa in ra (string
-`"function"` bị đổi tên) được so như một token. CI chạy 80 seed cố định mỗi lần push.
-Đây cũng là nguồn chương trình sinh của DIX (`scripts/dix.py`), nên bộ sinh giữ nguyên.
+`scripts/fuzz_roundtrip.py` makes random programs from a typed grammar. Its groups of features
+come from the kinds of faults the reviews had found: captures written between operands,
+metamethods, method calls, several return values, constructors with the keys `±0` and `nil`,
+comparisons with NaN, loops with `break`/`continue`, closures inside loops, helpers beside an
+inlined copy of themselves, shadowed libraries, `debug.info`, register pressure. The groups
+`capture-factory` and `recursive-arm` draw from a random stream of their own, so a seed without
+them still gives the program it always gave: a closure stored over the variable that holds the
+very value it captures (through a factory -O2 inlines, or as an argument of a call at any
+level), and a recursive local function inside one arm of a choice between values. The five
+groups for calls the compiler copied draw from a third stream in the same way. Each has a helper
+that -O2 really inlines, beside code that looks like a copy of it: `written-param` (a parameter
+that is written; the copy writes to a variable of the caller that is still read after the `if`,
+around a loop or in the condition of a `while`), `returned-cell` (gives an outer variable to a
+statement that reads other state first), `error-level` (`error(msg, level)` inside `pcall`),
+`closure-identity` (compares closures made in a loop with `==`; a seed with this group is
+compiled again on the same side of -O1 as its bytecode, because DUPCLOSURE exists only from -O1
+on) and `service-handle` (a handle from GetService/require through a global stub). The reference
+is the compiled bytecode, run in the benchmark VM; the output is compiled again at a random
+level and run with the same driver. Bytecode of -O0 is compiled again at -O0 when the program
+itself prints something else at -O0 than at the level that was drawn (from -O1 on Luau reads a
+local passed to a builtin at the moment of the call, so an argument after it that writes this
+local shows only at -O1); the line of the result then says `source_differs`. `--mutate` changes
+the bytecode in ways only a chunk made by hand has (strings that are no identifiers, NaN
+payloads): the decompiler has to refuse it or keep what it does. The grammar stays away from what
+Luau itself does differently at different levels (from -O1 on POWK computes `^ 0.5` with `sqrt`;
+at -O2 the loop `for i = -0, 1` is unrolled and starts at `0`; the inliner of -O2 drops frames;
+closures are shared by DUPCLOSURE only from -O1 on, so every function is printed as `fn`) and
+from what depends on the layout of a table (the order of `pairs`, `#` with `nil` holes, the sign
+of the key `0` in a slot that holds `nil`). A heap address that a changed chunk prints (the
+string `"function"` under another name) is compared as one token. CI runs 80 fixed seeds on every
+push. DIX (`scripts/dix.py`) takes its generated programs from here as well, so the generator
+stays as it is.
 
 ```sh
 python scripts/fuzz_roundtrip.py --compiler /path/to/luau-compile --vm /path/to/benchmark-vm --lifter target/release/luau-lifter --seeds 500 --mutate --reduce --work out/fuzz --report out/fuzz.json
 ```
 
-### Fuzz trong Roblox giả
+### Fuzzing in a pretend Roblox
 
-`scripts/mock_world` chạy bytecode gốc và source đã decompile trong cùng một thế giới
-giả: mọi global, member và kết quả mà script không tự tạo là một vật giả mang tên
-đường đi tới nó (`game:GetService()@1.LocalPlayer@5`). Hai bên phải khớp từng sự kiện
-theo thứ tự: lời gọi ra ngoài, phép ghi, lỗi, giá trị trả về. Nhờ vậy chương trình
-không cần tự in kết quả, và một lời gọi bị bỏ, gọi nhầm hàm hay đổi thứ tự đều lộ ra.
-Hàm mà script đưa ra ngoài (`:Connect(...)`, `task.spawn`, bảng trả về) được gọi lại
-với đối số giả; hạt giống của thế giới giả đổi một số giá trị thành chuỗi, số hay `nil`
-để đi vào nhiều nhánh.
+`scripts/mock_world` runs the original bytecode and the decompiled source in the same pretend
+world: every global, member and result the script does not make itself is an object named after
+the way that leads to it (`game:GetService()@1.LocalPlayer@5`). The two sides have to agree on
+every event in its order: calls to the outside, writes, errors, returned values. So a program
+does not have to print its results, and a call that is missing, goes to the wrong function or
+comes in another order always shows. Functions the script hands out (`:Connect(...)`,
+`task.spawn`, returned tables) are called back with pretend arguments; the seed of the world
+turns some values into strings, numbers or `nil`, to get into many branches.
 
-`scripts/mock_sources.py` chạy mã nguồn thư viện (báo cáo của
-`public_source_roundtrip.py`) hoặc mọi file bytecode dưới một thư mục theo cách đó.
+`scripts/mock_sources.py` does this with the source of libraries (the report of
+`public_source_roundtrip.py`) or with every bytecode file under a folder.
 
 ```sh
 cmake -S scripts/mock_world -B out/mock-world -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
@@ -676,16 +681,17 @@ cmake --build out/mock-world --target mock-world --parallel 4
 python scripts/mock_sources.py --mock out/mock-world/mock-world --lifter target/release/luau-lifter --key 203 --work out/mock --bytecode DIR
 ```
 
-### Chương trình không ai viết
+### Programs nobody wrote
 
-`scripts/program_fuzz.py` là fuzzer chính. Mỗi seed là một chương trình, thuộc một trong
-ba loại: nhiều tính năng gặp nhau, vài biến bị ghi đi ghi lại, và hàm nhỏ mà -O2 chép vào
-chỗ gọi. Mỗi seed chọn vài tính năng làm chủ đề và bỏ hẳn vài tính năng khác. Chương trình
-chạy với thư viện thật (NaN, -0, buffer, vector, coroutine, metamethod), và
-`scripts/program_fuzz/runner.cpp` so mọi giá trị được ghi, trả về hay ném ra giữa bytecode
-và output, ở mức tối ưu của đầu vào và ở vài mức khác. Mọi việc chạy theo lô trong một tiến
-trình: khoảng 1.500 chương trình mỗi phút với bốn luồng. Ca lỗi được rút gọn trên cây của
-chương trình và giữ trong `--work`. Workflow `Nightly fuzz` chạy một dải seed mới mỗi đêm.
+`scripts/program_fuzz.py` is the main fuzzer. Each seed is one program of one of three kinds:
+many features that meet, a few variables that are written again and again, and small functions
+-O2 copies to where they are called. Each seed takes a few features as its theme and leaves a few
+others out. The programs run with the real libraries (NaN, -0, buffer, vector, coroutine,
+metamethods), and `scripts/program_fuzz/runner.cpp` compares every value that is written, returned
+or thrown between the bytecode and the output, at the optimization level of the input and at some
+others. Everything runs in batches inside one process: about 1,500 programs a minute with four
+threads. A case that fails is made smaller on the tree of the program and kept in `--work`. The
+workflow `Nightly fuzz` runs a new range of seeds every night.
 
 ```sh
 cmake -S scripts/program_fuzz -B out/program-fuzz -DCMAKE_BUILD_TYPE=Release -DLUAU_SOURCE_DIR=/path/to/luau
@@ -693,13 +699,14 @@ cmake --build out/program-fuzz --target program-fuzz --parallel 4
 python scripts/program_fuzz.py --lifter target/release/luau-lifter --runner out/program-fuzz/program-fuzz --start 1000 --seeds 2000 --work out/fuzz
 ```
 
-`--flags 1` bật mọi flag của Luau (bytecode mới nhất), `--wide 10` sinh toàn chương trình lớn,
-`--crowded` sinh hàm gần hết chỗ của Luau: 255 thanh ghi, hay 200 biến mà nhiều biến đã hết
-phạm vi. Ở đó output cần khối `do` của riêng nó, và một thanh ghi đếm thiếu là hỏng cả script.
+`--flags 1` turns on all flags of Luau (the newest bytecode), `--wide 10` makes only large
+programs, and `--crowded` makes functions that nearly use up what Luau has: 255 registers, or 200
+variables, many of them out of scope already. There the output needs `do` blocks of its own, and
+one register counted short breaks the whole script.
 
-Manifest phân tích batch dùng `corpus_hash_algorithm: ordered-content-sha256-v2`:
-băm đường dẫn theo thứ tự cùng SHA-256 của chính dữ liệu mỗi worker đã đọc.
-Giá trị này khác thuật toán corpus cũ; chỉ so sánh hash khi cùng tên thuật toán.
+The manifest of a batch analysis uses `corpus_hash_algorithm: ordered-content-sha256-v2`: the
+paths in their order, together with the SHA-256 of the very data each worker has read. It is not
+the value of the old corpus algorithm; compare hashes only under the same name of the algorithm.
 
 ---
 

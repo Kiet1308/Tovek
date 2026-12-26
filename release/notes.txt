@@ -1,25 +1,28 @@
-Tovek V3 has one engine for every function. The Beta gave about a tenth of the functions, and every script compiled with full debug info, to the engine of V2. That one is gone, and so is the lifter for Lua 5.1.
+Tovek is a free decompiler for Luau, the language of Roblox: bytecode in, source out.
 
-[Try it in your browser](https://kiet1308.github.io/Tovek/) · [All releases](https://kiet1308.github.io/Tovek/changelog.html) · [Discord](https://discord.gg/phY6VUDSF7)
+V3 has one engine for every function. The Beta gave about a tenth of the functions, and every script compiled with full debug info, to the engine of V2. That one is gone, and so is the lifter for Lua 5.1.
+
+[What is new in V3, in pictures](https://kiet1308.github.io/Tovek/changelog/v3/) · [Try it in your browser](https://kiet1308.github.io/Tovek/) · [All releases](https://kiet1308.github.io/Tovek/changelog.html) · [Discord](https://discord.gg/phY6VUDSF7)
 
 ## What changed since V3 Beta
 
-- None of 46,491 real scripts is refused, as before. In 9,000 of them 12,723 calls are back where the compiler had copied a function; the Beta brought back 12,525. Each still has its comment, because a hook on the function does not catch that place.
-- Calls come back in stripped scripts too: a small function that nothing uses any more is one that Luau copied.
-- A short loop that `-O2` wrote out is a loop again.
+- None of 46,504 real scripts is refused, as before. In 9,000 of them 12,723 calls are back where the compiler had copied a function; the Beta brought back 12,525. Each still has its comment, because a hook on the function does not catch that place.
+- Decompiling alone, on one thread, is 5 times as fast as with V3 Beta and 12 times as fast as with V2.7. On a Core Ultra 9 285K with 24 threads, 46,504 scripts that are in memory take 11 seconds, and 1 second once their sources are there.
+- More calls come back in stripped scripts: a small function that nothing uses anymore is one that Luau copied.
+- More of the short loops that `-O2` wrote out are loops again.
 - Classes, private members and `export` of Luau 0.751 are printed as such. In Luau they are still behind flags.
 - Two kinds of scripts the Beta refused are read: those whose calls the VM had rewritten while they ran (`CMPPROTO`), and those whose blocks somebody put in another order.
 - A function flattened into a state machine is printed in the order it runs. A branch behind a test the code answers itself is left out; if it did anything, a comment says what.
-- Functions that no code creates any more, because the compiler dropped the branch around them, are printed too.
+- Functions that no code creates anymore, because the compiler dropped the branch around them, are printed too.
 - Local variables stand where the author had them, as far as registers and line numbers tell: `local Trove = require(...)` above `Trove.new()`, `x = x or 5` as an assignment, `local x, z = p.X, p.Z` as one statement. A chain over several lines, `expect(...).to.be.ok()`, stays one.
 - The scripts of a game name each other's objects: `object:AimAt(point)` is `turret:AimAt(point)` if only `Turret.lua` has that method. A folder may hold several games; they are told apart by the folders of their services. `--no-game-names` turns it off.
 - Functions that are the same as in a public library, such as Promise, React or Trove, take the names their author gave them. A line at the top of the script says so. An author's `v` or `t` gives way to `item` or `list` where Tovek can tell what it is. `--no-library-names` turns it off. The website does it too.
-- More parameters are called `self`, or after the field they are stored in. Counters, sums and lists have names of their own. What is kept from one call to the next is the last one (`lastAnim`), a copy that is only compared later is this one (`thisCount`), and one that outlives a new value is the previous one.
+- More parameters are called `self`, or after the field they are stored in. More counters, sums and lists have names of their own. What is kept from one call to the next is the last one (`lastAnim`), a copy that is only compared later is this one (`thisCount`), and one that outlives a new value is the previous one.
 - What a script waits for is called after what the event gives: `dt = RunService.Heartbeat:Wait()`.
 - A variable whose type the bytecode recorded for native code says it where nothing else does: `local size: vector = p.size`.
-- A function says the types of its parameters and results where its code leaves only one: `function Turret:FindPlayer(p): Player?`.
+- A function says the types of its parameters too, and more results, where its code leaves only one: `function Turret:FindPlayer(p): Player?`.
 - Constants read as somebody writes them: `Price = 2_500_000`, `Chance = 1 / 4500`, `Vector3.zero`.
-- The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no parentheses around them any more.
+- The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no needless parentheses around them.
 - In bytecode that is not Roblox's, a folded vector stands where it is used, not in a `createVector` at the top of the script.
 - Compiled again at the levels of its input, the output makes a new function or one object where the script did, and tables of the same size. So `==` between functions and the order of `pairs` agree.
 - A function that nearly fills the 200 variables or 255 registers Luau has gets blocks of its own, counted as Luau gives registers out. If there is no room for any text it is refused, never written wrong.
@@ -29,7 +32,7 @@ Tovek V3 has one engine for every function. The Beta gave about a tenth of the f
 - A script is read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64. What is in the file decides, not its name. Bytecode version 3 is read as well.
 - A script that the key does not fit is read with the one it tells itself. A folder run says how many were.
 - A folder without any script, one with nothing but comments in its files, and a file with source text in it end with exit code 1 and a message that says so.
-- A folder run reads and writes files on threads of their own, beside those that decompile (`-t N`). A source is written whole or not at all, and Ctrl+C ends a run between two files, on Linux and macOS as well.
+- A folder run reads and writes files on threads of their own, beside those that decompile (`-t N`). A full disk or Ctrl+C leaves no source written in part, on Linux and macOS as well.
 - The output folder may be a junction, a mapped drive or a short name. No file is ever written through a link inside of it.
 
 ## For programs that use Tovek
