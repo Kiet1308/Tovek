@@ -4,8 +4,8 @@ DIX (Decompiler Intelligence Index) gives every Luau decompiler one number from 
 decompiler reads bytecode and writes source; DIX runs that source, compares it with the original,
 and asks how much of the original a reader gets back.
 
-[See the board](https://kiet1308.github.io/Tovek/dix/) (it shows version 1 until the first round of
-version 2 is held). The scorer is `scripts/dix.py`. Everything that makes a score is in this repository, and `scores.json` keeps the result of every single case.
+[See the board](https://kiet1308.github.io/Tovek/dix/) (it shows index 1.1 and, until the first
+round of version 2 is held, a trial of it that is no ranking). The scorer is `scripts/dix.py`. Everything that makes a score is in this repository, and `scores.json` keeps the result of every single case.
 
 **Who runs this.** DIX is kept by the author of Tovek, and Tovek is one of the tools it ranks. The
 section [Fair play](#fair-play) says what that means and what is done about it.

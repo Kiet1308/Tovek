@@ -23,7 +23,7 @@
 <a class="skip" href="#board">Skip to the board</a>
 <header class="bar">
   <a class="mark" href="../index.html" aria-label="Tovek home"><svg viewBox="0 0 36 34" aria-hidden="true"><path d="M4 1.5h28A2.5 2.5 0 0 1 34.5 4v5.5A2.5 2.5 0 0 1 32 12h-7.5v12.5h-13V12H4a2.5 2.5 0 0 1-2.5-2.5V4A2.5 2.5 0 0 1 4 1.5z"/><path class="b" d="M12 27.5h3.2v3.2H12zM16.8 28.8h2.6v2.6h-2.6zM21.2 27.5h3v3h-3z"/></svg><span>TOVEK</span></a>
-  <nav aria-label="On this page"><a href="#board">Board</a><a href="#ten">Scoring</a><a href="#history">History</a><a href="#limits">Limits</a><a href="#run">Run it</a></nav>
+  <nav aria-label="On this page"><a href="#board">Board</a><a href="#dix2">DIX 2</a><a href="#ten">Scoring</a><a href="#history">History</a><a href="#limits">Limits</a><a href="#run">Run it</a></nav>
   <a class="btn s" href="../changelog/v3/">Tovek V3</a>
 </header>
 <main>
@@ -36,7 +36,7 @@
       <h1 id="dix-h">DIX</h1>
       <p class="tag">How good is a decompiler, really?</p>
       <p class="lead">DIX is an index for Luau decompilers. Nine evaluations, one number out of 100.</p>
-      <p class="go"><a class="btn" href="#board">See the board</a><button class="btn q motion" type="button" data-to="on">Turn motion on</button><button class="btn q motion" type="button" data-to="off">Turn motion off</button></p>
+      <p class="go"><a class="btn" href="#board">See the board</a><a class="btn q" href="#dix2">DIX 2, first try</a><button class="btn q motion" type="button" data-to="on">Turn motion on</button><button class="btn q motion" type="button" data-to="off">Turn motion off</button></p>
     </div>
     <h2 class="sr">The nine evaluations</h2>
     <ol class="nine">
@@ -94,6 +94,46 @@
       <tr><th scope="row">AnnonyA 0.2.0</th><td>61.4</td><td>55.5</td><td>78.2</td><td>73.0</td><td>95.0</td><td>81.8</td><td>88.6</td><td>5.3</td><td>21.7</td><td>62.3</td></tr>
     </tbody></table></div>
     <p>Web services were asked over the internet, so their speed is not compared here. Medal, the project Tovek grew from, was written for an older bytecode version and cannot read today’s files. With files made for that version it got 27.2 by our first rules, without Inline.</p>
+  </details>
+</section>
+
+<section class="board two" id="dix2" aria-labelledby="dix2-h">
+  <div class="head"><h2 id="dix2-h">DIX 2, first try.</h2><p>The next index asks harder questions. Being right counts half, the shape of the code a quarter, the names of its variables a quarter. One wrong program in a hundred already costs about a quarter of the points for being right.</p></div>
+  <dl class="made">
+    <div><dt>219</dt><dd>files of real programs, each at four levels and with traps added</dd></div>
+    <div><dt>389</dt><dd>programs a machine wrote, new to everybody on the day they were drawn</dd></div>
+    <div><dt>302</dt><dd>open source modules, from repositories younger than 90 days</dd></div>
+  </dl>
+  <ol class="rows" style="--n:9">
+    <li class="src" style="--r:0"><span class="nm"><b>The source itself</b><small>full marks</small></span><span class="b" style="--v:80.8"><i></i></span><output>80.8</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  100&#10;Names  100"><s style="--v:61.7"></s><s style="--v:100.0"></s><s style="--v:100.0"></s></span></li>
+    <li class="me" style="--r:1"><span class="nm"><a href="https://github.com/Kiet1308/Tovek">Tovek V3</a><small>runs on your PC</small></span><span class="b" style="--v:62.4"><i></i></span><output>62.4</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  96.2&#10;Names  30.0"><s style="--v:61.7"></s><s style="--v:96.2"></s><s style="--v:30.0"></s></span></li>
+    <li class="old" style="--r:2"><span class="nm"><a href="https://github.com/Kiet1308/Tovek/releases/tag/v3-beta">Tovek V3 Beta</a><small>runs on your PC</small></span><span class="b" style="--v:61.4"><i></i></span><output>61.4</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  94.2&#10;Names  28.2"><s style="--v:61.7"></s><s style="--v:94.2"></s><s style="--v:28.2"></s></span></li>
+    <li class="" style="--r:3"><span class="nm"><a href="https://unlu.ac">unlu 0.5.9</a><small>web service</small></span><span class="b" style="--v:53.3"><i></i></span><output>53.3</output><span class="mini" aria-hidden="true" data-tip="Right  46.3&#10;Shape  93.4&#10;Names  27.3"><s style="--v:46.3"></s><s style="--v:93.4"></s><s style="--v:27.3"></s></span></li>
+    <li class="old" style="--r:4"><span class="nm"><a href="https://github.com/Kiet1308/Tovek/releases/tag/v2.7">Tovek V2.7</a><small>runs on your PC</small></span><span class="b" style="--v:48.2"><i></i></span><output>48.2</output><span class="mini" aria-hidden="true" data-tip="Right  47.0&#10;Shape  80.5&#10;Names  18.4"><s style="--v:47.0"></s><s style="--v:80.5"></s><s style="--v:18.4"></s></span></li>
+    <li class="" style="--r:5"><span class="nm"><a href="https://github.com/Scrensayol/sunberry">Sunberry 0.5.7</a><small>runs on your PC</small></span><span class="b" style="--v:42.8"><i></i></span><output>42.8</output><span class="mini" aria-hidden="true" data-tip="Right  34.5&#10;Shape  87.4&#10;Names  14.9"><s style="--v:34.5"></s><s style="--v:87.4"></s><s style="--v:14.9"></s></span></li>
+    <li class="" style="--r:6"><span class="nm"><a href="https://github.com/taze292/astra-decompiler">Astra 0.7.1</a><small>runs on your PC</small></span><span class="b" style="--v:37.6"><i></i></span><output>37.6</output><span class="mini" aria-hidden="true" data-tip="Right  29.4&#10;Shape  77.6&#10;Names  14.1"><s style="--v:29.4"></s><s style="--v:77.6"></s><s style="--v:14.1"></s></span></li>
+    <li class="" style="--r:7"><span class="nm"><a href="https://github.com/AnnonyA/Luau-decompiler">AnnonyA 0.2.0</a><small>runs on your PC</small></span><span class="b" style="--v:37.4"><i></i></span><output>37.4</output><span class="mini" aria-hidden="true" data-tip="Right  30.9&#10;Shape  71.3&#10;Names  16.7"><s style="--v:30.9"></s><s style="--v:71.3"></s><s style="--v:16.7"></s></span></li>
+    <li class="" style="--r:8"><span class="nm"><a href="https://github.com/SecondNewtonLaw/Fission">Fission 1.0.11</a><small>runs on your PC</small></span><span class="b" style="--v:36.2"><i></i></span><output>36.2</output><span class="mini" aria-hidden="true" data-tip="Right  27.7&#10;Shape  77.8&#10;Names  11.5"><s style="--v:27.7"></s><s style="--v:77.8"></s><s style="--v:11.5"></s></span></li>
+  </ol>
+  <p class="call">The source itself gets 80.8: so few questions cannot prove more. Tovek V3 and its Beta got no program wrong. What sets them apart is shape and names.</p>
+  <div class="trial">
+    <h3>This is a trial, not a ranking</h3>
+    <p>In a real round every tool is frozen before the questions are drawn, and all authors see their results a week before everybody else. Neither was done here. Tovek V3 refused one of these programs on 24 December and was mended, so it had a head start.</p>
+    <p>All 16 mistakes of unlu are the same one: it writes <code>0</code> where the program had <code>-0</code>, and our machine likes that number too much. Without it unlu would stand at 61.0, next to the Beta.</p>
+    <p>Composite, luacid, LuaRust, Oracle and lua.expert have not been asked these questions yet. They come with the first real round. Read <a href="https://github.com/Kiet1308/Tovek/blob/main/docs/dix.md">how DIX 2 works</a>, or <a href="https://github.com/Kiet1308/Tovek/issues">tell us where we are wrong</a>.</p>
+  </div>
+  <details class="table"><summary>All numbers of the trial</summary>
+    <div class="wide"><table><thead><tr><th scope="col">Decompiler</th><th scope="col">Real programs wrong</th><th scope="col">Machine’s programs wrong</th><th scope="col">Modules wrong</th><th scope="col">Right</th><th scope="col">Shape</th><th scope="col">Names</th><th scope="col">DIX 2</th><th scope="col">95% range</th></tr></thead><tbody>
+      <tr class=me><th scope="row">Tovek V3</th><td>0 of 219</td><td>0 of 389</td><td>0 of 302</td><td>61.7</td><td>96.2</td><td>30.0</td><td>62.4</td><td>55.5 to 62.4</td></tr>
+      <tr><th scope="row">Tovek V3 Beta</th><td>0 of 219</td><td>0 of 389</td><td>0 of 302</td><td>61.7</td><td>94.2</td><td>28.2</td><td>61.4</td><td>54.6 to 61.4</td></tr>
+      <tr><th scope="row">unlu 0.5.9</th><td>0 of 219</td><td>16 of 389</td><td>0 of 302</td><td>46.3</td><td>93.4</td><td>27.3</td><td>53.3</td><td>48.7 to 53.9</td></tr>
+      <tr><th scope="row">Tovek V2.7</th><td>4 of 219</td><td>2 of 389</td><td>19 of 302</td><td>47.0</td><td>80.5</td><td>18.4</td><td>48.2</td><td>43.4 to 51.8</td></tr>
+      <tr><th scope="row">Sunberry 0.5.7</th><td>4 of 219</td><td>29 of 389</td><td>1 of 302</td><td>34.5</td><td>87.4</td><td>14.9</td><td>42.8</td><td>39.3 to 46.5</td></tr>
+      <tr><th scope="row">Astra 0.7.1</th><td>4 of 219</td><td>75 of 389</td><td>2 of 302</td><td>29.4</td><td>77.6</td><td>14.1</td><td>37.6</td><td>34.4 to 40.9</td></tr>
+      <tr><th scope="row">AnnonyA 0.2.0</th><td>9 of 219</td><td>28 of 389</td><td>1 of 302</td><td>30.9</td><td>71.3</td><td>16.7</td><td>37.4</td><td>34.3 to 40.2</td></tr>
+      <tr><th scope="row">Fission 1.0.11</th><td>28 of 219</td><td>17 of 389</td><td>0 of 302</td><td>27.7</td><td>77.8</td><td>11.5</td><td>36.2</td><td>34.0 to 38.4</td></tr>
+    </tbody></table></div>
+    <p>Wrong means another behaviour, output that is not Luau, or no output. Modules cannot be run, so there it means the last two. All of it was compiled with Luau 0.751 and scored on 26 December 2026; unlu was asked on 24 December.</p>
   </details>
 </section>
 

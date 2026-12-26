@@ -37,7 +37,7 @@ html:not(.js) .one { position: relative; inset: auto; padding: 50px var(--pad) 4
 .tabs button:hover { border-color: #eafff3; color: #fff; }
 .tabs button[aria-pressed=true] { background: #eafff3; border-color: #eafff3; color: #00160a; box-shadow: 0 0 30px rgba(45, 245, 142, .45); }
 .about { margin: 18px var(--pad) 0; color: var(--dim); min-height: 1.55em; }
-.rows { --h: clamp(50px, 6.6vh, 66px); list-style: none; padding: 0; position: relative; margin: 26px var(--pad) 0; height: calc(var(--h)*13); }
+.rows { --h: clamp(50px, 6.6vh, 66px); list-style: none; padding: 0; position: relative; margin: 26px var(--pad) 0; height: calc(var(--h)*var(--n, 13)); }
 .rows li { position: absolute; inset: 0 0 auto; height: var(--h); transform: translateY(calc(var(--r)*var(--h))); transition: transform .9s cubic-bezier(.3, .9, .2, 1); display: grid; grid-template-columns: minmax(9.4em, 15vw) minmax(0, 1fr) 3.6em clamp(96px, 9vw, 150px); gap: clamp(12px, 1.8vw, 32px); align-items: center; border-top: 1px solid var(--line); }
 .rows .nm { line-height: 1.15; min-width: 0; } .rows .nm a { font-weight: 620; font-stretch: 106%; text-decoration: none; } .rows .nm a:hover { color: var(--em); } .rows .nm small { display: block; color: var(--faint); font-size: 14px; }
 .rows .b { height: 17px; } .rows .b i { display: block; height: 100%; width: calc(var(--v)*1%); min-width: 3px; background: var(--rest); border-radius: 0 4px 4px 0; transition: width .9s cubic-bezier(.3, .9, .2, 1); }
@@ -49,6 +49,13 @@ html:not(.js) .one { position: relative; inset: auto; padding: 50px var(--pad) 4
 .call { margin: 34px var(--pad) 0; max-width: 44em; font-size: 1.08em; }
 .board .table { margin-top: clamp(30px, 5vh, 60px); } .board .table table { max-width: none; min-width: 860px; } .board .table th:not(:first-child), .board .table td { text-align: right; } .wide { overflow-x: auto; }
 .board .table tr.me { color: #fff; } .board .table tr.me th, .board .table tr.me td { font-weight: 640; } .board .table .top { color: var(--em); }
+
+/* ---- DIX 2: the trial */
+.two { background: radial-gradient(60% 40% at 18% 8%, #06190f, transparent 70%); }
+.made { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(18px, 3vw, 60px); margin: clamp(30px, 5vh, 60px) var(--pad) clamp(20px, 4vh, 44px); } .made dt { font: 760 clamp(34px, 4vw, 66px)/1 Archivo, sans-serif; font-stretch: 125%; color: #fff; } .made dd { margin: 8px 0 0; color: var(--dim); max-width: 22em; }
+.rows .src b { font-weight: 560; } .rows .src i { background: none; box-shadow: inset 0 0 0 1.5px rgba(200, 255, 225, .42); } .rows .src .nm, .rows .src output { color: var(--dim); }
+.trial { margin: clamp(30px, 5vh, 60px) var(--pad) 0; padding: clamp(20px, 2.4vw, 38px); border: 1.5px solid rgba(255, 146, 61, .5); border-radius: 14px; max-width: 62em; } .trial h3 { font-size: clamp(20px, 1.7vw, 28px); font-stretch: 112%; margin-bottom: 12px; } .trial p + p { margin-top: 12px; }
+@media (max-width: 760px) { .made { grid-template-columns: minmax(0, 1fr); } }
 
 /* ---- ten in a row */
 .ten { padding: clamp(70px, 14vh, 180px) 0; }

@@ -16,13 +16,13 @@ if (moving) {
 }
 
 // ---- the board: the same rows, sorted by what you ask for
-const rows = $$('.rows li'), about = $('.about'), SAY = { ix: 'The plain average of all nine evaluations.', ok: 'Run, Strip, Fuzz and EMI: is the code still right, every single time?', rd: 'Struct, Read, Inline and Names: would you want to read it?', ho: 'Fuzz and EMI: programs a machine made on 18 December. Tovek V3 and its Beta are newer than they are and were run on them while we built them.' };
+const rows = $$('#board .rows li'), about = $('.about'), SAY = { ix: 'The plain average of all nine evaluations.', ok: 'Run, Strip, Fuzz and EMI: is the code still right, every single time?', rd: 'Struct, Read, Inline and Names: would you want to read it?', ho: 'Fuzz and EMI: programs a machine made on 18 December. Tovek V3 and its Beta are newer than they are and were run on them while we built them.' };
 $$('.tabs button').forEach(b => b.onclick = () => {
   const k = b.dataset.k; $$('.tabs button').forEach(x => x.setAttribute('aria-pressed', x === b)); about.textContent = SAY[k];
   [...rows].sort((x, y) => y.dataset[k] - x.dataset[k] || x.dataset.o - y.dataset.o).forEach((r, i) => { r.style.setProperty('--r', i); r.parentNode.append(r); });
   rows.forEach(r => { $('.b', r).style.setProperty('--v', r.dataset[k]); $('output', r).textContent = (+r.dataset[k]).toFixed(1); });
 });
-if (moving) { const v = rows.map(r => r.dataset.ix); rows.forEach(r => $('.b', r).style.setProperty('--v', 0)); seen($('.rows'), () => rows.forEach((r, i) => setTimeout(() => $('.b', r).style.setProperty('--v', v[i]), i*55)), .12); }
+if (moving) $$('.rows').forEach(list => { const R = $$('li', list), v = R.map(r => $('.b', r).style.getPropertyValue('--v')); R.forEach(r => $('.b', r).style.setProperty('--v', 0)); seen(list, () => R.forEach((r, i) => setTimeout(() => $('.b', r).style.setProperty('--v', v[i]), i*55)), .12); });
 
 // ---- ten in a row: 100 rows of ten files. Row r breaks when the rate falls under its own limit, so the lit rows are the score
 const cv = $('#tiles'), c = cv.getContext('2d'), rate = $('#rate'), N = 100; let seed = 7; const rnd = () => ((seed = Math.imul(seed ^ seed >>> 15, seed | 1) + 0x6D2B79F5 | 0) >>> 0)/4294967296;
