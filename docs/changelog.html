@@ -9,6 +9,8 @@
   <meta property="og:title" content="Tovek Changelog">
   <meta property="og:description" content="Release notes for every Tovek release since V2, up to Tovek V3.">
   <meta property="og:type" content="website">
+  <meta property="og:image" content="https://kiet1308.github.io/Tovek/changelog/v3/art/og.jpg">
+  <meta name="twitter:card" content="summary_large_image">
   <meta property="og:url" content="https://kiet1308.github.io/Tovek/changelog.html">
   <link rel="icon" href="changelog/v3-beta/art/icon.svg" type="image/svg+xml">
   <script>
@@ -45,18 +47,18 @@
   </section>
 
   <section class="releases" aria-label="Releases">
-    <a class="release release--v3" href="https://github.com/Kiet1308/Tovek/releases/tag/v3.0" data-reveal>
+    <a class="release release--v3" href="changelog/v3/" data-reveal>
       <div class="cover cover--v3" aria-hidden="true">
-        <div class="cover-inner"><span style="position:absolute;left:8%;bottom:8%;font:800 clamp(90px,13vw,210px)/.8 var(--display);font-stretch:125%;color:var(--lime)">V3</span></div>
+        <div class="cover-inner"><img src="changelog/v3/art/cover.jpg" alt="" width="1200" height="900" loading="eager" decoding="async" style="object-position:50% 50%"></div>
       </div>
       <div class="body">
         <p class="meta"><span class="badge">Latest</span></p>
         <h2>Tovek V3</h2>
-        <h3>One engine for every function. The scripts of a game name each other’s objects, and functions of public libraries have the names of their authors.</h3>
+        <h3>One new engine, written from scratch. It proves its plan for every function against the bytes, reads whole games as one, and gives known libraries the names their authors gave.</h3>
         <ul>
-          <li><span>Real scripts it refuses, of 46,491</span><b>0</b></li>
-          <li><span>Calls brought back in 9,000 of them</span><b>12,723 <small>from 12,525</small></b></li>
-          <li><span>The decompiler on this website</span><b>1.7&nbsp;MB <small>from 6.6</small></b></li>
+          <li><span>Real scripts it gives up on, of 46,504</span><b>0</b></li>
+          <li><span>Functions of 381 public modules that compile to the same bytes again</span><b>87&nbsp;% <small>from 84</small></b></li>
+          <li><span>The decompiler in your browser</span><b>1.8&nbsp;MB <small>from 6.6</small></b></li>
         </ul>
         <div class="foot-row"><span class="style">Read the release notes</span><span class="go" aria-hidden="true">↗</span></div>
       </div>
@@ -73,7 +75,7 @@
         <ul>
           <li><span>Slowest script in 13&nbsp;games</span><b>73&nbsp;ms <small>from 3,690</small></b></li>
           <li><span>Rebuilt helper calls, 13&nbsp;games</span><b>74,843 <small>from 56,263</small></b></li>
-          <li><span>DIX, our open benchmark</span><b>89.4 <small>from 77.4</small></b></li>
+          <li><span>DIX, our open benchmark</span><b>89.4 <small>from 77.3</small></b></li>
         </ul>
         <div class="foot-row"><span class="style">Read the release notes</span><span class="go" aria-hidden="true">↗</span></div>
       </div>
@@ -181,12 +183,12 @@
     </div>
     <ul class="beta" data-reveal style="--d:120">
       <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.9.0-beta"><b>v0.9 beta</b><span>Deterministic static upvalue analysis</span><time datetime="2026-07-29">Jul 29</time></a></li>
-      <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.8"><b>v0.8</b><span>Control flow without goto, shared continuations</span><time datetime="2026-07-10">Jul 10</time></a></li>
+      <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.8"><b>v0.8</b><span>Control flow without goto, shared continuations</span><time datetime="2026-07-11">Jul 11</time></a></li>
       <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.7.0"><b>v0.7</b><span>Rebuilt SSA and cleanup pipeline</span><time datetime="2026-07-10">Jul 10</time></a></li>
       <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.6.0-beta"><b>v0.6 beta</b><span>Unique local names per file</span><time datetime="2026-06-23">Jun 23</time></a></li>
       <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.5.2-beta"><b>v0.5 beta</b><span>Correctness audit and de-inline review</span><time datetime="2026-06-21">Jun 21</time></a></li>
-      <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.4.0-beta"><b>v0.4 beta</b><span>Bytecode v10 and v11</span><time datetime="2026-06-20">Jun 20</time></a></li>
-      <li><a href="https://github.com/Kiet1308/Tovek/releases?q=beta"><b>v0.1–0.3</b><span>First public betas</span><time datetime="2026-06-19">Jun 19</time></a></li>
+      <li><a href="https://github.com/Kiet1308/Tovek/releases/tag/v0.4.0-beta"><b>v0.4 beta</b><span>Bytecode v10 and v11</span><time datetime="2026-06-21">Jun 21</time></a></li>
+      <li><a href="https://github.com/Kiet1308/Tovek/releases?q=beta"><b>v0.1–0.3</b><span>First public betas</span><time datetime="2026-06-20">Jun 20</time></a></li>
     </ul>
   </section>
 </main>
@@ -204,7 +206,7 @@
   </div>
   <div class="foot-bottom">
     <span>© 2026 Tovek · <a href="https://github.com/Kiet1308/Tovek/blob/main/LICENSE.txt">MIT licensed</a></span>
-    <span>Tovek V3 Beta · December 2026</span>
+    <span>Tovek V3 · December 2026</span>
   </div>
 </footer>
 
