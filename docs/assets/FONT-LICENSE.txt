@@ -7,9 +7,13 @@ Fonts bundled in docs (all under the SIL Open Font License 1.1, reproduced below
   Copyright 2020 The Archivo Project Authors (https://github.com/Omnibus-Type/Archivo)
   The variable font, Latin subset.
 
-- Geist Mono (changelog/v3-beta/fonts/geistmono.woff2)
+- Geist Mono (changelog/v3-beta/fonts/geistmono.woff2, changelog/v3/fonts/geistmono.woff2)
   Copyright 2024 The Geist Project Authors (https://github.com/vercel/geist-font.git)
   The variable font, Latin subset.
+
+- Jost (changelog/v3/fonts/jost.woff2, changelog/v3/fonts/jost-italic.woff2)
+  Copyright 2020 The Jost Project Authors (https://github.com/indestructible-type/Jost)
+  The variable font, upright and italic, Latin subset.
 
 -----------------------------------------------------------
 

@@ -5,158 +5,289 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <title>Tovek: read any Roblox script</title>
 <meta name="description" content="Tovek is a free Luau decompiler. It turns the bytecode of a Roblox script back into source you can follow. Try it here in your browser: nothing is uploaded.">
-<meta name="theme-color" content="#020504">
+<meta name="theme-color" content="#0a0612">
+<link rel="canonical" href="https://kiet1308.github.io/Tovek/">
 <meta property="og:title" content="Tovek: read any Roblox script">
 <meta property="og:description" content="A free Luau decompiler. Drop a script on the page and read it, in your browser.">
 <meta property="og:type" content="website">
 <meta property="og:url" content="https://kiet1308.github.io/Tovek/">
-<meta property="og:image" content="https://kiet1308.github.io/Tovek/assets/v3/og.jpg">
+<meta property="og:image" content="https://kiet1308.github.io/Tovek/assets/home/og.jpg">
+<meta property="og:image:width" content="1200"><meta property="og:image:height" content="630">
+<meta property="og:image:alt" content="A shore at sunrise. In the wet sand stand lines of code in gold and green light, and above them the words: Read any Roblox script.">
 <meta name="twitter:card" content="summary_large_image">
-<link rel="icon" href="changelog/v3-beta/art/icon.svg" type="image/svg+xml">
-<link rel="preload" href="changelog/v3-beta/fonts/archivo.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="assets/v3/landing.css">
-<script>(d=>{let m='';try{m=localStorage.motion}catch{}if(matchMedia('(prefers-reduced-motion: reduce)').matches)d.classList.add('less');d.classList.add('able',m==='off'||m!=='on'&&navigator.connection&&navigator.connection.saveData?'still':'js')})(document.documentElement)</script>
-<script type="module" src="assets/v3/landing.js"></script>
+<link rel="icon" href="changelog/v3/art/icon.svg" type="image/svg+xml">
+<link rel="preload" href="changelog/v3/fonts/jost.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="assets/home/home.css">
+<script>(d=>{let m='';try{m=localStorage.motion}catch{}const c=navigator.connection;d.classList.add('js',m==='off'||c&&c.saveData?'still':'live')})(document.documentElement)</script>
+<script type="module" src="assets/home/home.js" onerror="document.documentElement.className='still'"></script>
+<script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Tovek","description":"A free Luau decompiler: it turns the bytecode of a Roblox script back into source you can follow.","url":"https://kiet1308.github.io/Tovek/","image":"https://kiet1308.github.io/Tovek/assets/home/og.jpg","applicationCategory":"DeveloperApplication","operatingSystem":"Windows, Linux, macOS, web browser","softwareVersion":"3.0.0","license":"https://opensource.org/license/mit","isAccessibleForFree":true,"offers":{"@type":"Offer","price":0,"priceCurrency":"USD"},"downloadUrl":"https://github.com/Kiet1308/Tovek/releases/tag/v3.0","releaseNotes":"https://kiet1308.github.io/Tovek/changelog/v3/","sameAs":["https://github.com/Kiet1308/Tovek","https://discord.gg/phY6VUDSF7"]}</script>
 </head>
 <body>
-<a class="skip" href="#try">Skip to the decompiler</a>
+<a class="skip" href="#try">Skip to the reader</a>
 <header class="bar">
-  <a class="mark" href="#top" aria-label="Tovek, to the top"><svg viewBox="0 0 36 34" aria-hidden="true"><path d="M4 1.5h28A2.5 2.5 0 0 1 34.5 4v5.5A2.5 2.5 0 0 1 32 12h-7.5v12.5h-13V12H4a2.5 2.5 0 0 1-2.5-2.5V4A2.5 2.5 0 0 1 4 1.5z"/><path class="b" d="M12 27.5h3.200v3.200H12zM16.800 28.800h2.600v2.600h-2.600zM21.200 27.5h3v3h-3z"/></svg><span>TOVEK</span></a>
-  <nav aria-label="Main"><a href="#how">How it works</a><a href="#speed">Speed</a><a href="#questions">Questions</a><a href="dix/">DIX</a><a href="changelog/v3-beta/">V3 Beta</a><a href="https://github.com/Kiet1308/Tovek">GitHub</a></nav>
-  <a class="btn s" href="#get">Download</a>
+  <a class="mark" href="#top" aria-label="Tovek, to the top" translate="no"><svg viewBox="0 0 36 34" aria-hidden="true"><path d="M4 1.5h28A2.5 2.5 0 0 1 34.500 4v5.500A2.500 2.500 0 0 1 32 12h-7.500v12.500h-13V12H4a2.500 2.500 0 0 1-2.500-2.500V4A2.500 2.500 0 0 1 4 1.500z"/><path class="b" d="M12 27.500h3.200v3.200H12zM16.800 28.800h2.600v2.600h-2.600zM21.200 27.500h3v3h-3z"/></svg><span>Tovek</span></a>
+  <nav aria-label="Main"><a href="#try">Read a script</a><a href="#how">How it works</a><a href="#questions">Questions</a><a href="changelog/v3/">V3</a><a href="dix/">DIX</a><a href="https://github.com/Kiet1308/Tovek">GitHub</a></nav>
+  <button class="motion" type="button" aria-pressed="true"><i aria-hidden="true"></i><span>Motion</span></button>
+  <a class="cta" href="#get">Download</a>
 </header>
 <main>
 
-<section class="door" id="top">
-  <picture class="bg"><source media="(max-aspect-ratio: 4/5)" srcset="assets/v3/door-still-tall.webp"><img src="assets/v3/door-still.webp" alt="A machine in the shape of a T hangs over black water in front of a city at night. Bytes fly into it on the left, lines of code come out on the right." width="2560" height="1440" fetchpriority="high"></picture>
-  <video class="loop" muted loop playsinline preload="none" aria-hidden="true" tabindex="-1"></video>
-  <canvas class="live" aria-hidden="true"></canvas>
-  <div class="veil" aria-hidden="true"></div>
-  <div class="hero">
-    <h1>Read any Roblox script.</h1>
-    <div class="deal">
-      <p class="tag">Games ship their scripts as bytecode. Tovek turns it back into Luau you can follow. Free, open source, and there is no AI in it.</p>
-      <div class="go">
-        <label class="btn open"><input class="sr pick" type="file"><svg viewBox="0 0 14 14" aria-hidden="true"><path d="M6 1h2v5h5v2H8v5H6V8H1V6h5z"/></svg>Open a script</label>
-        <a class="btn q" href="#get">Download V3 Beta</a>
-        <button class="btn q motion" type="button" data-to="on">Turn motion on</button><button class="btn q motion" type="button" data-to="off">Turn motion off</button>
-        <p class="hint"><span class="mouse">Or drop a file anywhere on this page. </span>Your file is read in your browser and never uploaded.</p>
-      </div>
-    </div>
+<section class="shore" id="top">
+  <picture class="ground"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/shore/tall-720.avif 720w, assets/home/shore/tall-1080.avif 1080w" sizes="max(100vw, 56svh)"><source type="image/avif" srcset="assets/home/shore/wide-1280.avif 1280w, assets/home/shore/wide-1920.avif 1920w" sizes="max(100vw, 178svh)"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/shore/tall-1080.webp"><img src="assets/home/shore/wide-1920.webp" width="1920" height="1080" alt="A shore at sunrise. Somebody in a long coat stands at the edge of the water. In the wet sand lines of code are written in light." fetchpriority="high"></picture>
+  <noscript><picture class="ground"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/shore-tall.webp"><img src="assets/home/shore-wide.webp" width="1920" height="1080" alt=""></picture></noscript>
+  <div class="sea" id="sea" aria-hidden="true"></div>
+  <h1 aria-label="Read any Roblox script."><span aria-hidden="true">Read any <br>Roblox <br class="up">scr<i>i</i>pt.</span></h1>
+  <div class="deal">
+    <p class="tag"><span>Games ship their scripts as bytecode. </span><span>Tovek turns it back into Luau you can follow. </span><span class="more">Free, open source, and there is no AI in it.</span></p>
+    <p class="go"><label class="btn open"><input class="sr pick" type="file">Open a script</label><a class="btn thin" id="mine" href="#get">Download V3</a></p>
+    <p class="hint"><span id="hint" role="status"><span class="mouse">Or drop a file anywhere on this page. <br>It stays on this computer.</span><span class="hand">Your file stays on this device.</span></span> <span class="ours"><span class="mouse">No script yet? </span><button type="button" id="ours">Try one of ours</button></span></p>
   </div>
 </section>
 
-<section class="try" id="try" aria-labelledby="try-h"><span id="read"></span><!-- the V2.7 page links here as #read -->
-  <div class="tryhead">
-    <h2 id="try-h" aria-live="polite"><span id="in">780 bytes</span> in.<br><span id="outn">22 lines</span> out.</h2>
-    <p id="say">This is what Tovek V3 Beta writes for a small script of ours. Open your own, or one of these:</p>
-    <div class="chips" role="group" aria-label="Samples"><button type="button" class="chip" data-src="assets/v3/tovek/DailyGift.luaubc" data-name="DailyGift.lua" aria-pressed="true">Daily gift</button><button type="button" class="chip" data-src="assets/v3/tovek/Shop.luaubc" data-name="Shop.lua" aria-pressed="false">A shop</button><button type="button" class="chip" data-src="assets/v26/tovek/samples/Promise.luaubc" data-name="Promise.lua" aria-pressed="false">Promise</button><button type="button" class="chip" data-src="assets/v26/tovek/samples/Signal.luaubc" data-name="Signal.lua" aria-pressed="false">Signal</button><button type="button" class="chip" data-src="assets/v26/tovek/samples/Trove.luaubc" data-name="Trove.lua" aria-pressed="false">Trove</button><label class="chip mine"><input class="sr pick" type="file">Your file</label></div>
-  </div>
-  <div class="slab" id="slab">
-    <div class="bytes" aria-hidden="true"><pre id="hex">0E 03 12 06 57 61 6C 6C 65 74 0E 46 69 6E 64 46 69 72 73 74 43 68 69 6C 64 05 56 61 6C 75 65 03 70 61 79 09 4C 61 73 74 56 69 73 69 74 0C 47 65 74 41 74 74 72 69 62 75 74 65 02 6F 73 04 74 69 6D 65 05 43 6F 69 6E 73 04 47 65 6D 73 05 53 6C 6F 74 73 04 53 6C 6F 74 07 56 69 73 69 62 6C 65 04 67 61 6D 65 07 50 6C 61 79 65 72 73 0A 47 65 74 53 65 72 76 69 63 65 0B 50 6C 61 79 65 72 41 64 64 65 64 07 43 6F 6E 6E 65 63 74 00 03 5D 06 03 00 00 08 00 0D 05 05 00 00 14 03 00 03 01 00 00 00 57 03 03 02 00 00 00 00 1A 03 06 00 0D 04 03 01 0F 05 04 EC 02 00 00 00 21 05 05 02 10 05 04 EC 02 00 00 00 16 00 01 00 03 03 01 03 02 03 03 00 06 04 01 18 00 00 00 00 00 01 01 00 00 00 00 00 02 07 00 00 00 00 01 00 03 0A A8 03 07 01 00 00 08 00 44 05 03 00 00 14 01 00 12 01 00 00 00 57 01 03 02 00 00 00 00 0C 03 04 00 00 0C 20 80 57 03 01 02 01 00 00 00 22 02 03 01 05 03 05 00 20 02 02 00 03 00 00 00 16 00 01 00 05 04 06 00 14 02 00 03 07 00 00 00 57 02 03 02 02 00 00 00 1A 02 07 00 0F 03 02 87 08 00 00 00 0F 04 03 EC 09 00 00 00 27 04 04 0A 10 04 03 EC 09 00 00 00 05 04 06 00 14 02 00 03 07 00 00 00 57 02 03 02 03 00 00 00 1A 02 07 00 0F 03 02 95 0B 00 00 00 0F 04 03 EC 09 00 00 00 27 04 04 0C 10 04 03 EC 09 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 01 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 02 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 03 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 16 00 01 00 10 03 05 03 06 03 07 03 08 04 00 0C 20 80 02 00 00 00 00 00 18 F5 40 03 01 03 02 03 09 03 03 02 00 00 00 00 00 00 59 40 03 0A 02 00 00 00 00 00 00 14 40 03 0B 03 0C 03 0D 00 0E 00 01 18 08 00 00 00 00 01 00 00 00 00 00 00 00 01 F6 00 00 00 00 01 01 00 00 00 00 00 00 FE 00 00 00 00 01 01 00 00 00 00 00 00 0F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 07 00 00 00 00 04 00 03 00 07 00 11 00 1E 25 74 05 00 00 01 0A 00 0F 41 00 00 00 0C 00 01 00 00 00 00 40 05 02 02 00 14 00 00 16 03 00 00 00 15 00 03 02 40 01 04 00 0F 02 00 28 05 00 00 00 40 04 06 00 14 02 02 C7 07 00 00 00 15 02 03 01 16 00 01 00 08 03 0E 04 00 00 00 40 03 0F 03 10 06 00 03 11 06 01 03 12 02 00 01 01 00 01 18 00 00 00 00 00 00 00 05 08 00 00 00 00 00 0D 01 00 00 00 00 00 1F 02</pre></div>
-    <div class="page">
-      <div class="tools"><p id="name">DailyGift.lua</p><button type="button" class="btn s q" id="copy">Copy</button><button type="button" class="btn s q" id="save">Save</button></div>
-      <pre class="code" id="code" tabindex="0" aria-label="Decompiled source"><code><span class="q"><span class="l" data-n="1"><i class=k>local</i> Players = game:<i class=f>GetService</i>(<i class=s>"Players"</i>)</span><span class="l" data-n="2"> </span><span class="l" data-n="3"><i class=k>local</i> <i class=k>function</i> <i class=f>pay</i>(player, key, p) <i class=c>-- 2 equivalent calls inferred from this helper</i></span><span class="l" data-n="4">    <i class=k>local</i> wallet = player:<i class=f>FindFirstChild</i>(<i class=s>"Wallet"</i>)</span><span class="l" data-n="5">    <i class=k>if</i> wallet <i class=k>then</i></span><span class="l" data-n="6">        wallet[key].Value += p</span><span class="l" data-n="7">    <i class=k>end</i></span><span class="l" data-n="8"><i class=k>end</i></span><span class="l" data-n="9"> </span><span class="l" data-n="10">Players.PlayerAdded:<i class=f>Connect</i>(<i class=k>function</i>(player)</span><span class="l" data-n="11">    <i class=k>local</i> lastVisit = player:<i class=f>GetAttribute</i>(<i class=s>"LastVisit"</i>)</span><span class="l" data-n="12">    <i class=k>if</i> os.<i class=f>time</i>() - lastVisit &lt; <i class=n>86400</i> <i class=k>then</i></span><span class="l" data-n="13">        <i class=k>return</i></span><span class="l" data-n="14">    <i class=k>end</i></span><span class="l" data-n="15"> </span><span class="l" data-n="16">    <i class=f>pay</i>(player, <i class=s>"Coins"</i>, <i class=n>100</i>) <i class=c>-- inferred equivalent call</i></span><span class="l" data-n="17">    <i class=f>pay</i>(player, <i class=s>"Gems"</i>, <i class=n>5</i>) <i class=c>-- inferred equivalent call</i></span><span class="l" data-n="18"> </span><span class="l" data-n="19">    <i class=k>for</i> i = <i class=n>1</i>, <i class=n>3</i> <i class=k>do</i></span><span class="l" data-n="20">        player.Slots[<i class=s>"Slot"</i> .. i].Visible = <i class=k>true</i></span><span class="l" data-n="21">    <i class=k>end</i></span><span class="l" data-n="22"><i class=k>end</i>)</span></span></code></pre>
+<section class="read" id="try" aria-labelledby="try-h"><span id="read"></span><!-- other pages link here as #read -->
+  <div class="head">
+    <h2 id="try-h"><span id="both"><span id="in">509 bytes</span> in. <br><span id="outn">15 lines</span> out.</span><span id="no" hidden></span></h2>
+    <div class="ask-for">
+      <p id="say">This is what Tovek V3 writes for a small script of ours. <span class="yours">Now yours: open it<span class="mouse">, drop it here, or paste it</span>.</span><noscript>To read your own on this page, turn JavaScript on. The program for your computer does not need it.</noscript></p>
+      <p class="go"><label class="btn open"><input class="sr pick" type="file">Open a script</label></p>
+      <div class="chips" role="group" aria-label="Samples"><span class="cap" aria-hidden="true">Ours</span><button type="button" class="chip" data-src="assets/home/samples/Buy.luaubc" data-name="Buy.luau" aria-pressed="true">Buy an item</button><button type="button" class="chip" data-src="assets/v3/tovek/DailyGift.luaubc" data-name="DailyGift.luau" aria-pressed="false">Daily gift</button><button type="button" class="chip" data-src="assets/v3/tovek/Shop.luaubc" data-name="Shop.luau" aria-pressed="false">A shop</button><span class="cap" aria-hidden="true">Open source</span><button type="button" class="chip" data-src="assets/v26/tovek/samples/Promise.luaubc" data-name="Promise.luau" data-by="Eryn L. K." data-licence="assets/v26/tovek/samples/licenses/Promise.txt" title="by Eryn L. K., MIT licence" aria-pressed="false">Promise</button><button type="button" class="chip" data-src="assets/v26/tovek/samples/Signal.luaubc" data-name="Signal.luau" data-by="Stephen Leitnick" data-licence="assets/v26/tovek/samples/licenses/RbxUtil.txt" title="by Stephen Leitnick, MIT licence" aria-pressed="false">Signal</button><button type="button" class="chip" data-src="assets/v26/tovek/samples/Trove.luaubc" data-name="Trove.luau" data-by="Stephen Leitnick" data-licence="assets/v26/tovek/samples/licenses/RbxUtil.txt" title="by Stephen Leitnick, MIT licence" aria-pressed="false">Trove</button></div>
     </div>
-    <div class="wait" id="wait" hidden><p>Reading it now.</p><button type="button" class="btn s" id="halt">Stop</button></div>
   </div>
-  <div class="facts" id="facts">
-    <p><b id="f-calls">2</b><span id="f-calls-t">calls brought back. The compiler had pasted the function in. The comment beside each call says so, because a hook will not see that place.</span></p>
-    <p><b id="f-ms">1.3 ms</b><span id="f-ms-t">to open it, decompile it and save the result, on the PC this page was made on.</span></p>
-    <p><b id="f-size">0 bytes</b><span>sent to a server. The program came to you, not the other way round.</span></p>
+  <div class="slab" id="slab" style="--count:15">
+    <div class="in">
+      <div class="bytes" aria-hidden="true" translate="no"><p class="cap">Bytes</p><div><pre id="hex" data-bytes="0e030c0b6c6561646572737461747305436f696e730556616c7565037061790467616d65115265706c69636174656453746f72616765054974656d730e46696e6446697273744368696c6405507269636505436c6f6e650943686172616374657206506172656e7400036f040200000800110f02002d000000000f020287010000000f0302ec02000000200303000100000003030000160302000f0302ec0200000022030301100302ec020000000303010016030200030301030203030002040118000000000100000001000200000000010003000000000008f101070200000800260c020300020400c006040100140202030400000057020302000000001a021d000f040224050000000f0404ec060000000f05002d070000000f050587080000000f0605ec06000000200603000400000003030000170006000f0605ec0600000022060604100605ec06000000030301001a0308001403023a0900000057030202010000000f0400690a000000100403240b000000160001000c03050306030704020400c003080309030303010302030a030b030c000c0001180a0000000000000100000000f5000000010000000100020000000001000700000000000000020300000000020005001f162e020000010a00044100000040000000400101001601020002060006010200010100011800010a000100000000001402"><span>0E 03 0C 0B <b>6C</b> <b>65</b> <b>61</b> <b>64</b> 
+<b>65</b> <b>72</b> <b>73</b> <b>74</b> <b>61</b> <b>74</b> <b>73</b> 05 
+<b>43</b> <b>6F</b> <b>69</b> <b>6E</b> <b>73</b> 05 <b>56</b> <b>61</b> 
+<b>6C</b> <b>75</b> <b>65</b> 03 <b>70</b> <b>61</b> <b>79</b> 04 
+<b>67</b> <b>61</b> <b>6D</b> <b>65</b> 11 <b>52</b> <b>65</b> <b>70</b> 
+<b>6C</b> <b>69</b> <b>63</b> <b>61</b> <b>74</b> <b>65</b> <b>64</b> <b>53</b> 
+<b>74</b> <b>6F</b> <b>72</b> <b>61</b> <b>67</b> <b>65</b> 05 <b>49</b> 
+<b>74</b> <b>65</b> <b>6D</b> <b>73</b> 0E <b>46</b> <b>69</b> <b>6E</b> 
+<b>64</b> <b>46</b> <b>69</b> <b>72</b> <b>73</b> <b>74</b> <b>43</b> <b>68</b> 
+<b>69</b> <b>6C</b> <b>64</b> 05 <b>50</b> <b>72</b> <b>69</b> <b>63</b> 
+<b>65</b> 05 <b>43</b> <b>6C</b> <b>6F</b> <b>6E</b> <b>65</b> 09 
+<b>43</b> <b>68</b> <b>61</b> <b>72</b> <b>61</b> <b>63</b> <b>74</b> <b>65</b> 
+<b>72</b> 06 <b>50</b> <b>61</b> <b>72</b> <b>65</b> <b>6E</b> <b>74</b> 
+00 03 6F 04 02 00 00 08 
+00 11 0F 02 00 2D 00 00 
+00 00 0F 02 02 87 01 00 
+00 00 0F 03 02 EC 02 00 
+00 00 20 03 03 00 01 00 
+00 00 03 03 00 00 16 03 
+02 00 0F 03 02 EC 02 00 
+00 00 22 03 03 01 10 03 
+02 EC 02 00 00 00 03 03 
+01 00 16 03 02 00 03 03 
+01 03 02 03 03 00 02 04 
+01 18 00 00 00 00 01 00 
+00 00 01 00 02 00 00 00 
+00 01 00 03 00 00 00 00 
+00 08 F1 01 07 02 00 00 
+08 00 26 0C 02 03 00 02 
+04 00 C0 06 04 01 00 14 
+02 02 03 04 00 00 00 57 
+02 03 02 00 00 00 00 1A 
+02 1D 00 0F 04 02 24 05 
+00 00 00 0F 04 04 EC 06 
+00 00 00 0F 05 00 2D 07 
+00 00 00 0F 05 05 87 08 
+00 00 00 0F 06 05 EC 06 
+00 00 00 20 06 03 00 04 
+00 00 00 03 03 00 00 17 
+00 06 00 0F 06 05 EC 06 
+00 00 00 22 06 06 04 10 
+06 05 EC 06 00 00 00 03 
+03 01 00 1A 03 08 00 14 
+03 02 3A 09 00 00 00 57 
+03 02 02 01 00 00 00 0F 
+04 00 69 0A 00 00 00 10 
+04 03 24 0B 00 00 00 16 
+00 01 00 0C 03 05 03 06 
+03 07 04 02 04 00 C0 03 
+08 03 09 03 03 03 01 03 
+02 03 0A 03 0B 03 0C 00 
+0C 00 01 18 0A 00 00 00 
+00 00 00 01 00 00 00 00 
+F5 00 00 00 01 00 00 00 
+01 00 02 00 00 00 00 01 
+00 07 00 00 00 00 00 00 
+00 02 03 00 00 00 00 02 
+00 05 00 1F 16 2E 02 00 
+00 01 0A 00 04 41 00 00 
+00 40 00 00 00 40 01 01 
+00 16 01 02 00 02 06 00 
+06 01 02 00 01 01 00 01 
+18 00 01 0A 00 01 00 00 
+00 00 00 14 02 
+</span><span class="t"><s>·</s><s>·</s><s>·</s><s>·</s>lead
+erstats<s>·</s>
+Coins<s>·</s>Va
+lue<s>·</s>pay<s>·</s>
+game<s>·</s>Rep
+licatedS
+torage<s>·</s>I
+tems<s>·</s>Fin
+dFirstCh
+ild<s>·</s>Pric
+e<s>·</s>Clone<s>·</s>
+Characte
+r<s>·</s>Parent
+<s>·</s><s>·</s>o<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>-<s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s>"<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s>&amp;<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>W
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>$<s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>-<s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s>"<s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s>:<s>·</s><s>·</s><s>·</s><s>·</s>W
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s>i<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s>$<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>.<s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>A<s>·</s><s>·</s>
+<s>·</s>@<s>·</s><s>·</s><s>·</s>@<s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+<s>·</s><s>·</s><s>·</s><s>·</s><s>·</s>
+</span></pre></div></div>
+      <div class="page">
+        <div class="tools"><p id="name" translate="no">Buy.luau</p><button type="button" id="full">Full screen</button><button type="button" id="copy">Copy</button><button type="button" id="save">Save</button></div>
+        <pre class="code" id="code" tabindex="0" role="region" aria-label="Decompiled source" translate="no"><code style="--wide:89"><span class="q" data-n="1&#10;2&#10;3&#10;4&#10;5&#10;6&#10;7&#10;8&#10;9&#10;10&#10;11&#10;12&#10;13&#10;14&#10;15" style="--n:15"><i class="k">local</i> <i class="k">function</i> <i class="f">pay</i>(player, price): boolean <i class="c">-- 1 equivalent call inferred from this helper</i>
+	<i class="k">local</i> coins = player.leaderstats.Coins
+	<i class="k">if</i> coins.Value &lt; price <i class="k">then</i>
+		<i class="k">return</i> <i class="k">false</i>
+	<i class="k">end</i>
+	coins.Value -= price
+	<i class="k">return</i> <i class="k">true</i>
+<i class="k">end</i>
+
+<i class="k">return</i> <i class="k">function</i>(player, childName)
+	<i class="k">local</i> item = game.ReplicatedStorage.Items:<i class="f">FindFirstChild</i>(childName)
+	<i class="k">if</i> item <i class="k">and</i> <i class="f">pay</i>(player, item.Price.Value) <i class="k">then</i> <i class="c">-- inferred equivalent call</i>
+		item:<i class="f">Clone</i>().Parent = player.Character
+	<i class="k">end</i>
+<i class="k">end</i></span></code></pre>
+      </div>
+    </div>
+    <div class="light" aria-hidden="true"></div>
+    <div class="wait" id="wait" hidden><p role="status">Reading it now.</p><button type="button" class="btn thin" id="halt">Stop</button></div>
+  </div>
+  <div class="facts">
+    <p><b id="f-calls">1</b><span id="f-calls-t">call brought back. The compiler had put a copy of the function there. The comment beside the call says so, because a hook will not see that place.</span></p>
+    <p><b id="f-ms">1.2 ms</b><span id="f-ms-t">to decompile it, in Chrome on the PC this page was made on.</span></p>
+    <p><b>0 bytes</b><span>sent to a server. The program came to you. Your file went nowhere.</span></p>
   </div>
 </section>
 
 <section class="how" id="how" aria-labelledby="how-h">
-  <h2 class="sr" id="how-h">What the compiler takes away, and what Tovek gives back</h2>
+  <h2 id="how-h">How it works</h2>
   <div class="stage">
-    <canvas class="morph" aria-hidden="true"></canvas>
-    <ol class="steps">
-      <li><h3>You write this.</h3><p>A helper, an event, a loop. A gift for everybody who comes back after a day.</p></li>
-      <li><h3>Names and comments go.</h3><p>A game does not need them to run, so they are not in the file. Even the sum for one day is already worked out.</p></li>
-      <li><h3>Functions get pasted in.</h3><p>Calling <code>pay</code> costs a little time. The compiler copies its body to both places instead.</p></li>
-      <li><h3>Loops get written out.</h3><p>Three rounds, three copies. Quicker for the game, worse for you.</p></li>
-      <li><h3>Then it is all numbers.</h3><p>780 of them. This is what a Roblox game ships.</p></li>
-      <li><h3>Tovek reads it back.</h3><p>The loop, both calls and most of the names are here again, worked out from what the bytes still say. Your comments are gone for good.</p></li>
+    <ol class="states">
+      <li><picture class="pic"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/write-tall-1206.avif 1206w" sizes="100vw"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/film/write-tall-1206.webp 1206w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/write-1280.avif 1280w, assets/home/film/write-1920.avif 1920w, assets/home/film/write-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/write-1920.webp" srcset="assets/home/film/write-1280.webp 1280w, assets/home/film/write-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="The shore at sunrise. Somebody in a long coat stands in the shallow water and looks out to sea." loading="lazy" decoding="async"></picture><div class="say"><h3>You write it.</h3><p>A function that takes coins, another that sells an item, and comments that explain both.</p></div><figure aria-label="The script as it was written"><pre class="code" translate="no"><code><span class="l"><i class="c">-- take the price of something from a player's coins</i></span><span class="l"><i class="k">local</i> <i class="k">function</i> <i class="f">pay</i>(<b style="--d:0.07;--x:26px;--y:-307px;--r:4deg;--g:0.63"><span>player</span></b>, <b style="--d:0.48;--x:240px;--y:-396px;--r:17deg;--g:0.66"><span>price</span></b>)</span><span class="l">	<i class="k">local</i> <b style="--d:0.39;--x:155px;--y:-245px;--r:-21deg;--g:0.69"><span>coins</span></b> = <b style="--d:0.31;--x:69px;--y:-334px;--r:-8deg;--g:0.72"><span>player</span></b>.leaderstats.Coins</span><span class="l">	<i class="k">if</i> <b style="--d:0.22;--x:-17px;--y:-423px;--r:5deg;--g:0.75"><span>coins</span></b>.Value &lt; <b style="--d:0.14;--x:197px;--y:-272px;--r:19deg;--g:0.78"><span>price</span></b> <i class="k">then</i></span><span class="l">		<i class="k">return</i> <i class="k">false</i></span><span class="l">	<i class="k">end</i></span><span class="l">	<b style="--d:0.05;--x:112px;--y:-361px;--r:-20deg;--g:0.81"><span>coins</span></b>.Value -= <b style="--d:0.47;--x:26px;--y:-210px;--r:-7deg;--g:0.84"><span>price</span></b></span><span class="l">	<i class="k">return</i> <i class="k">true</i></span><span class="l"><i class="k">end</i></span><span class="l">
+</span><span class="l"><i class="c">-- give the player what was picked, if the coins are enough</i></span><span class="l"><i class="k">return</i> <i class="k">function</i>(<b style="--d:0.38;--x:240px;--y:-299px;--r:7deg;--g:0.87"><span>player</span></b>, <b style="--d:0.29;--x:154px;--y:-388px;--r:20deg;--g:-0.20"><span>itemName</span></b>)</span><span class="l">	<i class="k">local</i> <b style="--d:0.21;--x:69px;--y:-237px;--r:-19deg;--g:-0.17"><span>item</span></b> = game.ReplicatedStorage.Items:<i class="f">FindFirstChild</i>(<b style="--d:0.12;--x:-17px;--y:-326px;--r:-5deg;--g:-0.13"><span>itemName</span></b>)</span><span class="l">	<i class="k">if</i> <b style="--d:0.04;--x:197px;--y:-415px;--r:8deg;--g:-0.10"><span>item</span></b> <i class="k">and</i> <span class="call"><span><i class="f">pay</i>(<b style="--d:0.45;--x:111px;--y:-264px;--r:21deg;--g:-0.07"><span>player</span></b>, <b style="--d:0.37;--x:26px;--y:-353px;--r:-17deg;--g:-0.04"><span>item</span></b>.Price.Value)</span></span> <i class="k">then</i></span><span class="l">		<b style="--d:0.28;--x:240px;--y:-203px;--r:-4deg;--g:-0.01"><span>item</span></b>:<i class="f">Clone</i>().Parent = <b style="--d:0.19;--x:154px;--y:-292px;--r:9deg;--g:0.02"><span>player</span></b>.Character</span><span class="l">	<i class="k">end</i></span><span class="l"><i class="k">end</i></span></code></pre></figure></li>
+      <li><picture class="pic"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/names-tall-1254.avif 1254w" sizes="100vw"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/film/names-tall-1254.webp 1254w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/names-1280.avif 1280w, assets/home/film/names-1920.avif 1920w, assets/home/film/names-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/names-1920.webp" srcset="assets/home/film/names-1280.webp 1280w, assets/home/film/names-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="A crimson evening over the sea. A flock flies like birds, but every bird is a letter or a name. For a moment it writes: player." loading="lazy" decoding="async"></picture><div class="say"><h3>The names go.</h3><p>A game runs without your comments and the names of your variables, so the compiler leaves them out. It also copies small functions into the places that call them.</p></div><figure aria-label="The same script. Its comments are gone, and where the names of variables stood there are blanks."><pre class="code gone" translate="no"><code><span class="l"></span><span class="l"><i class="k">local</i> <i class="k">function</i> <i class="f">pay</i>(<u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>, <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>)</span><span class="l">	<i class="k">local</i> <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u> = <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>.leaderstats.Coins</span><span class="l">	<i class="k">if</i> <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>.Value &lt; <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u> <i class="k">then</i></span><span class="l">		<i class="k">return</i> <i class="k">false</i></span><span class="l">	<i class="k">end</i></span><span class="l">	<u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>.Value -= <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u></span><span class="l">	<i class="k">return</i> <i class="k">true</i></span><span class="l"><i class="k">end</i></span><span class="l">
+</span><span class="l"></span><span class="l"><i class="k">return</i> <i class="k">function</i>(<u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>, <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>)</span><span class="l">	<i class="k">local</i> <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;</u> = game.ReplicatedStorage.Items:<i class="f">FindFirstChild</i>(<u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>)</span><span class="l">	<i class="k">if</i> <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;</u> <i class="k">and</i> <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u> <i class="k">then</i></span><span class="l">		<u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;</u>:<i class="f">Clone</i>().Parent = <u aria-hidden="true">&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;&nbsp;</u>.Character</span><span class="l">	<i class="k">end</i></span><span class="l"><i class="k">end</i></span></code></pre></figure></li>
+      <li><picture class="pic"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/bytes-tall-1206.avif 1206w" sizes="100vw"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/film/bytes-tall-1206.webp 1206w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/bytes-1280.avif 1280w, assets/home/film/bytes-1920.avif 1920w, assets/home/film/bytes-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/bytes-1920.webp" srcset="assets/home/film/bytes-1280.webp 1280w, assets/home/film/bytes-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="A dark plain full of black stones, as high as towers. Rows of red digits glow on all of them. Somebody walks between them, very small." loading="lazy" decoding="async"></picture><div class="say"><h3>The game gets bytes.</h3><p>509 of them. They are made for the game, not for people. This is what is sent to every player.</p></div><figure role="img" aria-label="509 bytes, written as numbers"><pre class="code raw" aria-hidden="true" translate="no"><code>0E 03 0C 0B <b>6C</b> <b>65</b> <b>61</b> <b>64</b> <b>65</b> <b>72</b> <b>73</b> <b>74</b> <b>61</b> <b>74</b> <b>73</b> 05 <b>43</b> <b>6F</b> <b>69</b> <b>6E</b> <b>73</b> 05 <b>56</b> <b>61</b> <b>6C</b> <b>75</b> <b>65</b> 03 <b>70</b> <b>61</b> <b>79</b> 04 <b>67</b> <b>61</b> <b>6D</b> <b>65</b> 11 <b>52</b> <b>65</b> <b>70</b> <b>6C</b> <b>69</b> <b>63</b> <b>61</b> <b>74</b> <b>65</b> <b>64</b> <b>53</b> <b>74</b> <b>6F</b> <b>72</b> <b>61</b> <b>67</b> <b>65</b> 05 <b>49</b> <b>74</b> <b>65</b> <b>6D</b> <b>73</b> 0E <b>46</b> <b>69</b> <b>6E</b> <b>64</b> <b>46</b> <b>69</b> <b>72</b> <b>73</b> <b>74</b> <b>43</b> <b>68</b> <b>69</b> <b>6C</b> <b>64</b> 05 <b>50</b> <b>72</b> <b>69</b> <b>63</b> <b>65</b> 05 <b>43</b> <b>6C</b> <b>6F</b> <b>6E</b> <b>65</b> 09 <b>43</b> <b>68</b> <b>61</b> <b>72</b> <b>61</b> <b>63</b> <b>74</b> <b>65</b> <b>72</b> 06 <b>50</b> <b>61</b> <b>72</b> <b>65</b> <b>6E</b> <b>74</b> 00 03 6F 04 02 00 00 08 00 11 0F 02 00 2D 00 00 00 00 0F 02 02 87 01 00 00 00 0F 03 02 EC 02 00 00 00 20 03 03 00 01 00 00 00 03 03 00 00 16 03 02 00 0F 03 02 EC 02 00 00 00 22 03 03 01 10 03 02 EC 02 00 00 00 03 03 01 00 16 03 02 00 03 03 01 03 02 03 03 00 02 04 01 18 00 00 00 00 01 00 00 00 01 00 02 00 00 00 00 01 00 03 00 00 00 00 00 08 F1 01 07 02 00 00 08 00 26 0C 02 03 00 02 04 00 C0 06 04 01 00 14 02 02 03 04 00 00 00 57 02 03 02 00 00 00 00 1A 02 1D 00 0F 04 02 24 05 00 00 00 0F 04 04 EC 06 00 00 00 0F 05 00 2D 07 00 00 00 0F 05 05 87 08 00 00 00 0F 06 05 EC 06 00 00 00 20 06 03 00 04 00 00 00 03 03 00 00 17 00 06 00 0F 06 05 EC 06 00 00 00 22 06 06 04 10 06 05 EC 06 00 00 00 03 03 01 00 1A 03 08 00 14 03 02 3A 09 00 00 00 57 03 02 02 01 00 00 00 0F 04 00 69 0A 00 00 00 10 04 03 24 0B 00 00 00 16 00 01 00 0C 03 05 03 06 03 07 04 02 04 00 C0 03 08 03 09 03 03 03 01 03 02 03 0A 03 0B 03 0C 00 0C 00 01 18 0A 00 00 00 00 00 00 01 00 00 00 00 F5 00 00 00 01 00 00 00 01 00 02 00 00 00 00 01 00 07 00 00 00 00 00 00 00 02 03 00 00 00 00 02 00 05 00 1F 16 2E 02 00 00 01 0A 00 04 41 00 00 00 40 00 00 00 40 01 01 00 16 01 02 00 02 06 00 06 01 02 00 01 01 00 01 18 00 01 0A 00 01 00 00 00 00 00 14 02</code></pre></figure></li>
+      <li><picture class="pic"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/back-tall-1142.avif 1142w" sizes="100vw"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/film/back-tall-1142.webp 1142w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/back-1280.avif 1280w, assets/home/film/back-1920.avif 1920w, assets/home/film/back-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/back-1920.webp" srcset="assets/home/film/back-1280.webp 1280w, assets/home/film/back-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="A star of green fire. Nine golden rings turn around it, and code is engraved in the largest. Somebody stands before it on a rock, very small." loading="lazy" decoding="async"></picture><div class="say"><h3>Tovek reads it back.</h3><p>The call is there again, and most of the names, worked out from what the bytes still say. Your comments are gone&nbsp;for&nbsp;good.</p></div><figure aria-label="What Tovek writes from the bytes"><pre class="code" translate="no"><code><span class="l"><i class="k">local</i> <i class="k">function</i> <i class="f">pay</i>(<b>player</b>, <b>price</b>): boolean <i class="c">-- 1 equivalent call inferred from this helper</i></span><span class="l">	<i class="k">local</i> <b>coins</b> = <b>player</b>.leaderstats.Coins</span><span class="l">	<i class="k">if</i> <b>coins</b>.Value &lt; <b>price</b> <i class="k">then</i></span><span class="l">		<i class="k">return</i> <i class="k">false</i></span><span class="l">	<i class="k">end</i></span><span class="l">	<b>coins</b>.Value -= <b>price</b></span><span class="l">	<i class="k">return</i> <i class="k">true</i></span><span class="l"><i class="k">end</i></span><span class="l">
+</span><span class="l"><i class="k">return</i> <i class="k">function</i>(<b>player</b>, <b>childName</b>)</span><span class="l">	<i class="k">local</i> <b>item</b> = game.ReplicatedStorage.Items:<i class="f">FindFirstChild</i>(<b>childName</b>)</span><span class="l w">	<i class="k">if</i> <b>item</b> <i class="k">and</i> <i class="f">pay</i>(<b>player</b>, <b>item</b>.Price.Value) <i class="k">then</i> <i class="c">-- inferred equivalent call</i></span><span class="l">		<b>item</b>:<i class="f">Clone</i>().Parent = <b>player</b>.Character</span><span class="l">	<i class="k">end</i></span><span class="l"><i class="k">end</i></span></code></pre></figure></li>
     </ol>
-  </div>
-  <div class="three">
-    <figure><figcaption>You write this</figcaption><pre class="code"><code><span class="l"><i class=k>local</i> Players = game:<i class=f>GetService</i>(<i class=s>"Players"</i>)</span><span class="l"> </span><span class="l"><i class=k>local</i> DAY = <i class=n>60</i> * <i class=n>60</i> * <i class=n>24</i></span><span class="l"> </span><span class="l"><i class=c>-- put coins or gems into a player's wallet</i></span><span class="l"><i class=k>local</i> <i class=k>function</i> <i class=f>pay</i>(player, kind, amount)</span><span class="l">    <i class=k>local</i> wallet = player:<i class=f>FindFirstChild</i>(<i class=s>"Wallet"</i>)</span><span class="l">    <i class=k>if</i> wallet <i class=k>then</i></span><span class="l">        wallet[kind].Value += amount</span><span class="l">    <i class=k>end</i></span><span class="l"><i class=k>end</i></span><span class="l"> </span><span class="l"><i class=c>-- a gift for everybody who comes back after a day</i></span><span class="l">Players.PlayerAdded:<i class=f>Connect</i>(<i class=k>function</i>(player)</span><span class="l">    <i class=k>local</i> lastVisit = player:<i class=f>GetAttribute</i>(<i class=s>"LastVisit"</i>)</span><span class="l">    <i class=k>if</i> os.<i class=f>time</i>() - lastVisit &lt; DAY <i class=k>then</i></span><span class="l">        <i class=k>return</i></span><span class="l">    <i class=k>end</i></span><span class="l"> </span><span class="l">    <i class=f>pay</i>(player, <i class=s>"Coins"</i>, <i class=n>100</i>)</span><span class="l">    <i class=f>pay</i>(player, <i class=s>"Gems"</i>, <i class=n>5</i>)</span><span class="l"> </span><span class="l">    <i class=k>for</i> i = <i class=n>1</i>, <i class=n>3</i> <i class=k>do</i></span><span class="l">        player.Slots[<i class=s>"Slot"</i> .. i].Visible = <i class=k>true</i></span><span class="l">    <i class=k>end</i></span><span class="l"><i class=k>end</i>)</span></code></pre></figure>
-    <figure><figcaption>The game ships this</figcaption><pre class="hexs" aria-label="780 bytes of bytecode">0E 03 12 06 57 61 6C 6C 65 74 0E 46 69 6E 64 46 69 72 73 74 43 68 69 6C 64 05 56 61 6C 75 65 03 70 61 79 09 4C 61 73 74 56 69 73 69 74 0C 47 65 74 41 74 74 72 69 62 75 74 65 02 6F 73 04 74 69 6D 65 05 43 6F 69 6E 73 04 47 65 6D 73 05 53 6C 6F 74 73 04 53 6C 6F 74 07 56 69 73 69 62 6C 65 04 67 61 6D 65 07 50 6C 61 79 65 72 73 0A 47 65 74 53 65 72 76 69 63 65 0B 50 6C 61 79 65 72 41 64 64 65 64 07 43 6F 6E 6E 65 63 74 00 03 5D 06 03 00 00 08 00 0D 05 05 00 00 14 03 00 03 01 00 00 00 57 03 03 02 00 00 00 00 1A 03 06 00 0D 04 03 01 0F 05 04 EC 02 00 00 00 21 05 05 02 10 05 04 EC 02 00 00 00 16 00 01 00 03 03 01 03 02 03 03 00 06 04 01 18 00 00 00 00 00 01 01 00 00 00 00 00 02 07 00 00 00 00 01 00 03 0A A8 03 07 01 00 00 08 00 44 05 03 00 00 14 01 00 12 01 00 00 00 57 01 03 02 00 00 00 00 0C 03 04 00 00 0C 20 80 57 03 01 02 01 00 00 00 22 02 03 01 05 03 05 00 20 02 02 00 03 00 00 00 16 00 01 00 05 04 06 00 14 02 00 03 07 00 00 00 57 02 03 02 02 00 00 00 1A 02 07 00 0F 03 02 87 08 00 00 00 0F 04 03 EC 09 00 00 00 27 04 04 0A 10 04 03 EC 09 00 00 00 05 04 06 00 14 02 00 03 07 00 00 00 57 02 03 02 03 00 00 00 1A 02 07 00 0F 03 02 95 0B 00 00 00 0F 04 03 EC 09 00 00 00 27 04 04 0C 10 04 03 EC 09 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 01 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 02 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 0F 03 00 A6 0D 00 00 00 05 05 0E 00 04 06 03 00 31 04 05 06 0D 02 03 04 03 03 01 00 10 03 02 80 0F 00 00 00 16 00 01 00 10 03 05 03 06 03 07 03 08 04 00 0C 20 80 02 00 00 00 00 00 18 F5 40 03 01 03 02 03 09 03 03 02 00 00 00 00 00 00 59 40 03 0A 02 00 00 00 00 00 00 14 40 03 0B 03 0C 03 0D 00 0E 00 01 18 08 00 00 00 00 01 00 00 00 00 00 00 00 01 F6 00 00 00 00 01 01 00 00 00 00 00 00 FE 00 00 00 00 01 01 00 00 00 00 00 00 0F 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 02 07 00 00 00 00 04 00 03 00 07 00 11 00 1E 25 74 05 00 00 01 0A 00 0F 41 00 00 00 0C 00 01 00 00 00 00 40 05 02 02 00 14 00 00 16 03 00 00 00 15 00 03 02 40 01 04 00 0F 02 00 28 05 00 00 00 40 04 06 00 14 02 02 C7 07 00 00 00 15 02 03 01 16 00 01 00 08 03 0E 04 00 00 00 40 03 0F 03 10 06 00 03 11 06 01 03 12 02 00 01 01 00 01 18 00 00 00 00 00 00 00 05 08 00 00 00 00 00 0D 01 00 00 00 00 00 1F 02</pre></figure>
-    <figure><figcaption>Tovek reads it back</figcaption><pre class="code"><code><span class="l"><i class=k>local</i> Players = game:<i class=f>GetService</i>(<i class=s>"Players"</i>)</span><span class="l"> </span><span class="l"><i class=k>local</i> <i class=k>function</i> <i class=f>pay</i>(player, key, p) <i class=c>-- 2 equivalent calls inferred from this helper</i></span><span class="l">    <i class=k>local</i> wallet = player:<i class=f>FindFirstChild</i>(<i class=s>"Wallet"</i>)</span><span class="l">    <i class=k>if</i> wallet <i class=k>then</i></span><span class="l">        wallet[key].Value += p</span><span class="l">    <i class=k>end</i></span><span class="l"><i class=k>end</i></span><span class="l"> </span><span class="l">Players.PlayerAdded:<i class=f>Connect</i>(<i class=k>function</i>(player)</span><span class="l">    <i class=k>local</i> lastVisit = player:<i class=f>GetAttribute</i>(<i class=s>"LastVisit"</i>)</span><span class="l">    <i class=k>if</i> os.<i class=f>time</i>() - lastVisit &lt; <i class=n>86400</i> <i class=k>then</i></span><span class="l">        <i class=k>return</i></span><span class="l">    <i class=k>end</i></span><span class="l"> </span><span class="l">    <i class=f>pay</i>(player, <i class=s>"Coins"</i>, <i class=n>100</i>) <i class=c>-- inferred equivalent call</i></span><span class="l">    <i class=f>pay</i>(player, <i class=s>"Gems"</i>, <i class=n>5</i>) <i class=c>-- inferred equivalent call</i></span><span class="l"> </span><span class="l">    <i class=k>for</i> i = <i class=n>1</i>, <i class=n>3</i> <i class=k>do</i></span><span class="l">        player.Slots[<i class=s>"Slot"</i> .. i].Visible = <i class=k>true</i></span><span class="l">    <i class=k>end</i></span><span class="l"><i class=k>end</i>)</span></code></pre></figure>
+    <div class="steps" role="group" aria-label="The four states of the script"><button type="button">You write</button><button type="button">Names go</button><button type="button">Bytes</button><button type="button">Read back</button></div>
+    <div class="edge" aria-hidden="true"></div>
   </div>
 </section>
 
 <section class="speed" id="speed" aria-labelledby="speed-h">
-  <div class="stage">
-    <picture class="bg"><source media="(max-aspect-ratio: 4/5)" srcset="assets/v3/city-tall.webp"><img src="assets/v3/city.webp" alt="A city at night on black water with every window lit." width="1920" height="1080" loading="lazy"></picture>
-    <canvas class="city" aria-hidden="true"></canvas>
-    <div class="over">
-      <h2 id="speed-h">A whole city in 15&nbsp;seconds.</h2>
-      <p>Every window is one script. 46,504 of them, from 13 real games. They light up as fast as Tovek V3 Beta works.</p>
-    </div>
-    <div class="clock"><p><output id="count">46,504</output><span>scripts read</span></p><p><output id="time">14.9 s</output><span>on one PC</span></p><p><output>0</output><span>failed</span></p><button type="button" class="btn s q" id="again">Again</button></div>
-    <p class="hover" id="hover" hidden></p>
-  </div>
-  <p class="how-so"><span>Measured on a Core Ultra 9 285K with 24 threads, with the files already in memory, as in any second run. The very first run takes about 24 seconds, because Windows has to make 46,504 new files.</span></p>
+  <div class="head"><h2 id="speed-h">Every stone is one&nbsp;script.</h2><p class="lead">There are 46,504 of them, from 13 real games. The light runs over them in real time: as fast as Tovek V3 reads them.</p></div>
+  <div class="screen"><picture class="pic"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/speed-tall-643.avif 643w" sizes="100vw"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" srcset="assets/home/film/speed-tall-643.webp 643w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/speed-1280.avif 1280w, assets/home/film/speed-1920.avif 1920w, assets/home/film/speed-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/speed-1920.webp" srcset="assets/home/film/speed-1280.webp 1280w, assets/home/film/speed-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="A plain with 46,504 stones up to the horizon. Every one shines with lines of code, and the sun comes up behind them." loading="lazy" decoding="async"></picture><video id="wave" muted playsinline preload="none" aria-hidden="true" tabindex="-1" data-fine="assets/home/film/speed-av1.mp4" data-wide="assets/home/film/speed.mp4" data-tall="assets/home/film/speed-tall.mp4"></video>
+  <div class="clock" data-run="1" data-breath="1.2" data-wave="1" data-count="0,0.0001,0.0002,0.0005,0.0009,0.0014,0.002,0.0027,0.0036,0.0043,0.0053,0.0065,0.0083,0.01,0.0118,0.0141,0.0165,0.0196,0.0232,0.0275,0.0316,0.0362,0.0411,0.0474,0.0541,0.0608,0.0689,0.0782,0.0871,0.0953,0.1065,0.1174,0.1303,0.1454,0.1616,0.1779,0.1929,0.2094,0.2275,0.248,0.269,0.2947,0.3186,0.3449,0.3723,0.3986,0.4318,0.4619,0.4971,0.5344,0.5738,0.6144,0.6514,0.6952,0.744,0.7964,0.845,0.898,0.9517,0.994,1"><p><output id="count" aria-live="off">46,504</output><span>scripts read</span></p><p><output id="time" aria-live="off">1.00 s</output><span>on one PC</span></p><p><output aria-live="off">0</output><span>refused</span></p><button type="button" class="line" id="again">Again</button></div></div>
+  <p class="note">Measured on a Core Ultra 9 285K with 24 threads, in a second run: the files are in memory, and their sources are there already. When all 46,504 sources have to be made new, it takes 11 seconds.</p>
 </section>
 
-<section class="trust" aria-labelledby="trust-h">
-  <picture class="bg"><source media="(max-aspect-ratio: 4/5)" srcset="dix/art/pillars-tall.webp"><img src="dix/art/pillars.webp" alt="Nine tall emerald pillars over black water." width="1600" height="900" loading="lazy"></picture><div class="veil" aria-hidden="true"></div>
+<section class="trust" id="trust" aria-labelledby="trust-h">
+  <div class="screen"><picture class="pic"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/trust-tall-643.avif 643w" sizes="100vw"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" srcset="assets/home/film/trust-tall-643.webp 643w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/trust-1280.avif 1280w, assets/home/film/trust-1920.avif 1920w, assets/home/film/trust-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/trust-1920.webp" srcset="assets/home/film/trust-1280.webp 1280w, assets/home/film/trust-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="A golden ring from very near. Two rows of fine slits stand exactly above each other, the bytes on top and the source below, and green light comes through all of them." loading="lazy" decoding="async"></picture><video id="lock" muted playsinline preload="none" aria-hidden="true" tabindex="-1" data-fine="assets/home/film/trust-av1.mp4" data-wide="assets/home/film/trust.mp4" data-tall="assets/home/film/trust-tall.mp4"></video></div>
   <div class="in">
-    <h2 id="trust-h">When it is not sure, it says so.</h2>
-    <p>Before Tovek writes a function down, it holds its plan against the bytecode. If one thing does not fit, you get a clear note there, not code that might be wrong.</p>
-    <ul class="proof">
-      <li><b>1,555</b><span>test programs were decompiled, compiled again and run. Every one still does the same thing.</span></li>
-      <li><b>2,370</b><span>tests guard the code, and they run again on every change.</span></li>
-      <li><b>89.4</b><span>out of 100 on DIX, the index we built to compare Luau decompilers. V2.7 has 77.4. <a href="dix/">See the whole index</a></span></li>
-    </ul>
+    <div class="head"><h2 id="trust-h">When it is not sure, it says so.</h2><p class="lead">Before Tovek writes a function down, it proves its plan against the bytes. If a nice way to write it cannot be proved, it takes a plainer one. If none can be proved, Tovek writes no code for that script, and says where it stopped and why.</p></div>
+    <ul class="proof"><li><b>46,491</b><span>real scripts ran beside what Tovek made of them, in a pretend Roblox that writes down everything they do. Differences: 0.</span></li><li><b>1,460</b><span>tests guard the code, and they run again on every change.</span></li><li><b>90.9</b><span>out of 100 on DIX, the index we built to compare Luau decompilers. V2.7 has 77.3. <a href="dix/">See the whole index</a></span></li></ul>
   </div>
 </section>
 
 <section class="ways" id="ways" aria-labelledby="ways-h">
-  <h2 class="sr" id="ways-h">Three ways to use it</h2>
-  <article><h3>One script.</h3><div><p>Point Tovek at a file and read the result. There is nothing to install, and it never goes online.</p><pre class="term"><code><b>$</b> luau-lifter Shop.luac -e -o Shop.luau</code></pre></div></article>
-  <article><h3>A whole game.</h3><div><p>Give it the folder a script saver wrote. It uses every core and keeps your folders as they are.</p><pre class="term"><code><b>$</b> luau-lifter decompile-folder ./dump ./source
-Done: 46504 decompiled, 0 skipped (no bytecode), 0 failed.</code></pre></div></article>
-  <article><h3>Your own server.</h3><div><p>Start it, and your tools can ask for source over HTTP. It only listens on your machine, and two client scripts come with it.</p><pre class="term"><code><b>$</b> web-server
-Listening on 127.0.0.1:3000</code></pre></div></article>
+  <div class="head"><h2 id="ways-h">Three ways to use&nbsp;it</h2><p class="lead">Unpack the file, open a terminal in that folder, and type one line.</p></div>
+  <ol class="three">
+    <li><picture class="pic"><source type="image/avif" srcset="assets/home/film/stone-868.avif 868w, assets/home/film/stone-1302.avif 1302w" sizes="(max-aspect-ratio: 1/1) 130vw, 42vw"><img src="assets/home/film/stone-1302.webp" width="1302" height="804" alt="One stone, mended along a crack of gold: the source stands on its left half, the bytes on its right." loading="lazy" decoding="async"></picture><h3>One script</h3><p>Give Tovek a file and read the result. With <code translate="no">-o Buy.luau</code> it goes into a file. There is nothing to install, and it never goes online.</p><pre class="term" translate="no"><code><b>$</b> <span class="cmd">./luau-lifter Buy.luac</span><span class="out"><span class="l"><i class="k">local</i> <i class="k">function</i> <i class="f">pay</i>(player, price): boolean <i class="c">-- 1 equivalent call inferred from this helper</i></span><span class="l">	<i class="k">local</i> coins = player.leaderstats.Coins</span><span class="l">	<i class="k">if</i> coins.Value &lt; price <i class="k">then</i></span><span class="l"><span class="c">…</span></span></span></code><button type="button" data-copy="./luau-lifter Buy.luac">Copy</button></pre></li>
+    <li><picture class="pic"><source type="image/avif" srcset="assets/home/film/road-1125.avif 1125w, assets/home/film/road-1688.avif 1688w" sizes="(max-aspect-ratio: 1/1) 130vw, 54vw"><img src="assets/home/film/road-1688.webp" width="1688" height="804" alt="Hundreds of such stones lie side by side and make a road through the dark." loading="lazy" decoding="async"></picture><h3>A whole game</h3><p>Give it the folder a script saver wrote. It uses every core, keeps your folders as they are, and lets the scripts tell each other names.</p><pre class="term" translate="no"><code><b>$</b> <span class="cmd">./luau-lifter decompile-folder ./dump ./source</span><span class="out"><span class="l">Done: 46504 decompiled, 0 skipped (no bytecode), 0 failed.</span><span class="l"><span class="c">…</span></span><span class="l">Time: 1.00s  (46504 files, 0.0 ms/file, 46550 files/s, <span class="c">…</span></span></span></code><button type="button" data-copy="./luau-lifter decompile-folder ./dump ./source">Copy</button></pre></li>
+    <li><picture class="pic"><source type="image/avif" srcset="assets/home/film/gate-868.avif 868w, assets/home/film/gate-1302.avif 1302w" sizes="(max-aspect-ratio: 1/1) 130vw, 42vw"><img src="assets/home/film/gate-1302.webp" width="1302" height="804" alt="Two doors as high as towers. A blade of green light stands between them, and somebody waits before it." loading="lazy" decoding="async"></picture><h3>Your own server</h3><p>Start it, and your tools can ask for source over HTTP. It only listens on your machine. Two client scripts for it are on GitHub: <a href="https://github.com/Kiet1308/Tovek/blob/main/decompile.client.luau">one by one</a>, or <a href="https://github.com/Kiet1308/Tovek/blob/main/decompile-batch.client.luau">all at once</a>.</p><pre class="term" translate="no"><code><b>$</b> <span class="cmd">./web-server</span><span class="out"><span class="l"><span class="c">…</span> Listening on 127.0.0.1:3000</span><span class="l"><span class="c">…</span> Decompiling on 24 threads <span class="c">…</span></span></span></code><button type="button" data-copy="./web-server">Copy</button></pre></li>
+  </ol>
 </section>
 
-<section class="beta" id="beta" aria-labelledby="beta-h">
-  <a class="screen" href="changelog/v3-beta/#film"><img src="changelog/v3-beta/art/poster.webp" alt="" width="1920" height="1080" loading="lazy"><span class="press" aria-hidden="true"><svg viewBox="0 0 120 120"><circle cx="60" cy="60" r="56"/><path d="M50 40v40l32-20z"/></svg></span></a>
-  <div><h2 id="beta-h">V3 Beta is out.</h2><p>A new core, written from zero. Up to 50 times faster than V2.7, and a third more calls brought back.</p><p class="go"><a class="btn" href="changelog/v3-beta/#film">Watch the film</a><a class="btn q" href="changelog/v3-beta/">See what changed</a></p></div>
-</section>
-
-<section class="get" id="get" aria-labelledby="get-h">
-  <h2 id="get-h">Keep it on your PC.</h2>
-  <ul class="dl">
-    <li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-windows-x86_64.zip"><b>Windows</b><span>x86-64</span></a></li>
-    <li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-x86_64.tar.gz"><b>Linux</b><span>x86-64</span></a></li>
-    <li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-linux-aarch64.tar.gz"><b>Linux</b><span>ARM64</span></a></li>
-    <li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3-beta/Tovek-V3-Beta-macos-aarch64.tar.gz"><b>macOS</b><span>Apple silicon</span></a></li>
-  </ul>
-  <p>One zip, two programs, no installer. Free under the MIT licence. <a href="https://github.com/Kiet1308/Tovek/releases">All versions</a></p>
+<section class="door" id="v3" aria-labelledby="v3-h">
+  <a class="screen" href="changelog/v3/" tabindex="-1" aria-hidden="true"><picture class="pic"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/film/one-tall-643.avif 643w" sizes="100vw"><source media="(max-width: 760px) and (max-aspect-ratio: 1/1)" srcset="assets/home/film/one-tall-643.webp 643w" sizes="100vw"><source type="image/avif" srcset="assets/home/film/one-1280.avif 1280w, assets/home/film/one-1920.avif 1920w, assets/home/film/one-2560.avif 2560w" sizes="100vw"><img src="assets/home/film/one-1920.webp" srcset="assets/home/film/one-1280.webp 1280w, assets/home/film/one-1920.webp 1920w" sizes="100vw" width="1920" height="804" alt="One world, joined from many pieces with seams of gold. The sun comes up behind it." loading="lazy" decoding="async"></picture></a>
+  <div class="in"><h2 id="v3-h">V3 is out.</h2><p class="lead">A new engine, written from scratch. One core does all the work, and the scripts of a game are read as one.</p><p class="go"><a class="play" href="changelog/v3/#film"><svg viewBox="0 0 48 48" aria-hidden="true"><circle cx="24" cy="24" r="23"/><path d="M20 16.500v15l12-7.500z"/></svg><span>Watch the film</span><small>2:51</small></a><a class="line" href="changelog/v3/">See what changed</a></p></div>
 </section>
 
 <section class="ask" id="questions" aria-labelledby="ask-h">
-  <h2 id="ask-h">Fair questions.</h2>
-  <div class="qa">
-    <details><summary>Do I get the original source?</summary><p>You get code that does the same and often looks very close. Comments and most variable names are not in the bytecode, so nobody can bring them back. Tovek picks new names from the way each value is used.</p></details>
-    <details><summary>Is there AI in it?</summary><p>No. Tovek follows fixed rules. The same file gives the same source every time, and you can look up why.</p></details>
+  <h2 id="ask-h">Fair questions</h2>
+  <div class="qa"><div>
+    <details open><summary>Do I get the original source?</summary><p>You get code that does the same and often looks very close. Comments are gone for good. Most variable names are not in the bytecode either, so Tovek picks new ones from the way each value is used. If a function comes from a public library that the program knows, it writes the names its author gave.</p></details>
+    <details><summary>Is there AI in it?</summary><p>No. Tovek follows fixed rules, and you can look them up. The same files give the same source every time.</p></details>
     <details><summary>Where do my files go?</summary><p>Nowhere. On this page the whole decompiler runs inside your browser. The program you download never opens a connection, except the server you start yourself, and that one listens on your own machine.</p></details>
-    <details><summary>Which files can it read?</summary><p>Luau bytecode from version 3 to 14, as a plain file or as the text that script savers write. That covers what Roblox games ship today.</p></details>
-    <details><summary>What about protected scripts?</summary><p>You see what is really in the file. If somebody ran the script through an obfuscator, that is the obfuscator’s code, and Tovek does not take it off.</p></details>
-    <details><summary>What do the comments beside some calls mean?</summary><p>The compiler had replaced that call with a copy of the function, and Tovek put the call back so that you can read it. The game still runs the copy there. If you hook the function, that place will not be caught.</p></details>
+    <details><summary>Is this page as good as the program?</summary><p>It is the same engine, and it knows the public libraries too. One thing only the program does for now: it reads a whole game at once, so that its scripts tell each other names.</p></details>
+    </div><div>
+    <details><summary>Which files can it read?</summary><p>Luau bytecode from version 3 to 14 and the newer format with classes, as a plain file or as the text that script savers write. That covers what Roblox games ship today. If a script was written with another key, Tovek finds the key by itself.</p></details>
+    <details><summary>Can it read server scripts?</summary><p>Only if you have the file. A game sends its players the scripts that run on their side, LocalScripts and ModuleScripts. The scripts of its server stay on the server.</p></details>
+    <details><summary>What about protected scripts?</summary><p>You see what is really in the file. If somebody ran the script through an obfuscator, you get the obfuscator’s code. Tovek puts parts that were cut up and moved back in order. The rest stays as it is.</p></details>
+    <details><summary>What do the comments beside some calls mean?</summary><p>The compiler had put a copy of the function there instead of the call. Tovek writes the call again so that you can read it. The game still runs the copy. If you hook the function, that place will not be caught.</p></details>
     <details><summary>Something came out wrong. Now what?</summary><p>Please <a href="https://github.com/Kiet1308/Tovek/issues">open an issue</a> or tell us <a href="https://discord.gg/phY6VUDSF7">on Discord</a>. Wrong output is the one thing we always fix first.</p></details>
-  </div>
+  </div></div>
+</section>
+
+<section class="get" id="get" aria-labelledby="get-h">
+  <picture class="ground"><source media="(max-aspect-ratio: 1/1)" type="image/avif" srcset="assets/home/shore/dawn-tall-720.avif 720w, assets/home/shore/dawn-tall-1080.avif 1080w" sizes="max(100vw, 56svh)"><source type="image/avif" srcset="assets/home/shore/dawn-wide-1280.avif 1280w, assets/home/shore/dawn-wide-1920.avif 1920w, assets/home/shore/dawn-wide-2560.avif 2560w" sizes="max(100vw, 178svh)"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/shore/dawn-tall-1080.webp"><img src="assets/home/shore/dawn-wide-1920.webp" width="1920" height="1080" alt="The same shore in the morning. The sky is green and gold, somebody in a long coat still stands there, and the code still stands in the sand." loading="lazy" decoding="async"></picture>
+  <noscript><picture class="ground"><source media="(max-aspect-ratio: 1/1)" srcset="assets/home/dawn-tall.webp"><img src="assets/home/dawn-wide.webp" width="1920" height="1080" alt="" loading="lazy"></picture></noscript>
+  <div class="sea" id="dawn" aria-hidden="true"></div>
+  <div class="end"><h2 id="get-h" aria-label="Free and open source."><span aria-hidden="true">Free and <br class="up">open source<i>.</i></span></h2><p class="lead">Keep it on your computer: one&nbsp;file, two&nbsp;programs, no&nbsp;installer.</p></div>
+  <div class="in"><ul class="dl"><li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-windows-x86_64.zip"><b>Windows</b><span>x86-64</span><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M10 1v14M4 9.500l6 6 6-6M1 21h18"/></svg></a></li><li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-linux-x86_64.tar.gz"><b>Linux</b><span>x86-64</span><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M10 1v14M4 9.500l6 6 6-6M1 21h18"/></svg></a></li><li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-linux-aarch64.tar.gz"><b>Linux</b><span>ARM64</span><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M10 1v14M4 9.500l6 6 6-6M1 21h18"/></svg></a></li><li><a href="https://github.com/Kiet1308/Tovek/releases/download/v3.0/Tovek-V3-macos-aarch64.tar.gz"><b>macOS</b><span>Apple silicon only</span><svg viewBox="0 0 20 22" aria-hidden="true"><path d="M10 1v14M4 9.500l6 6 6-6M1 21h18"/></svg></a></li></ul><p>Under the <a href="https://github.com/Kiet1308/Tovek/blob/main/LICENSE.txt">MIT licence</a>. <a href="https://github.com/Kiet1308/Tovek/releases">All versions</a></p></div>
 </section>
 </main>
 <footer class="foot">
   <p>Built on <a href="https://github.com/Stefanuk12/medal-decompiler">medal</a>. In memory of Jujhar Singh (KowalskiFX) and Mathias Pedersen (Costomality).</p>
-  <nav aria-label="Footer"><a href="changelog/v3-beta/">V3 Beta</a><a href="changelog.html">All releases</a><a href="dix/">DIX</a><a href="https://github.com/Kiet1308/Tovek">GitHub</a><a href="https://discord.gg/phY6VUDSF7">Discord</a><button type="button" class="motion" data-to="off">Turn motion off</button></nav>
+  <nav aria-label="Footer"><a href="#questions">Questions</a><a href="changelog/v3/">V3</a><a href="changelog.html">All releases</a><a href="dix/">DIX</a><a href="https://github.com/Kiet1308/Tovek">GitHub</a><a href="https://discord.gg/phY6VUDSF7">Discord</a></nav>
   <p>© 2026 Tovek. Not affiliated with Roblox.</p>
 </footer>
-<div class="drop" id="drop" hidden><p>Let go.</p><span>It stays on this computer.</span></div>
+<div class="drop" id="drop" hidden><p>Let go<i>.</i></p><span>It stays on this computer.</span></div>
 </body>
 </html>
