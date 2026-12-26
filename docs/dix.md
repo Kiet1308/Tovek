@@ -203,8 +203,8 @@ measured correctness as `100 × p¹⁰` for a pass rate `p`; Struct, Read, Inlin
 the source. Version 2 replaced it because five of the nine votes asked one question that four tools had
 answered in full, because Read could be won by spelling (`return nil` got 100), and because Names did not
 ask which variable a name was on. `check`, `score --index 1.1` and `board --index 1.1` still score a plan
-of that time. Its generated programs were drawn on 18 December 2026. Tovek V3 is newer and was run on them
-while it was built, so for Tovek V3 they are not new.
+of that time. Its generated programs were drawn on 18 December 2026. Tovek V3 and
+its Beta are newer and were run on them while they were built, so for these two they are not new.
 
 ## Limits
 

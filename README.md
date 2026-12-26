@@ -57,7 +57,7 @@ is the lifter for Lua 5.1.
   the event gives: `dt = RunService.Heartbeat:Wait()`.
 - A variable whose type the bytecode recorded for native code says it where nothing else does:
   `local size: vector = p.size`.
-- A function says the types of its parameters too, and more results, where its code leaves only one:
+- A function says the types of its parameters too, and of more results, where its code leaves only one:
   `function Turret:FindPlayer(p): Player?`.
 - Constants read as somebody writes them: `Price = 2_500_000`, `Chance = 1 / 4500`, `Vector3.zero`.
 - Scripts are read from any `.lua`, `.luac`, `.luauc` or `.bin` file, as bytecode or as base64, with
@@ -590,7 +590,7 @@ node scripts/check_worker_runtime.mjs target/worker-bundle target/worker-runtime
 
 Do not use the default WASM build with `panic=abort`: the Worker's source refuses to compile
 that way. `--no-opt` keeps exception handling as it is, and the Worker's profile keeps the
-metadata wasm-bindgen needs. To check the runtime here, from the root folder:
+metadata wasm-bindgen needs. To check the runtime locally, from the root folder:
 
 ```sh
 npm install --prefix out/worker-runtime --no-audit --no-fund miniflare@5.20260925.0-alpha
@@ -704,8 +704,8 @@ programs, and `--crowded` makes functions that nearly use up what Luau has: 255 
 variables, many of them out of scope already. There the output needs `do` blocks of its own, and
 one register counted short breaks the whole script.
 
-The manifest of a batch analysis uses `corpus_hash_algorithm: ordered-content-sha256-v2`: the
-paths in their order, together with the SHA-256 of the very data each worker has read. It is not
+The manifest of a batch analysis uses `corpus_hash_algorithm: ordered-content-sha256-v2`: a
+hash of the paths in their order, together with the SHA-256 of the very data each worker has read. It is not
 the value of the old corpus algorithm; compare hashes only under the same name of the algorithm.
 
 ---

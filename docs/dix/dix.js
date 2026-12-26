@@ -16,7 +16,7 @@ if (moving) {
 }
 
 // ---- the board: the same rows, sorted by what you ask for
-const rows = $$('.rows li'), about = $('.about'), SAY = { ix: 'The plain average of all nine evaluations.', ok: 'Run, Strip, Fuzz and EMI: is the code still right, every single time?', rd: 'Struct, Read, Inline and Names: would you want to read it?', ho: 'Fuzz and EMI: programs a machine made on 18 December. Tovek V3 is newer than they are and was run on them while we built it.' };
+const rows = $$('.rows li'), about = $('.about'), SAY = { ix: 'The plain average of all nine evaluations.', ok: 'Run, Strip, Fuzz and EMI: is the code still right, every single time?', rd: 'Struct, Read, Inline and Names: would you want to read it?', ho: 'Fuzz and EMI: programs a machine made on 18 December. Tovek V3 and its Beta are newer than they are and were run on them while we built them.' };
 $$('.tabs button').forEach(b => b.onclick = () => {
   const k = b.dataset.k; $$('.tabs button').forEach(x => x.setAttribute('aria-pressed', x === b)); about.textContent = SAY[k];
   [...rows].sort((x, y) => y.dataset[k] - x.dataset[k] || x.dataset.o - y.dataset.o).forEach((r, i) => { r.style.setProperty('--r', i); r.parentNode.append(r); });

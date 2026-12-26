@@ -20,7 +20,7 @@ V3 has one engine for every function. The Beta gave about a tenth of the functio
 - More parameters are called `self`, or after the field they are stored in. More counters, sums and lists have names of their own. What is kept from one call to the next is the last one (`lastAnim`), a copy that is only compared later is this one (`thisCount`), and one that outlives a new value is the previous one.
 - What a script waits for is called after what the event gives: `dt = RunService.Heartbeat:Wait()`.
 - A variable whose type the bytecode recorded for native code says it where nothing else does: `local size: vector = p.size`.
-- A function says the types of its parameters too, and more results, where its code leaves only one: `function Turret:FindPlayer(p): Player?`.
+- A function says the types of its parameters too, and of more results, where its code leaves only one: `function Turret:FindPlayer(p): Player?`.
 - Constants read as somebody writes them: `Price = 2_500_000`, `Chance = 1 / 4500`, `Vector3.zero`.
 - The Beta often wrote a temporary, a statement or `:format` where a value reads better: `return a < b`, `local x = if a then b else c`, `` `{a}: {b}` ``, `t.x, t.y = f()`. Library calls have no needless parentheses around them.
 - In bytecode that is not Roblox's, a folded vector stands where it is used, not in a `createVector` at the top of the script.
