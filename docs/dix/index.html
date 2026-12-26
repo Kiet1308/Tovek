@@ -108,7 +108,7 @@
     <li class="src" style="--r:0"><span class="nm"><b>The source itself</b><small>full marks</small></span><span class="b" style="--v:80.8"><i></i></span><output>80.8</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  100&#10;Names  100"><s style="--v:61.7"></s><s style="--v:100.0"></s><s style="--v:100.0"></s></span></li>
     <li class="me" style="--r:1"><span class="nm"><a href="https://github.com/Kiet1308/Tovek">Tovek V3</a><small>runs on your PC</small></span><span class="b" style="--v:62.4"><i></i></span><output>62.4</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  96.2&#10;Names  30.0"><s style="--v:61.7"></s><s style="--v:96.2"></s><s style="--v:30.0"></s></span></li>
     <li class="old" style="--r:2"><span class="nm"><a href="https://github.com/Kiet1308/Tovek/releases/tag/v3-beta">Tovek V3 Beta</a><small>runs on your PC</small></span><span class="b" style="--v:61.4"><i></i></span><output>61.4</output><span class="mini" aria-hidden="true" data-tip="Right  61.7&#10;Shape  94.2&#10;Names  28.2"><s style="--v:61.7"></s><s style="--v:94.2"></s><s style="--v:28.2"></s></span></li>
-    <li class="" style="--r:3"><span class="nm"><a href="https://unlu.ac">unlu 0.5.9</a><small>web service</small></span><span class="b" style="--v:53.3"><i></i></span><output>53.3</output><span class="mini" aria-hidden="true" data-tip="Right  46.3&#10;Shape  93.4&#10;Names  27.3"><s style="--v:46.3"></s><s style="--v:93.4"></s><s style="--v:27.3"></s></span></li>
+    <li class="" style="--r:3"><span class="nm"><a href="https://unlu.ac">unlu 0.5.9</a><small><a href="#unlu">61.0 without one mistake</a></small></span><span class="b" style="--v:53.3"><u style="--w:61.0"></u><i></i></span><output>53.3</output><span class="mini" aria-hidden="true" data-tip="Right  46.3&#10;Shape  93.4&#10;Names  27.3"><s style="--v:46.3"></s><s style="--v:93.4"></s><s style="--v:27.3"></s></span></li>
     <li class="old" style="--r:4"><span class="nm"><a href="https://github.com/Kiet1308/Tovek/releases/tag/v2.7">Tovek V2.7</a><small>runs on your PC</small></span><span class="b" style="--v:48.2"><i></i></span><output>48.2</output><span class="mini" aria-hidden="true" data-tip="Right  47.0&#10;Shape  80.5&#10;Names  18.4"><s style="--v:47.0"></s><s style="--v:80.5"></s><s style="--v:18.4"></s></span></li>
     <li class="" style="--r:5"><span class="nm"><a href="https://github.com/Scrensayol/sunberry">Sunberry 0.5.7</a><small>runs on your PC</small></span><span class="b" style="--v:42.8"><i></i></span><output>42.8</output><span class="mini" aria-hidden="true" data-tip="Right  34.5&#10;Shape  87.4&#10;Names  14.9"><s style="--v:34.5"></s><s style="--v:87.4"></s><s style="--v:14.9"></s></span></li>
     <li class="" style="--r:6"><span class="nm"><a href="https://github.com/taze292/astra-decompiler">Astra 0.7.1</a><small>runs on your PC</small></span><span class="b" style="--v:37.6"><i></i></span><output>37.6</output><span class="mini" aria-hidden="true" data-tip="Right  29.4&#10;Shape  77.6&#10;Names  14.1"><s style="--v:29.4"></s><s style="--v:77.6"></s><s style="--v:14.1"></s></span></li>
@@ -116,10 +116,32 @@
     <li class="" style="--r:8"><span class="nm"><a href="https://github.com/SecondNewtonLaw/Fission">Fission 1.0.11</a><small>runs on your PC</small></span><span class="b" style="--v:36.2"><i></i></span><output>36.2</output><span class="mini" aria-hidden="true" data-tip="Right  27.7&#10;Shape  77.8&#10;Names  11.5"><s style="--v:27.7"></s><s style="--v:77.8"></s><s style="--v:11.5"></s></span></li>
   </ol>
   <p class="call">The source itself gets 80.8: so few questions cannot prove more. Tovek V3 and its Beta got no program wrong. What sets them apart is shape and names.</p>
+  <div class="trial" id="unlu">
+    <h3>unlu: one mistake, counted 16 times</h3>
+    <p>unlu got all 219 files of real programs and 373 of the 389 machine’s programs right. In the other 16 one printed value is wrong, and it is the same one every time: <code>0</code> instead of <code>-0</code>.</p>
+    <div class="beside">
+      <figure><figcaption>The program</figcaption><pre tabindex="0"><code>local function put(t, k)
+    t.a = 1 - k
+    t.b = k * 10
+    record(t.a, t.b)
+end
+
+put(sink, <b>-0</b>)</code></pre></figure>
+      <figure><figcaption>What unlu writes</figcaption><pre tabindex="0"><code>local function put(t, k)
+    t.a = 1 - k
+    t.b = k * 10
+    record(t.a, t.b)
+end
+
+put(sink, <i>0</i>)</code></pre></figure>
+    </div>
+    <p>Luau works the two sums out ahead of time. All that is left in the bytecode are the numbers 1 and -0. unlu puts the call back, which is the hard part, but with 0.</p>
+    <p>It is a real mistake, but only one, and it costs so much because of us: this little function stands in 210 of the 389 programs our machine wrote, and in 60 of them it gets -0. In the 521 files that people wrote, nobody uses -0 even once.</p>
+    <p><strong>Without this one mistake unlu has 61.0, not 53.3.</strong> That is 0.4 behind the Beta and 1.4 behind Tovek V3. The hollow end of its bar shows it.</p>
+  </div>
   <div class="trial">
     <h3>This is a trial, not a ranking</h3>
     <p>In a real round every tool is frozen before the questions are drawn, and all authors see their results a week before everybody else. Neither was done here. Tovek V3 refused one of these programs on 24 December and was mended, so it had a head start.</p>
-    <p>All 16 mistakes of unlu are the same one: it writes <code>0</code> where the program had <code>-0</code>, and our machine likes that number too much. Without it unlu would stand at 61.0, next to the Beta.</p>
     <p>Composite, luacid, LuaRust, Oracle and lua.expert have not been asked these questions yet. They come with the first real round. Read <a href="https://github.com/Kiet1308/Tovek/blob/main/docs/dix.md">how DIX 2 works</a>, or <a href="https://github.com/Kiet1308/Tovek/issues">tell us where we are wrong</a>.</p>
   </div>
   <details class="table"><summary>All numbers of the trial</summary>

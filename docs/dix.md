@@ -212,8 +212,11 @@ its Beta are newer and were run on them while they were built, so for these two 
   that ran. The modules are never run at all.
 - There are only about 220 real files, so the real half of Correct cannot go past 59.
 - The generated half counts how often the generator draws a construct, so one mistake can fail many
-  programs. In the trial round 52 of the 72 wrong programs of one tool came from one mistake. The
-  column without generated programs shows what that does to the order.
+  programs. In the trial round 52 of the 72 wrong programs of one tool came from one mistake, and all
+  16 of unlu 0.5.9 from another: it writes `0` for `-0` when it puts back a call of one small helper.
+  That helper stands in 210 of the 389 programs, and in 60 of them it gets `-0`; the 521 real files of
+  the round never use that number. Without the mistake unlu has 61.0 instead of 53.3. The column
+  without generated programs shows what such a mistake does to the order.
 - Names asks for the author's own word: `amount` for `count` is worth nothing, however good it is.
   Bytecode does not hold the names of local variables, so nobody gets near 100.
 - A tool that builds a program very differently pairs fewer variables, and so can score less in Names.
