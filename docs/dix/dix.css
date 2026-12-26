@@ -24,7 +24,7 @@
 .one .big { font-size: min(21vw, 27vh); margin: .07em 0 .06em; }
 .one p:last-child { color: #d6e9df; font-size: clamp(16px, 1.25vw, 22px); text-shadow: 0 1px 14px #000; }
 .js .nine li, .js .one { visibility: hidden; opacity: 0; }
-html:not(.js) .pillars .hero { position: relative; top: auto; left: auto; min-height: var(--pic); padding: clamp(92px, 15vh, 170px) var(--pad) 0; }
+html:not(.js) .pillars .hero { position: relative; inset: auto; min-height: var(--pic); padding: clamp(92px, 15vh, 170px) var(--pad) 0; }
 html:not(.js) .nine { display: grid; grid-template-columns: repeat(auto-fit, minmax(290px, 1fr)); gap: 46px clamp(24px, 3.4vw, 64px); padding: 30px var(--pad) 40px; }
 html:not(.js) .nine li { position: static; translate: none; }
 html:not(.js) .nine h3 { font-size: 40px; } html:not(.js) .nine .ask { font-size: 1.05em; } html:not(.js) .nine .how { font-size: 1em; }
@@ -37,7 +37,7 @@ html:not(.js) .one { position: relative; inset: auto; padding: 50px var(--pad) 4
 .tabs button:hover { border-color: #eafff3; color: #fff; }
 .tabs button[aria-pressed=true] { background: #eafff3; border-color: #eafff3; color: #00160a; box-shadow: 0 0 30px rgba(45, 245, 142, .45); }
 .about { margin: 18px var(--pad) 0; color: var(--dim); min-height: 1.55em; }
-.rows { --h: clamp(50px, 6.6vh, 66px); list-style: none; padding: 0; position: relative; margin: 26px var(--pad) 0; height: calc(var(--h)*12); }
+.rows { --h: clamp(50px, 6.6vh, 66px); list-style: none; padding: 0; position: relative; margin: 26px var(--pad) 0; height: calc(var(--h)*13); }
 .rows li { position: absolute; inset: 0 0 auto; height: var(--h); transform: translateY(calc(var(--r)*var(--h))); transition: transform .9s cubic-bezier(.3, .9, .2, 1); display: grid; grid-template-columns: minmax(9.4em, 15vw) minmax(0, 1fr) 3.6em clamp(96px, 9vw, 150px); gap: clamp(12px, 1.8vw, 32px); align-items: center; border-top: 1px solid var(--line); }
 .rows .nm { line-height: 1.15; min-width: 0; } .rows .nm a { font-weight: 620; font-stretch: 106%; text-decoration: none; } .rows .nm a:hover { color: var(--em); } .rows .nm small { display: block; color: var(--faint); font-size: 14px; }
 .rows .b { height: 17px; } .rows .b i { display: block; height: 100%; width: calc(var(--v)*1%); min-width: 3px; background: var(--rest); border-radius: 0 4px 4px 0; transition: width .9s cubic-bezier(.3, .9, .2, 1); }

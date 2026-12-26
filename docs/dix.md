@@ -115,16 +115,18 @@ same stored outputs:
 
 | | Published 2026-12-22 | 1.1 | | Published 2026-12-22 | 1.1 |
 |---|---|---|---|---|---|
-| unlu 0.5.7 | not out yet | 90.2 | Fission 1.0.11 | 72.8 | 75.6 |
+| Tovek V3 | not out yet | 90.9 | Tovek V2.7 | 77.4 | 77.3 |
+| unlu 0.5.9 | not out yet | 90.2 | Fission 1.0.11 | 72.8 | 75.6 |
 | Tovek V3 Beta | 89.4 | 89.4 | Oracle v2 | 65.3 | 74.8 |
 | Composite | 83.7 | 86.0 | unlu 0.5.2 | 70.8 | 74.4 |
 | luacid | 71.7 | 82.8 | lua.expert | 65.8 | 72.1 |
 | Sunberry 0.5.7 | 79.4 | 82.2 | Astra 0.7.1 | 54.9 | 63.5 |
 | LuaRust 2.11.2 | 78.1 | 81.3 | AnnonyA 0.2.0 | 59.8 | 62.3 |
-| Tovek V2.7 | 77.4 | 77.3 | | | |
 
-unlu 0.5.7 came out after version 1 was published; its outputs were collected on 2026-12-23 for the
-same inputs. With the mended test it is ahead of every released Tovek.
+unlu 0.5.7 and 0.5.9 came out after version 1 was published; their outputs were collected on
+2026-12-23 and 2026-12-24 for the same inputs, and both score the same. With the mended test they are
+ahead of Tovek V3 Beta. Tovek V3 was scored on 2026-12-26 with `--no-library-names`, because some of
+the public modules in the test are libraries it knows by name.
 
 The failures that were left after the mends of 23 December were run again and their first differences
 read: the output really did something else. The rule about spellings, made on 24 December, lets two of
@@ -201,7 +203,8 @@ measured correctness as `100 × p¹⁰` for a pass rate `p`; Struct, Read, Inlin
 the source. Version 2 replaced it because five of the nine votes asked one question that four tools had
 answered in full, because Read could be won by spelling (`return nil` got 100), and because Names did not
 ask which variable a name was on. `check`, `score --index 1.1` and `board --index 1.1` still score a plan
-of that time.
+of that time. Its generated programs were drawn on 18 December 2026. Tovek V3 is newer and was run on them
+while it was built, so for Tovek V3 they are not new.
 
 ## Limits
 
