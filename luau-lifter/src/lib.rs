@@ -1624,9 +1624,29 @@ fn split_shared_loop_headers(function: &mut Function) {
             }
             // The inner loop leaves only into the others: its `break` and its
             // failed condition reach the outer loop's single post-inner-loop
-            // continuation (`until`), and every outer latch is reached through
-            // that continuation rather than through sibling `if/elseif` arms
-            // of a single multi-`continue` loop.
+            // continuation (`until`), possibly through empty unconditional
+            // jump trampolines emitted at -O0, and every outer latch is reached
+            // through that continuation rather than through sibling `if/elseif`
+            // arms of a single multi-`continue` loop.
+            let resolve_continuation = |mut target: NodeIndex| {
+                for _ in 0..8 {
+                    let Some(block) = function.block(target) else {
+                        break;
+                    };
+                    if !block.is_empty() {
+                        break;
+                    }
+                    let mut succs = function.successor_blocks(target);
+                    let (Some(next), None) = (succs.next(), succs.next()) else {
+                        break;
+                    };
+                    if next == header || next == target {
+                        break;
+                    }
+                    target = next;
+                }
+                target
+            };
             let leaves_into_others = |nodes: &FxHashSet<NodeIndex>| {
                 let mut exits = FxHashSet::default();
                 for &node in nodes {
@@ -1637,14 +1657,14 @@ fn split_shared_loop_headers(function: &mut Function) {
                         if !distinct.iter().any(|other| *other != nodes && other.contains(&target)) {
                             return false;
                         }
-                        exits.insert(target);
+                        let resolved = resolve_continuation(target);
+                        if !distinct.iter().all(|other| *other == nodes || other.contains(&resolved)) {
+                            return false;
+                        }
+                        exits.insert(resolved);
                     }
                 }
-                let mut iter = exits.into_iter();
-                let (Some(exit), None) = (iter.next(), iter.next()) else {
-                    return false;
-                };
-                distinct.iter().all(|other| *other == nodes || other.contains(&exit))
+                exits.len() == 1
             };
             // Of several the innermost: its back edge stands first in the code.
             let inner = distinct.iter().copied().find(|nodes| leaves_into_others(nodes))?;
@@ -3925,6 +3945,36 @@ mod shared_loop_header_tests {
             (header, BlockEdge::new(BranchType::Then)),
             (outer_until, BlockEdge::new(BranchType::Else)),
         ]);
+        function.set_edges(outer_until, vec![
+            (exit, BlockEdge::new(BranchType::Then)),
+            (header, BlockEdge::new(BranchType::Else)),
+        ]);
+
+        let before = function.graph().node_count();
+        split_shared_loop_headers(&mut function);
+        assert_eq!(function.graph().node_count(), before + 1);
+    }
+
+    #[test]
+    fn nested_repeat_while_with_empty_break_trampoline_splits() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let header = function.new_block();
+        let inner_body = function.new_block();
+        let break_trampoline = function.new_block();
+        let outer_until = function.new_block();
+        let exit = function.new_block();
+        function.set_entry(entry);
+        function.set_edges(entry, vec![(header, BlockEdge::new(BranchType::Unconditional))]);
+        function.set_edges(header, vec![
+            (inner_body, BlockEdge::new(BranchType::Then)),
+            (outer_until, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(inner_body, vec![
+            (header, BlockEdge::new(BranchType::Then)),
+            (break_trampoline, BlockEdge::new(BranchType::Else)),
+        ]);
+        function.set_edges(break_trampoline, vec![(outer_until, BlockEdge::new(BranchType::Unconditional))]);
         function.set_edges(outer_until, vec![
             (exit, BlockEdge::new(BranchType::Then)),
             (header, BlockEdge::new(BranchType::Else)),
