@@ -227,13 +227,85 @@ fn moved(ir: &FunctionIr<'_>, id: OpId, slot: usize, cell: &Cell) -> bool {
     false
 }
 
+fn op_may_observe_cell(op: &Op) -> bool {
+    op.closure.is_some()
+        || matches!(
+            op.effect,
+            Effect::Lookup
+                | Effect::Store
+                | Effect::Dynamic
+                | Effect::Call
+                | Effect::WriteCell(_)
+                | Effect::Close(_)
+                | Effect::FastPath
+        )
+}
+
 /// Whether a value is an operand of the one expression stored in the variable.
 /// Luau computes `x = a and b` in the register of `x`, and does so again.
+/// While `cell` is open, deferring the store of an earlier operand until the
+/// decision finishes is sound only when no reachable operation before the end
+/// of the decision can observe `cell`.
 fn partial(ir: &FunctionIr<'_>, plan: &RegionPlan, value: ValueId, cell: &Cell) -> bool {
-    plan.bindings[value.index()].is_none()
-        && plan.decisions.iter().any(|decision| {
-            plan.bindings[decision.output.index()] == Some(cell.binding)
-                && matches!(ir.value(decision.output).definition, Definition::Join { inputs, .. }
-                    if ir.incoming[inputs.indices()].iter().any(|input| input.value == value))
-        })
+    if plan.bindings[value.index()].is_some() {
+        return false;
+    }
+    let (start_block, start_op) = match ir.value(value).definition {
+        Definition::Result(op) => (ir.op(op).block.index(), op.index() + 1),
+        Definition::Join { block, .. } => {
+            (block.index(), ir.blocks[block.index()].ops.start as usize)
+        }
+        _ => return false,
+    };
+    plan.decisions.iter().any(|decision| {
+        if plan.bindings[decision.output.index()] != Some(cell.binding) {
+            return false;
+        }
+        let Definition::Join { inputs, .. } = ir.value(decision.output).definition else {
+            return false;
+        };
+        if !ir.incoming[inputs.indices()]
+            .iter()
+            .any(|input| input.value == value)
+        {
+            return false;
+        }
+        let last = decision.last.index();
+        if start_block > last {
+            return false;
+        }
+        let span = last - start_block + 1;
+        let mut reachable = vec![false; span];
+        reachable[0] = true;
+        for offset in 0..span {
+            if !reachable[offset] {
+                continue;
+            }
+            let block = start_block + offset;
+            let ops = ir.blocks[block].ops;
+            let from = if offset == 0 {
+                start_op
+            } else {
+                ops.start as usize
+            };
+            for i in from..ops.end as usize {
+                let id = OpId(i as u32);
+                if op_may_observe_cell(ir.op(id))
+                    || ir
+                        .operands(id)
+                        .iter()
+                        .any(|&read| plan.bindings[read.index()] == Some(cell.binding))
+                {
+                    return false;
+                }
+            }
+            for edge in ir.successors(BlockId(block as u32)) {
+                let target = edge.target.index();
+                if start_block < target && target <= last {
+                    reachable[target - start_block] = true;
+                }
+            }
+        }
+        true
+    })
 }

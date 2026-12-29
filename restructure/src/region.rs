@@ -537,6 +537,51 @@ mod proof_census_regressions {
     }
 
     #[test]
+    fn loop_continuation_keeps_reentering_normal_exit_with_outer_break() {
+        let mut function = Function::new(0);
+        let outer = function.new_block();
+        let inner = function.new_block();
+        let body = function.new_block();
+        let after = function.new_block();
+        let exit = function.new_block();
+        let ret = function.new_block();
+        function.set_entry(outer);
+        let call = ast::Call::new(ast::Global::from("side_effect").into(), Vec::new().into());
+        let cond: RValue = ast::Global::from("flag").into();
+        for &b in &[outer, body, after, exit] {
+            function.block_mut(b).unwrap().push(call.clone().into());
+        }
+        for &b in &[inner, body] {
+            function.block_mut(b).unwrap().push(
+                If::new(cond.clone(), Block::default(), Block::default()).into(),
+            );
+        }
+        function.block_mut(ret).unwrap().push(ast::Return::default().into());
+        function.set_edges(outer, vec![(inner, BlockEdge::default())]);
+        function.set_edges(inner, vec![
+            (body, BlockEdge { branch_type: BranchType::Then, ..Default::default() }),
+            (after, BlockEdge { branch_type: BranchType::Else, ..Default::default() }),
+        ]);
+        function.set_edges(body, vec![
+            (inner, BlockEdge { branch_type: BranchType::Then, ..Default::default() }),
+            (exit, BlockEdge { branch_type: BranchType::Else, ..Default::default() }),
+        ]);
+        function.set_edges(after, vec![(outer, BlockEdge::default())]);
+        function.set_edges(exit, vec![(ret, BlockEdge::default())]);
+        let dom = DominanceIndex::new(&function, outer);
+        let analysis = Analysis::build(&function, true).unwrap();
+        assert_eq!(
+            loop_continuation(&function, inner, &[after, exit], after, &dom, &analysis.post_dominators, true),
+            Some(after)
+        );
+        let protected = FxHashSet::default();
+        assert!(matches!(
+            lift_attempt(&function, &protected, false),
+            StructureAttempt::Structured(_)
+        ));
+    }
+
+    #[test]
     fn shared_tail_join_rejects_join_whose_continuation_rehits_bypass_arm() {
         let mut function = Function::new(0);
         let entry = function.new_block();
@@ -3314,6 +3359,18 @@ fn loop_continuation(
     {
         return Some(join);
     }
+    // Conversely, when `normal_exit` itself flows back to an enclosing loop
+    // header (`continue` of the outer loop) while another exit leaves that
+    // enclosing loop, `normal_exit` is the inner loop's continuation inside
+    // the enclosing loop and the outer break becomes an exit-dispatch target.
+    if normal_exit != header
+        && post_dominators.common(normal_exit, header) == Some(header)
+        && non_terminal
+            .iter()
+            .any(|&node| node != normal_exit && post_dominators.common(node, header) != Some(header))
+    {
+        return Some(normal_exit);
+    }
     // Inside a non-terminating outer loop (e.g. `while true do ... end`),
     // exit-rooted post-dominators are empty. Fall back to the nearest node
     // forward-reachable from every continuing exit without re-entering `header`.
@@ -4784,6 +4841,24 @@ impl<'a> Builder<'a> {
                 .into(),
                 Statement::Break(ast::Break {}),
             ]));
+        }
+        if let Some(outer) = outer
+            && outer.info.header != NodeIndex::end()
+            && start == outer.info.header
+            && start != info.join
+        {
+            return Some(Block::from(vec![Statement::Continue(ast::Continue {})]));
+        }
+        if let Some(outer) = outer
+            && outer.info.join != NodeIndex::end()
+            && start == outer.info.join
+            && start != info.join
+            && !outer.info.nodes.contains(&outer.info.join)
+            && outer.exports.is_empty()
+            && outer.exhaustion_flag.is_none()
+            && (outer.adapter_entry.is_none() || outer.adapter_entry == Some(outer.info.join))
+        {
+            return Some(Block::from(vec![Statement::Break(ast::Break {})]));
         }
         let base_rewrite = self.rewrite.clone();
         let region = self.build_path(start, Some(info.join), outer)?;
@@ -9903,15 +9978,27 @@ impl<'a> Builder<'a> {
                 }
                 let ij_rw = self.rewrite.clone();
                 let ij_vis = self.visited.checkpoint();
-                if let Some(res) = self.build_inside_join_conditional(
-                    source,
-                    statement,
-                    then_target,
-                    else_target,
-                    join,
-                    ctx.info.whole_header,
-                    ctx,
-                ) {
+                let skip_ij = self.arm_copies == ArmCopies::Bounded
+                    && self.last_resort
+                    && self.allow_shared_tail
+                    && self.arms_overlap_exceeds_budget(
+                        then_target,
+                        else_target,
+                        Some(join),
+                        Some(ctx),
+                        SHARED_ARM_BUDGET,
+                    );
+                if !skip_ij
+                    && let Some(res) = self.build_inside_join_conditional(
+                        source,
+                        statement,
+                        then_target,
+                        else_target,
+                        join,
+                        ctx.info.whole_header,
+                        ctx,
+                    )
+                {
                     return Some(res);
                 }
                 if self.last_resort && self.allow_shared_tail {
@@ -9958,6 +10045,19 @@ impl<'a> Builder<'a> {
                     continue;
                 }
                 tried = Some(join);
+                if self.arm_copies == ArmCopies::Bounded
+                    && self.last_resort
+                    && self.allow_shared_tail
+                    && self.arms_overlap_exceeds_budget(
+                        then_target,
+                        else_target,
+                        Some(join),
+                        Some(ctx),
+                        SHARED_ARM_BUDGET,
+                    )
+                {
+                    continue;
+                }
                 let base_rewrite = self.rewrite.clone();
                 let base_visited = self.visited.checkpoint();
                 self.shared_joins.push(join);
@@ -10029,7 +10129,7 @@ impl<'a> Builder<'a> {
                             ctx.info.join
                         }
                     });
-                if fallback_join == NodeIndex::end() {
+                if fallback_join == NodeIndex::end() && ctx.info.header != NodeIndex::end() {
                     return None;
                 }
                 this.build_topological_dag_diamond(
@@ -10041,6 +10141,19 @@ impl<'a> Builder<'a> {
                     ctx,
                 )
             };
+            if self.arm_copies == ArmCopies::Bounded
+                && self.last_resort
+                && self.allow_shared_tail
+                && self.arms_overlap_exceeds_budget(
+                    then_target,
+                    else_target,
+                    stop,
+                    Some(ctx),
+                    SHARED_ARM_BUDGET,
+                )
+            {
+                return try_shared_loop_fallback(self, &base_rewrite, &base_visited);
+            }
             let Some(then_result) = self.build_transfer_arm(source, then_target, ctx) else {
                 return try_shared_loop_fallback(self, &base_rewrite, &base_visited);
             };
@@ -10133,6 +10246,19 @@ impl<'a> Builder<'a> {
                         continue;
                     }
                     tried = Some(shared);
+                    if self.arm_copies == ArmCopies::Bounded
+                        && self.last_resort
+                        && self.allow_shared_tail
+                        && self.arms_overlap_exceeds_budget(
+                            then_target,
+                            else_target,
+                            Some(shared),
+                            None,
+                            SHARED_ARM_BUDGET,
+                        )
+                    {
+                        continue;
+                    }
                     let base_rewrite = self.rewrite.clone();
                     let base_visited = self.visited.checkpoint();
                     self.shared_joins.push(shared);
@@ -10175,8 +10301,19 @@ impl<'a> Builder<'a> {
             }
             let plain_base_rw = self.rewrite.clone();
             let plain_base_vis = self.visited.checkpoint();
-            if let Some(res) =
-                self.build_plain_conditional(source, statement, then_target, else_target, join, false)
+            let skip_plain = self.arm_copies == ArmCopies::Bounded
+                && self.last_resort
+                && self.allow_shared_tail
+                && self.arms_overlap_exceeds_budget(
+                    then_target,
+                    else_target,
+                    join.or(stop),
+                    None,
+                    SHARED_ARM_BUDGET,
+                );
+            if !skip_plain
+                && let Some(res) =
+                    self.build_plain_conditional(source, statement, then_target, else_target, join, false)
             {
                 return Some(res);
             }
@@ -10433,6 +10570,70 @@ impl<'a> Builder<'a> {
     /// ignored; inside a loop the search stays within the loop's own nodes and
     /// never crosses the header.  Returns `None` when the arms share nothing
     /// (or when the shared region has no single entry).
+    /// Check in O(V+E) using `tail_scratch` whether the unvisited subgraphs
+    /// reachable from `then_target` and `else_target` (stopping at `stop` and
+    /// staying inside `ctx` when in a loop) share strictly more than `budget`
+    /// nodes. Used in `ArmCopies::Bounded` mode to skip speculative plain
+    /// conditional walks that would exhaust `self.growth` before reaching
+    /// `allow_arm_copy`, preserving budget for `build_topological_dag_diamond`.
+    fn arms_overlap_exceeds_budget(
+        &self,
+        then_target: NodeIndex,
+        else_target: NodeIndex,
+        stop: Option<NodeIndex>,
+        ctx: Option<&LoopContext<'_>>,
+        budget: usize,
+    ) -> bool {
+        let allowed = |node: NodeIndex| {
+            self.analysis.reachable.contains(&node)
+                && !self.visited.contains(&node)
+                && Some(node) != stop
+                && ctx.is_none_or(|ctx| node != ctx.info.header && ctx.info.nodes.contains(&node))
+        };
+        let mut sc = self.tail_scratch.borrow_mut();
+        sc.ensure_len(self.function.graph().node_bound());
+        let g = sc.next_all();
+        let SharedTailScratch {
+            then_all,
+            else_all,
+            work,
+            ..
+        } = &mut *sc;
+        work.clear();
+        work.push(then_target);
+        let mut then_count = 0usize;
+        while let Some(node) = work.pop() {
+            let idx = node.index();
+            if !allowed(node) || then_all[idx] == g {
+                continue;
+            }
+            then_all[idx] = g;
+            then_count += 1;
+            work.extend(self.function.successor_blocks(node));
+        }
+        if then_count <= budget {
+            return false;
+        }
+        work.clear();
+        work.push(else_target);
+        let mut overlap = 0usize;
+        while let Some(node) = work.pop() {
+            let idx = node.index();
+            if !allowed(node) || else_all[idx] == g {
+                continue;
+            }
+            else_all[idx] = g;
+            if then_all[idx] == g {
+                overlap += 1;
+                if overlap > budget {
+                    return true;
+                }
+            }
+            work.extend(self.function.successor_blocks(node));
+        }
+        false
+    }
+
     fn shared_tail_join(
         &self,
         then_target: NodeIndex,

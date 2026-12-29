@@ -143,6 +143,8 @@ struct Builder<'a, 'code> {
     /// Loop heads and their last blocks, outer loops first.
     back: Vec<(u32, u32)>,
     opened: usize,
+    /// Registers captured by reference anywhere in the function.
+    ref_captured: [bool; 256],
 }
 
 /// How many operations read each value, and the last of them.
@@ -183,6 +185,12 @@ pub(super) fn find(
     flow.actions.resize(ir.ops.len(), None);
     flow.spent.resize(ir.values.len(), 0);
     flow.inner.resize(ir.values.len(), false);
+    let mut ref_captured = [false; 256];
+    for cell in &ir.cells {
+        if let Cell::Local { reg, .. } = *cell {
+            ref_captured[usize::from(reg.0)] = true;
+        }
+    }
     let mut builder = Builder {
         ir,
         lines,
@@ -194,6 +202,7 @@ pub(super) fn find(
         joins_at: Vec::new(),
         back: Vec::new(),
         opened: 0,
+        ref_captured,
     };
     builder.index_joins();
     builder.group();
@@ -219,6 +228,20 @@ pub(in crate::engine) fn falls_when_false(instruction: Instruction) -> Option<bo
 
 fn truth_test(instruction: Instruction) -> bool {
     matches!(opcode(instruction), LOP_JUMPIF | LOP_JUMPIFNOT)
+}
+
+fn op_may_observe_cell(op: &Op) -> bool {
+    op.closure.is_some()
+        || matches!(
+            op.effect,
+            Effect::Lookup
+                | Effect::Store
+                | Effect::Dynamic
+                | Effect::Call
+                | Effect::WriteCell(_)
+                | Effect::Close(_)
+                | Effect::FastPath
+        )
 }
 
 pub(in crate::engine) fn loaded_boolean(ir: &FunctionIr<'_>, value: ValueId) -> Option<bool> {
@@ -344,6 +367,61 @@ impl<'code> Builder<'_, 'code> {
             let source = self.ir.edges[edge.index()].source.index();
             first <= source && source <= last
         })
+    }
+
+    /// Folding `x = a; if x then x = b end` into `x = a and b` delays writing
+    /// `x` until after `b` finishes. When `x`'s register is captured by
+    /// reference and `a` is computed in `first..=part_last` directly into that
+    /// register, any call, lookup, metamethod or closure in `next..=inner_last`
+    /// could observe `x` before the deferred store.
+    fn defers_captured_store(
+        &self,
+        first: usize,
+        part_last: usize,
+        join: ValueId,
+        edge: EdgeId,
+        next: usize,
+        inner_last: usize,
+    ) -> bool {
+        let reg = self.ir.value(join).reg;
+        if !self.ref_captured[usize::from(reg.0)] {
+            return false;
+        }
+        let Some(kept) = self.argument(join, edge) else {
+            return false;
+        };
+        if self.ir.value(kept).reg != reg {
+            return false;
+        }
+        let written_here = match self.ir.value(kept).definition {
+            Definition::Result(id) => {
+                let block = self.ir.op(id).block.index();
+                first <= block && block <= part_last
+            }
+            Definition::Join { block, .. } => {
+                let block = block.index();
+                first <= block && block <= part_last
+            }
+            _ => false,
+        };
+        if !written_here {
+            return false;
+        }
+        for block in next..=inner_last {
+            for i in self.ir.blocks[block].ops.indices() {
+                let id = OpId(i as u32);
+                if op_may_observe_cell(self.ir.op(id))
+                    || self
+                        .ir
+                        .operands(id)
+                        .iter()
+                        .any(|&read| self.ir.value(read).reg == reg)
+                {
+                    return true;
+                }
+            }
+        }
+        false
     }
 
     fn terminator(&self, block: usize) -> OpId {
@@ -740,6 +818,18 @@ impl<'code> Builder<'_, 'code> {
                         if !self.same_arguments(other.edge, met.edge, carried) {
                             return false;
                         }
+                        if let Some(join) = carried
+                            && self.defers_captured_store(
+                                first,
+                                part.last as usize,
+                                join,
+                                other.edge,
+                                next,
+                                inner.last as usize,
+                            )
+                        {
+                            return false;
+                        }
                         let follows = self.target(rest.edge) == inner.last as usize + 1;
                         // A test above leads into the body as well: no `if` of
                         // its own stands around it.
@@ -803,6 +893,16 @@ impl<'code> Builder<'_, 'code> {
                         && self.target(other.edge) == self.target(edge)
                         && self.same_arguments(other.edge, edge, Some(join)) =>
                     {
+                        if self.defers_captured_store(
+                            first,
+                            part.last as usize,
+                            join,
+                            other.edge,
+                            next,
+                            inner.last as usize,
+                        ) {
+                            return false;
+                        }
                         // `if not x then x = y end` on lines of its own.
                         let tested = self.ir.value(self.ir.operands(head)[0]);
                         if truth_test(self.ir.instruction(head))

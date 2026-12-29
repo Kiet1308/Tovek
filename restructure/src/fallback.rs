@@ -477,6 +477,75 @@ fn remember_ref_captures_in_rvalue(value: &RValue, captured_ref: &mut FxHashSet<
     value.traverse_rvalues_ref(&mut remember);
 }
 
+/// A local initialized once in a non-reentered entry block, hoisted outside the
+/// synthetic dispatcher loop, never overwritten anywhere else (state or edge),
+/// and never explicitly closed keeps a single function-scoped cell for every
+/// reference capture, just like a parameter.
+fn is_entry_scoped_single_def(
+    function: &Function,
+    nodes: &[NodeIndex],
+    facts: &[StateFacts],
+    successors: &[Vec<NodeIndex>],
+    states: &FxHashMap<NodeIndex, usize>,
+    persistent: &FxHashSet<&RcLocal>,
+    local: &RcLocal,
+) -> bool {
+    let Some(entry_node) = *function.entry() else {
+        return false;
+    };
+    let Some(&entry_state) = states.get(&entry_node) else {
+        return false;
+    };
+    if !persistent.contains(local) {
+        return false;
+    }
+    if successors.iter().flatten().any(|&target| target == entry_node) {
+        return false;
+    }
+    let entry_facts = &facts[entry_state];
+    if !entry_facts.defs.contains(local)
+        || entry_facts.use_before_def.contains(local)
+        || entry_facts.captured_ref.contains(local)
+    {
+        return false;
+    }
+    if facts
+        .iter()
+        .enumerate()
+        .any(|(state, other)| state != entry_state && other.defs.contains(local))
+    {
+        return false;
+    }
+    for &node in nodes {
+        if function
+            .edges(node)
+            .any(|edge| edge.weight().arguments.iter().any(|(param, _)| param == local))
+        {
+            return false;
+        }
+        if function.block(node).is_some_and(|block| {
+            block.iter().any(|statement| {
+                matches!(statement, Statement::Close(close) if close.locals.contains(local))
+            })
+        }) {
+            return false;
+        }
+    }
+    let entry_writes = function.block(entry_node).map_or(0usize, |block| {
+        block
+            .iter()
+            .map(|statement| {
+                statement
+                    .values_written()
+                    .into_iter()
+                    .filter(|&written| written == local)
+                    .count()
+            })
+            .sum()
+    });
+    entry_writes <= 1
+}
+
 fn contains_ref_capture(
     function: &Function,
     nodes: &[NodeIndex],
@@ -516,7 +585,17 @@ fn contains_ref_capture(
         for local in &state.captured_ref {
             // Parameters and already-linked upvalues have function scope, so
             // their cells are not recreated by the synthetic dispatcher.
-            if locals_to_ignore.contains(local) {
+            if locals_to_ignore.contains(local)
+                || is_entry_scoped_single_def(
+                    function,
+                    nodes,
+                    facts,
+                    successors,
+                    states,
+                    &persistent,
+                    local,
+                )
+            {
                 continue;
             }
             // Hoisting a reference capture is only safe when its cell is known
@@ -730,7 +809,17 @@ fn contains_ref_capture_reference(
         for local in &state.captured_ref {
             // Parameters and already-linked upvalues have function scope, so
             // their cells are not recreated by the synthetic dispatcher.
-            if locals_to_ignore.contains(local) {
+            if locals_to_ignore.contains(local)
+                || is_entry_scoped_single_def(
+                    function,
+                    nodes,
+                    facts,
+                    successors,
+                    states,
+                    &persistent,
+                    local,
+                )
+            {
                 continue;
             }
             // Hoisting a reference capture is only safe when its cell is known
@@ -1904,6 +1993,139 @@ mod tests {
         assert!(
             lift(function).is_none(),
             "fallback must inspect reference captures in edge arguments"
+        );
+    }
+
+    #[test]
+    fn allows_ref_capture_of_single_def_entry_local() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let loop_a = function.new_block();
+        let loop_b = function.new_block();
+        let capture = function.new_block();
+        function.set_entry(entry);
+
+        let param = local("param");
+        let copied = local("copied");
+        let callback = local("callback");
+        function.parameters.push(param.clone());
+
+        function.block_mut(entry).unwrap().push(
+            Assign::new(vec![LValue::Local(copied.clone())], vec![param.clone().into()]).into(),
+        );
+        function.block_mut(loop_a).unwrap().push(
+            If::new(
+                RValue::Call(Call::new(Global::from("step").into(), vec![])),
+                Block::default(),
+                Block::default(),
+            )
+            .into(),
+        );
+        function.block_mut(loop_b).unwrap().push(
+            If::new(
+                RValue::Call(Call::new(Global::from("again").into(), vec![])),
+                Block::default(),
+                Block::default(),
+            )
+            .into(),
+        );
+        let closure = Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(Arc::new(Mutex::new(AstFunction {
+                body: Block::from(vec![
+                    ast::Return::new(vec![copied.clone().into()]).into(),
+                ]),
+                ..Default::default()
+            }))),
+            upvalues: vec![Upvalue::Ref(copied.clone())],
+        };
+        function.block_mut(capture).unwrap().extend([
+            Assign::new(vec![LValue::Local(callback.clone())], vec![RValue::Closure(closure)])
+                .into(),
+            ast::Return::new(vec![callback.into()]).into(),
+        ]);
+
+        edge(&mut function, entry, loop_a, cfg::block::BranchType::Unconditional);
+        edge(&mut function, loop_a, loop_b, cfg::block::BranchType::Then);
+        edge(&mut function, loop_a, capture, cfg::block::BranchType::Else);
+        edge(&mut function, loop_b, loop_a, cfg::block::BranchType::Then);
+        edge(&mut function, loop_b, capture, cfg::block::BranchType::Else);
+
+        let ignored = [param].into_iter().collect();
+        let lifted = lift_with_ignored_locals(function, &ignored);
+        assert!(
+            lifted.is_some(),
+            "single-def non-reentered entry local hoisted outside dispatcher keeps one cell"
+        );
+        let rendered = format!("{}", lifted.unwrap());
+        assert!(
+            rendered.contains("local copied"),
+            "hoisted entry local must be declared before the dispatcher loop:\n{rendered}"
+        );
+    }
+
+    #[test]
+    fn refuses_ref_capture_of_entry_local_when_entry_is_reentered() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let capture = function.new_block();
+        function.set_entry(entry);
+
+        let copied = local("copied");
+        let callback = local("callback");
+        function.block_mut(entry).unwrap().push(
+            Assign::new(vec![LValue::Local(copied.clone())], vec![Literal::Number(1.0).into()])
+                .into(),
+        );
+        let closure = Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(Arc::new(Mutex::new(AstFunction::default()))),
+            upvalues: vec![Upvalue::Ref(copied)],
+        };
+        function.block_mut(capture).unwrap().push(
+            Assign::new(vec![LValue::Local(callback)], vec![RValue::Closure(closure)]).into(),
+        );
+        edge(&mut function, entry, capture, cfg::block::BranchType::Unconditional);
+        edge(&mut function, capture, entry, cfg::block::BranchType::Unconditional);
+
+        assert!(
+            lift(function).is_none(),
+            "re-entering entry can recreate the captured cell"
+        );
+    }
+
+    #[test]
+    fn refuses_ref_capture_of_entry_local_when_overwritten_later() {
+        let mut function = Function::new(0);
+        let entry = function.new_block();
+        let capture = function.new_block();
+        let overwrite = function.new_block();
+        function.set_entry(entry);
+
+        let copied = local("copied");
+        let callback = local("callback");
+        function.block_mut(entry).unwrap().push(
+            Assign::new(vec![LValue::Local(copied.clone())], vec![Literal::Number(1.0).into()])
+                .into(),
+        );
+        let closure = Closure {
+            node_origin: Default::default(),
+            function: by_address::ByAddress(Arc::new(Mutex::new(AstFunction::default()))),
+            upvalues: vec![Upvalue::Ref(copied.clone())],
+        };
+        function.block_mut(capture).unwrap().push(
+            Assign::new(vec![LValue::Local(callback)], vec![RValue::Closure(closure)]).into(),
+        );
+        function.block_mut(overwrite).unwrap().extend([
+            Assign::new(vec![LValue::Local(copied)], vec![Literal::Number(2.0).into()]).into(),
+            ast::Return::new(Vec::new()).into(),
+        ]);
+        edge(&mut function, entry, capture, cfg::block::BranchType::Unconditional);
+        edge(&mut function, capture, overwrite, cfg::block::BranchType::Unconditional);
+
+        assert!(
+            lift(function).is_none(),
+            "a later write makes Close-less capture lifetime ambiguous"
         );
     }
 
