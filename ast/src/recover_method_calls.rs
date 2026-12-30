@@ -3,8 +3,8 @@
 //! only callers targeting ordinary method dispatch opt in to this pass.
 
 use crate::{
-    Block, Call, LValue, Literal, LocalRw, MethodCall, RValue, Select, Statement, Traverse,
-    Upvalue, formatter::Formatter, functions,
+    BinaryOperation, Block, Call, LValue, Literal, LocalRw, MethodCall, RValue, Select, Statement,
+    Traverse, UnaryOperation, Upvalue, formatter::Formatter, functions,
 };
 use rustc_hash::{FxHashMap, FxHashSet};
 
@@ -35,7 +35,45 @@ fn mutable_captures(root: &Block) -> FxHashSet<u64> {
     captures
 }
 
+fn safe_arg(arg: &RValue, mutable: &FxHashSet<u64>, relaxed: bool) -> bool {
+    match arg {
+        // Luau's variadic argument pack belongs to this invocation.
+        // A lookup cannot mutate its slots or change its arity.
+        RValue::Literal(_) | RValue::VarArg(_) | RValue::Select(Select::VarArg(_)) => true,
+        RValue::Local(local) => !mutable.contains(&local.stable_id()),
+        // Constructing a literal does not run its body. A reference
+        // still denotes the same cell after lookup. By-value captures
+        // must be stable across a potential __index callback.
+        RValue::Closure(c) => c.upvalues.iter().all(|uv| match uv {
+            Upvalue::Copy(local) => !mutable.contains(&local.stable_id()),
+            Upvalue::Ref(_) => true,
+        }),
+        RValue::Table(table) => table.0.iter().all(|(key, value)| {
+            key.as_ref().is_none_or(|k| safe_arg(k, mutable, relaxed))
+                && safe_arg(value, mutable, relaxed)
+        }),
+        RValue::Unary(unary) if unary.operation == UnaryOperation::Not => {
+            safe_arg(&unary.value, mutable, relaxed)
+        }
+        RValue::Binary(binary)
+            if matches!(binary.operation, BinaryOperation::And | BinaryOperation::Or) =>
+        {
+            safe_arg(&binary.left, mutable, relaxed) && safe_arg(&binary.right, mutable, relaxed)
+        }
+        // In relaxed readability mode (`!callee_after_arguments`), the property lookup
+        // already precedes argument evaluation in bytecode; any argument expression is
+        // order-identical once the receiver itself is not a mutable capture.
+        _ if relaxed => true,
+        _ => false,
+    }
+}
+
+#[cfg(test)]
 fn method(call: &mut Call, mutable: &FxHashSet<u64>) -> Option<MethodCall> {
+    method_ex(call, mutable, false)
+}
+
+fn method_ex(call: &mut Call, mutable: &FxHashSet<u64>, relaxed: bool) -> Option<MethodCall> {
     if call.callee_after_arguments
         || call.builtin_fastcall.is_some()
         || call.group_callee
@@ -54,21 +92,11 @@ fn method(call: &mut Call, mutable: &FxHashSet<u64>) -> Option<MethodCall> {
         return None;
     };
     if !Formatter::<String>::is_valid_name(key)
+        || mutable.contains(&receiver.stable_id())
         || !matches!(call.arguments.first(), Some(RValue::Local(first)) if first == receiver)
-        || !call.arguments.iter().all(|arg| match arg {
-            // Luau's variadic argument pack belongs to this invocation.
-            // A lookup cannot mutate its slots or change its arity.
-            RValue::Literal(_) | RValue::VarArg(_) | RValue::Select(Select::VarArg(_)) => true,
-            RValue::Local(local) => !mutable.contains(&local.stable_id()),
-            // Constructing a literal does not run its body. A reference
-            // still denotes the same cell after lookup. By-value captures
-            // must be stable across a potential __index callback.
-            RValue::Closure(c) => c.upvalues.iter().all(|uv| match uv {
-                Upvalue::Copy(local) => !mutable.contains(&local.stable_id()),
-                Upvalue::Ref(_) => true,
-            }),
-            _ => false,
-        })
+        || !call.arguments[1..]
+            .iter()
+            .all(|arg| safe_arg(arg, mutable, relaxed))
     {
         return None;
     }
@@ -83,28 +111,128 @@ fn method(call: &mut Call, mutable: &FxHashSet<u64>) -> Option<MethodCall> {
     })
 }
 
-fn rewrite(block: &mut Block, mutable: &FxHashSet<u64>) {
+fn rewrite(block: &mut Block, mutable: &FxHashSet<u64>, relaxed: bool) {
     for statement in &mut block.0 {
         statement.traverse_rvalues(&mut |value| match value {
             RValue::Call(call) => {
-                if let Some(method) = method(call, mutable) {
+                if let Some(method) = method_ex(call, mutable, relaxed) {
                     *value = RValue::MethodCall(method);
                 }
             }
             RValue::Select(Select::Call(call)) => {
-                if let Some(method) = method(call, mutable) {
+                if let Some(method) = method_ex(call, mutable, relaxed) {
                     *value = RValue::Select(Select::MethodCall(method));
                 }
             }
             _ => {}
         });
         if let Statement::Call(call) = statement
-            && let Some(method) = method(call, mutable)
+            && let Some(method) = method_ex(call, mutable, relaxed)
         {
             *statement = Statement::MethodCall(method);
         }
-        functions::child_blocks(statement, &mut |child| rewrite(child, mutable));
+        functions::child_blocks(statement, &mut |child| rewrite(child, mutable, relaxed));
     }
+}
+
+fn first_call(statement: &mut Statement) -> Option<&mut Call> {
+    match statement {
+        Statement::Call(call) => Some(call),
+        Statement::Return(ret) => match ret.values.first_mut()? {
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => Some(call),
+            _ => None,
+        },
+        Statement::Assign(target)
+            if !target.compound
+                && !target.parallel
+                && target.left.iter().all(|left| matches!(left, LValue::Local(_))) =>
+        {
+            match target.right.first_mut()? {
+                RValue::Call(call) | RValue::Select(Select::Call(call)) => Some(call),
+                _ => None,
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Fold `local m = obj.Method; m(obj, ...)` into `obj.Method(obj, ...)` so the
+/// subsequent rewrite converts it to `obj:Method(...)` in identical order.
+fn inline_method_alias(
+    previous: &Statement,
+    next: &mut Statement,
+    uses: &FxHashMap<u64, usize>,
+    mutable: &FxHashSet<u64>,
+) -> Option<()> {
+    let Statement::Assign(assign) = previous else {
+        return None;
+    };
+    let ([LValue::Local(alias)], [source @ RValue::Index(index)]) =
+        (assign.left.as_slice(), assign.right.as_slice())
+    else {
+        return None;
+    };
+    if !assign.prefix
+        || assign.compound
+        || assign.parallel
+        || alias.has_source_binding()
+        || alias.preserve_binding()
+        || mutable.contains(&alias.stable_id())
+        || uses.get(&alias.stable_id()) != Some(&2)
+    {
+        return None;
+    }
+    let (RValue::Local(receiver), RValue::Literal(Literal::String(key))) =
+        (&*index.left, &*index.right)
+    else {
+        return None;
+    };
+    if receiver == alias
+        || mutable.contains(&receiver.stable_id())
+        || !Formatter::<String>::is_valid_name(key)
+    {
+        return None;
+    }
+    let call = first_call(next)?;
+    if call.callee_after_arguments
+        || call.builtin_fastcall.is_some()
+        || call.group_callee
+        || call.rebuilt.is_some()
+        || call.reconstruction_event != 0
+        || call.one_result
+        || !matches!(&*call.value, RValue::Local(callee) if callee == alias)
+        || !matches!(call.arguments.first(), Some(RValue::Local(first)) if first == receiver)
+    {
+        return None;
+    }
+    *call.value = source.clone();
+    Some(())
+}
+
+fn fold_method_aliases(
+    block: &mut Block,
+    uses: &FxHashMap<u64, usize>,
+    mutable: &FxHashSet<u64>,
+) {
+    for statement in &block.0 {
+        functions::child_blocks(statement, &mut |child| {
+            fold_method_aliases(child, uses, mutable)
+        });
+    }
+    let mut kept = 0;
+    for i in 0..block.0.len() {
+        let (left, right) = block.0.split_at_mut(i);
+        if kept > 0
+            && inline_method_alias(&left[kept - 1], &mut right[0], uses, mutable).is_some()
+        {
+            kept -= 1;
+        }
+        if kept != i {
+            block.0.swap(kept, i);
+        }
+        kept += 1;
+    }
+    block.0.truncate(kept);
 }
 
 // A saved receiver read can disappear only if the next statement evaluates
@@ -198,29 +326,44 @@ fn fold_receivers(
 }
 
 pub fn recover_method_calls(root: &mut Block) {
-    recover(root, false);
+    recover(root, false, false);
 }
 
 /// Keep property reads available to naming before folding their
 /// single-use aliases into the receiver of the next statement.
 pub fn finish_method_calls(root: &mut Block) {
-    recover(root, true);
+    recover(root, true, false);
 }
 
-fn recover(root: &mut Block, fields: bool) {
+/// Relaxed readability mode (`--recover-method-calls --no-group-builtins`):
+/// also converts calls with arbitrary post-lookup arguments and single-use
+/// adjacent `local m = obj.Method; m(obj, ...)` aliases.
+pub fn finish_method_calls_relaxed(root: &mut Block) {
+    recover(root, true, true);
+}
+
+fn recover(root: &mut Block, fields: bool, relaxed: bool) {
     let mutable = mutable_captures(root);
     functions::each(root, |block, _| {
-        rewrite(block, &mutable);
-        let mut uses = FxHashMap::default();
-        block.any_statement(&mut |statement| {
-            let mut count = |local: &crate::RcLocal| {
-                *uses.entry(local.stable_id()).or_insert(0) += 1;
-                true
-            };
-            statement.visit_local_reads(&mut count);
-            statement.visit_local_writes(&mut count);
-            false
-        });
+        let count_uses = |block: &Block| {
+            let mut uses = FxHashMap::default();
+            block.any_statement(&mut |statement| {
+                let mut count = |local: &crate::RcLocal| {
+                    *uses.entry(local.stable_id()).or_insert(0) += 1;
+                    true
+                };
+                statement.visit_local_reads(&mut count);
+                statement.visit_local_writes(&mut count);
+                false
+            });
+            uses
+        };
+        if relaxed {
+            let uses = count_uses(block);
+            fold_method_aliases(block, &uses, &mutable);
+        }
+        rewrite(block, &mutable, relaxed);
+        let uses = count_uses(block);
         fold_receivers(block, &uses, &mutable, fields);
     });
 }
@@ -408,5 +551,37 @@ mod tests {
             recover_method_calls(&mut block);
             assert!(matches!(&block.0[1], Statement::Call(_)));
         }
+    }
+
+    #[test]
+    fn table_args_and_relaxed_aliases_recover_method_calls() {
+        let owner = local("panel");
+        let tbl = RValue::Table(crate::Table::new(vec![
+            (Some(text("Title")), text("Boss")),
+            (Some(text("Content")), text("Off")),
+        ]));
+        let add_para = call(
+            owner.clone().into(),
+            "AddParagraph",
+            vec![owner.clone().into(), tbl],
+        );
+        let mut block = Block(vec![add_para.into()]);
+        recover_method_calls(&mut block);
+        assert!(block.to_string().contains(r#"panel:AddParagraph({"#), "{block}");
+
+        let alias = local("invoke");
+        let remote = local("comm");
+        let mut decl = Assign::new(
+            vec![alias.clone().into()],
+            vec![Index::new(remote.clone().into(), text("InvokeServer")).into()],
+        );
+        decl.prefix = true;
+        let call_alias = Call::new(
+            alias.into(),
+            vec![remote.into(), Call::new(Global::from("GetArg").into(), vec![]).into()],
+        );
+        let mut relaxed_block = Block(vec![decl.into(), call_alias.into()]);
+        finish_method_calls_relaxed(&mut relaxed_block);
+        assert_eq!(relaxed_block.to_string().trim(), "comm:InvokeServer(GetArg())");
     }
 }

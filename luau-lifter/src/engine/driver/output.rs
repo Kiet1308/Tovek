@@ -24,18 +24,25 @@ pub(super) fn write(
             total_instructions.saturating_mul(24).max(256),
             output_limit,
         );
+        let group_empty_tables = !ctx.request.settings.no_table_hint_parens;
         let (occurrences, emission_map) = if emit_upvalue_analysis {
-            ast::formatter::write_with_emission_map(
+            ast::formatter::write_with_emission_map_table_hints(
                 body,
                 &mut output,
                 Default::default(),
                 options.emit_binding_provenance,
                 options.compact_annotations,
+                group_empty_tables,
             )
             .map_err(|_| output.error())?
         } else {
-            ast::formatter::Formatter::format(body, &mut output, Default::default())
-                .map_err(|_| output.error())?;
+            ast::formatter::Formatter::format_with_table_hints(
+                body,
+                &mut output,
+                Default::default(),
+                group_empty_tables,
+            )
+            .map_err(|_| output.error())?;
             (Vec::new(), Default::default())
         };
         (output.source, occurrences, emission_map)

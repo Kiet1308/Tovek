@@ -73,7 +73,10 @@ macro_rules! ptime {
 // ---- END TEMPORARY PROFILING ----
 
 pub mod engine;
-pub use engine::{EngineOptions, Libraries, PRESERVE_BUILTIN_ARITY, RECOVER_METHOD_CALLS, Request};
+pub use engine::{
+    EngineOptions, Libraries, NO_GROUP_BUILTINS, NO_TABLE_HINT_PARENS, PRESERVE_BUILTIN_ARITY,
+    RECOVER_METHOD_CALLS, Request,
+};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DecompileOptions {

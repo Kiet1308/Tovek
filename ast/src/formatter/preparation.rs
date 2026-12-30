@@ -47,6 +47,7 @@ struct Census {
 pub(crate) struct OutputPlan {
     census: Option<Rc<Census>>,
     site: Site,
+    group_empty_tables: bool,
 }
 
 /// Where the site comment of the statement printing now stands.
@@ -67,14 +68,24 @@ pub(crate) enum Site {
 impl OutputPlan {
     /// One walk over the tree, in the order it prints: an arm block two arms
     /// share prints, and counts, twice.
+    #[allow(dead_code)]
     pub(crate) fn count(block: &Block) -> Self {
+        Self::count_with_options(block, true)
+    }
+
+    pub(crate) fn count_with_options(block: &Block, group_empty_tables: bool) -> Self {
         let mut census = Census::default();
         count_block(block, &mut census);
-        Self { census: (!census.sites.is_empty() || census.tables.needed()).then(|| Rc::new(census)), site: Site::Off }
+        let needed = !census.sites.is_empty() || (group_empty_tables && census.tables.needed());
+        Self {
+            census: needed.then(|| Rc::new(census)),
+            site: Site::Off,
+            group_empty_tables,
+        }
     }
 
     pub(crate) fn group_initializer(&self, assign: &crate::Assign) -> bool {
-        self.census.as_ref().is_some_and(|c| c.tables.grouped(assign))
+        self.group_empty_tables && self.census.as_ref().is_some_and(|c| c.tables.grouped(assign))
     }
 
     /// The comment on the definition line of the helper bound to `helper`,
@@ -106,7 +117,11 @@ impl OutputPlan {
     /// so no site comment may print inside it; the enclosing statement's
     /// end prints it.
     pub(crate) fn detached(&self) -> Self {
-        Self { census: self.census.clone(), site: Site::Off }
+        Self {
+            census: self.census.clone(),
+            site: Site::Off,
+            group_empty_tables: self.group_empty_tables,
+        }
     }
 
     /// A statement (or block header) starts printing; `holds`: its own

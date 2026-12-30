@@ -34,6 +34,167 @@ pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
     recover_named_module_return(block, script_name);
 }
 
+/// Opt-in readability pass (`--no-group-builtins`): folds exact numeric literal
+/// identities (`15 + 0`, `#t + 0`), normalizes NaN-safe `not (a == b)` /
+/// `not (a ~= b)`, and flattens trivial `repeat ... [break] until true` wrappers.
+pub fn cleanup_readability(block: &mut Block) {
+    fn simplify_rvalue(value: &mut RValue) {
+        use crate::{BinaryOperation as BinOp, UnaryOperation as UnOp};
+        match value {
+            RValue::Unary(unary) => {
+                simplify_rvalue(&mut unary.value);
+                if unary.operation == UnOp::Not
+                    && let RValue::Binary(inner) = &mut *unary.value
+                    && matches!(inner.operation, BinOp::Equal | BinOp::NotEqual)
+                {
+                    let flipped = if inner.operation == BinOp::Equal {
+                        BinOp::NotEqual
+                    } else {
+                        BinOp::Equal
+                    };
+                    let mut inner = std::mem::replace(
+                        &mut *unary.value,
+                        RValue::Literal(Literal::Boolean(false)),
+                    );
+                    if let RValue::Binary(b) = &mut inner {
+                        b.operation = flipped;
+                    }
+                    *value = inner;
+                }
+            }
+            RValue::Binary(binary) => {
+                simplify_rvalue(&mut binary.left);
+                simplify_rvalue(&mut binary.right);
+                match (binary.operation, &*binary.left, &*binary.right) {
+                    (
+                        BinOp::Add | BinOp::Sub,
+                        RValue::Literal(Literal::Number(a)),
+                        RValue::Literal(Literal::Number(b)),
+                    ) if a.is_finite()
+                        && b.is_finite()
+                        && a.fract() == 0.0
+                        && b.fract() == 0.0
+                        && a.abs() <= 9_007_199_254_740_992.0
+                        && b.abs() <= 9_007_199_254_740_992.0 =>
+                    {
+                        let res = if binary.operation == BinOp::Add { a + b } else { a - b };
+                        if res.is_finite() && res.fract() == 0.0 && res.abs() <= 9_007_199_254_740_992.0 {
+                            *value = RValue::Literal(Literal::Number(res));
+                        }
+                    }
+                    (
+                        BinOp::Add | BinOp::Sub,
+                        RValue::Unary(u),
+                        RValue::Literal(Literal::Number(b)),
+                    ) if u.operation == UnOp::Length && *b == 0.0 => {
+                        let left = std::mem::replace(
+                            &mut *binary.left,
+                            RValue::Literal(Literal::Nil),
+                        );
+                        *value = left;
+                    }
+                    (
+                        BinOp::Add,
+                        RValue::Literal(Literal::Number(a)),
+                        RValue::Unary(u),
+                    ) if u.operation == UnOp::Length && *a == 0.0 => {
+                        let right = std::mem::replace(
+                            &mut *binary.right,
+                            RValue::Literal(Literal::Nil),
+                        );
+                        *value = right;
+                    }
+                    _ => {}
+                }
+            }
+            RValue::Table(table) => {
+                for (k, v) in &mut table.0 {
+                    if let Some(k) = k {
+                        simplify_rvalue(k);
+                    }
+                    simplify_rvalue(v);
+                }
+            }
+            RValue::Index(index) => {
+                simplify_rvalue(&mut index.left);
+                simplify_rvalue(&mut index.right);
+            }
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+                simplify_rvalue(&mut call.value);
+                for arg in &mut call.arguments {
+                    simplify_rvalue(arg);
+                }
+            }
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                simplify_rvalue(&mut call.value);
+                for arg in &mut call.arguments {
+                    simplify_rvalue(arg);
+                }
+            }
+            RValue::IfExpression(expr) => {
+                simplify_rvalue(&mut expr.condition);
+                simplify_rvalue(&mut expr.then_value);
+                simplify_rvalue(&mut expr.else_value);
+            }
+            _ => {}
+        }
+    }
+
+    fn has_direct_loop_jump(stmts: &[Statement]) -> bool {
+        for stmt in stmts {
+            match stmt {
+                Statement::Break(_) | Statement::Continue(_) => return true,
+                Statement::If(branch) => {
+                    if has_direct_loop_jump(&branch.then_block.lock().0)
+                        || has_direct_loop_jump(&branch.else_block.lock().0)
+                    {
+                        return true;
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
+    fn rewrite_block(block: &mut Block) {
+        let mut i = 0;
+        while i < block.0.len() {
+            crate::functions::child_blocks(&block.0[i], &mut |child| rewrite_block(child));
+            block.0[i].traverse_rvalues(&mut simplify_rvalue);
+            let mut spliced: Option<Vec<Statement>> = None;
+            if let Statement::Repeat(rep) = &block.0[i]
+                && matches!(rep.condition, RValue::Literal(Literal::Boolean(true)))
+            {
+                let mut inner = rep.block.lock();
+                let trailing_break = matches!(inner.0.last(), Some(Statement::Break(_)));
+                let check_len = if trailing_break {
+                    inner.0.len().saturating_sub(1)
+                } else {
+                    inner.0.len()
+                };
+                if !has_direct_loop_jump(&inner.0[..check_len])
+                    && (i + 1 == block.0.len() || block_can_flatten_into_parent(&inner))
+                {
+                    if trailing_break {
+                        inner.0.pop();
+                    }
+                    spliced = Some(std::mem::take(&mut inner.0));
+                }
+            }
+            if let Some(stmts) = spliced {
+                let n = stmts.len();
+                block.0.splice(i..=i, stmts);
+                i += n;
+            } else {
+                i += 1;
+            }
+        }
+    }
+
+    crate::functions::each(block, |body, _| rewrite_block(body));
+}
+
 /// `f(x)` for `local _ = f(x)`, and `local a = f(x)` for `local a, _ = f(x)`:
 /// a name that only says nothing reads a result. Runs once names are final.
 /// `local _ = Vector3.new(x, y, z)` stays, as `Vector3.new(x, y, z)` alone
@@ -1592,5 +1753,40 @@ mod tests {
         cleanup_final(&mut block, None);
 
         assert_eq!(block.to_string(), once);
+    }
+
+    #[test]
+    fn readability_folds_identities_eq_negation_and_trivial_repeat_until_true() {
+        let t = local("t");
+        let a = local("a");
+        let b = local("b");
+        let add_zero = Binary::new(
+            RValue::Literal(Literal::Number(15.0)),
+            RValue::Literal(Literal::Number(0.0)),
+            BinaryOperation::Add,
+        );
+        let len_zero = Binary::new(
+            crate::Unary::new(RValue::Local(t.clone()), crate::UnaryOperation::Length).into(),
+            RValue::Literal(Literal::Number(0.0)),
+            BinaryOperation::Add,
+        );
+        let not_eq = crate::Unary::new(
+            Binary::new(
+                RValue::Local(a.clone()),
+                RValue::Local(b.clone()),
+                BinaryOperation::Equal,
+            )
+            .into(),
+            crate::UnaryOperation::Not,
+        );
+        let rep = crate::Repeat {
+            condition: RValue::Literal(Literal::Boolean(true)),
+            block: triomphe::Arc::new(parking_lot::Mutex::new(Block(vec![
+                crate::Return::new(vec![add_zero.into(), len_zero.into(), not_eq.into()]).into(),
+            ]))),
+        };
+        let mut block = Block(vec![rep.into()]);
+        super::cleanup_readability(&mut block);
+        assert_eq!(block.to_string().trim(), "return 15, #t, a ~= b");
     }
 }

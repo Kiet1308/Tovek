@@ -76,6 +76,8 @@ pub(super) fn prepare(
     // Import cleanup must precede the committed local introductions below.
     if crate::engine::present::standard_libraries(options, globals) {
         ast::fold_import_callees::fold_import_callees(body);
+    } else if request.settings.no_group_builtins {
+        ast::fold_import_callees::fold_ordered_import_callees_ungrouped(body);
     } else {
         ast::fold_import_callees::fold_ordered_import_callees(body);
     }
@@ -151,7 +153,9 @@ pub(super) fn prepare(
     }
     let mut census =
         (!standard).then(|| ast::preserve_builtin_calls::Census::of(body, input_fastcalls));
-    if let Some(census) = &census {
+    if !request.settings.no_group_builtins
+        && let Some(census) = &census
+    {
         ast::preserve_builtin_calls::preserve_builtin_calls(body, census);
     }
     // At `-O0` no operator takes a constant: POW stays POW.
@@ -306,7 +310,14 @@ pub(super) fn prepare(
     }
     ast::eliminate_nil::inline_unwritten_nils(body);
     if ctx.request.settings.recover_method_calls {
-        ast::recover_method_calls::finish_method_calls(body);
+        if ctx.request.settings.no_group_builtins {
+            ast::recover_method_calls::finish_method_calls_relaxed(body);
+        } else {
+            ast::recover_method_calls::finish_method_calls(body);
+        }
+    }
+    if ctx.request.settings.no_group_builtins {
+        ast::cleanup_final::cleanup_readability(body);
     }
     let name_inference = {
         ptime!(S_REFINE_NAMES);

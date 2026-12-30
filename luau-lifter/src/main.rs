@@ -99,6 +99,13 @@ struct FolderSettings {
     /// when receiver and argument evaluation order is provably preserved.
     #[arg(long)]
     recover_method_calls: bool,
+    /// Omit `(builtin)(...)` call-grouping parens, fold single-use constant import
+    /// aliases, and apply safe readability simplifications.
+    #[arg(long)]
+    no_group_builtins: bool,
+    /// Omit `({})` parens around empty table initializers.
+    #[arg(long)]
+    no_table_hint_parens: bool,
 }
 
 impl FolderSettings {
@@ -120,6 +127,8 @@ impl FolderSettings {
         });
         settings.frames = parse_call_frames(&self.call_frames);
         settings.recover_method_calls = self.recover_method_calls;
+        settings.no_group_builtins = self.no_group_builtins;
+        settings.no_table_hint_parens = self.no_table_hint_parens;
         if self.preserve_builtin_arity {
             settings = settings.with_libraries(luau_lifter::Libraries::Replaceable);
         }

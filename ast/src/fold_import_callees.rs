@@ -10,6 +10,7 @@ mod argument;
 enum Imports {
     Stable,
     Ordered,
+    OrderedUngrouped,
     LiteralNumbers,
 }
 
@@ -22,6 +23,12 @@ pub fn fold_import_callees(body: &mut Block) {
 /// stay before every argument and every intervening effect.
 pub fn fold_ordered_import_callees(body: &mut Block) {
     fold(body, Imports::Ordered)
+}
+
+/// Readability opt-in: fold single-use constant import aliases without wrapping
+/// call targets in `(fn)(...)` grouping parens.
+pub fn fold_ordered_import_callees_ungrouped(body: &mut Block) {
+    fold(body, Imports::OrderedUngrouped)
 }
 
 fn fold(body: &mut Block, imports: Imports) {
@@ -105,7 +112,7 @@ fn fold_at(statement: &Statement, rest: &mut [Statement], census: &crate::deinli
     if !literal_only && argument::restore(rest, alias, path, census, imports == Imports::Ordered) {
         return 2;
     }
-    if imports == Imports::Stable && census.constant_import(path) {
+    if matches!(imports, Imports::Stable | Imports::OrderedUngrouped) && census.constant_import(path) {
         return usize::from(rest.iter_mut().any(|next| name_callee(next, alias, path)));
     }
     let Some(next) = rest.iter_mut().find(|s| !matches!(s, Statement::Comment(_) | Statement::Empty(_)))

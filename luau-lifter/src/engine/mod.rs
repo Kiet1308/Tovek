@@ -47,6 +47,11 @@ pub const PRESERVE_CALL_FRAMES: u32 = 1 << 12;
 pub const RELAX_CALL_FRAMES: u32 = 1 << 13;
 /// Opt-in: recover `receiver:method(...)` from `receiver.method(receiver, ...)`.
 pub const RECOVER_METHOD_CALLS: u32 = 1 << 14;
+/// Opt-in: omit `(builtin)(...)` call-grouping parens, fold single-use constant
+/// import aliases, and apply safe readability simplifications.
+pub const NO_GROUP_BUILTINS: u32 = 1 << 15;
+/// Opt-in: omit `({})` parens around empty table initializers.
+pub const NO_TABLE_HINT_PARENS: u32 = 1 << 16;
 
 /// How to handle extra frames introduced by recovered calls.
 #[derive(Clone, Copy, Default, Debug, Eq, PartialEq)]
@@ -79,6 +84,8 @@ pub struct EngineOptions {
     pub engine: Engine,
     pub frames: CallFrames,
     pub recover_method_calls: bool,
+    pub no_group_builtins: bool,
+    pub no_table_hint_parens: bool,
 }
 
 impl From<DecompileOptions> for EngineOptions {
@@ -89,6 +96,8 @@ impl From<DecompileOptions> for EngineOptions {
             engine: Engine::default(),
             frames: CallFrames::default(),
             recover_method_calls: false,
+            no_group_builtins: false,
+            no_table_hint_parens: false,
         }
     }
 }
@@ -122,6 +131,8 @@ impl EngineOptions {
             | (u32::from(self.frames == CallFrames::Preserve) * PRESERVE_CALL_FRAMES)
             | (u32::from(self.frames == CallFrames::Relaxed) * RELAX_CALL_FRAMES)
             | (u32::from(self.recover_method_calls) * RECOVER_METHOD_CALLS)
+            | (u32::from(self.no_group_builtins) * NO_GROUP_BUILTINS)
+            | (u32::from(self.no_table_hint_parens) * NO_TABLE_HINT_PARENS)
     }
 
     pub fn from_flag_bits(bits: u32) -> Option<Self> {
@@ -136,7 +147,9 @@ impl EngineOptions {
                 | FORCE_GENERAL_CFG
                 | PRESERVE_CALL_FRAMES
                 | RELAX_CALL_FRAMES
-                | RECOVER_METHOD_CALLS),
+                | RECOVER_METHOD_CALLS
+                | NO_GROUP_BUILTINS
+                | NO_TABLE_HINT_PARENS),
         )?;
         let engine = if bits & FORCE_GENERAL_CFG != 0 {
             Engine::General
@@ -145,6 +158,8 @@ impl EngineOptions {
         };
         let replaceable = bits & PRESERVE_BUILTIN_ARITY != 0;
         let recover_method_calls = bits & RECOVER_METHOD_CALLS != 0;
+        let no_group_builtins = bits & NO_GROUP_BUILTINS != 0;
+        let no_table_hint_parens = bits & NO_TABLE_HINT_PARENS != 0;
         if replaceable && options.assume_standard_libraries {
             return None;
         }
@@ -154,6 +169,8 @@ impl EngineOptions {
             engine,
             frames,
             recover_method_calls,
+            no_group_builtins,
+            no_table_hint_parens,
         })
     }
 }
@@ -221,7 +238,7 @@ mod tests {
 
     #[test]
     fn flags_are_unambiguous_and_round_trip() {
-        for bits in 0..(RECOVER_METHOD_CALLS << 1) {
+        for bits in 0..(NO_TABLE_HINT_PARENS << 1) {
             let parsed = EngineOptions::from_flag_bits(bits);
             let conflict = bits & PRESERVE_BUILTIN_ARITY != 0
                 && bits & crate::ASSUME_STANDARD_LIBRARIES != 0

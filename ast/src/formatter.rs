@@ -2105,6 +2105,17 @@ pub fn write_with_emission_map<W: fmt::Write>(
     detailed: bool,
     compact_annotations: bool,
 ) -> Result<(Vec<ClosureSourceOccurrence>, crate::emission_map::EmissionMap), fmt::Error> {
+    write_with_emission_map_table_hints(main, output, indentation_mode, detailed, compact_annotations, true)
+}
+
+pub fn write_with_emission_map_table_hints<W: fmt::Write>(
+    main: &Block,
+    output: &mut W,
+    indentation_mode: IndentationMode,
+    detailed: bool,
+    compact_annotations: bool,
+    group_empty_tables: bool,
+) -> Result<(Vec<ClosureSourceOccurrence>, crate::emission_map::EmissionMap), fmt::Error> {
     let mut tracked = PositionTrackingWriter::new(output);
     let mut occurrences = Vec::new();
     let mut emission_map = crate::emission_map::EmissionMap::default();
@@ -2120,7 +2131,7 @@ pub fn write_with_emission_map<W: fmt::Write>(
             emission_map: detailed.then_some(&mut emission_map),
             layout_budget: None,
             compact_annotations,
-            output_plan: OutputPlan::count(main),
+            output_plan: OutputPlan::count_with_options(main, group_empty_tables),
             next_line: None,
         };
         formatter.format_block_no_indent(main)?;
@@ -2212,7 +2223,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         output: &'a mut W,
         indentation_mode: IndentationMode,
     ) -> fmt::Result {
-        Self::format_at_depth(main, output, indentation_mode, 0)
+        Self::format_at_depth_with_table_hints(main, output, indentation_mode, 0, true)
+    }
+
+    pub fn format_with_table_hints(
+        main: &Block,
+        output: &'a mut W,
+        indentation_mode: IndentationMode,
+        group_empty_tables: bool,
+    ) -> fmt::Result {
+        Self::format_at_depth_with_table_hints(main, output, indentation_mode, 0, group_empty_tables)
     }
 
     /// Layout probes must choose breaks with the same indentation as emission.
@@ -2221,6 +2241,16 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
         output: &'a mut W,
         indentation_mode: IndentationMode,
         depth: usize,
+    ) -> fmt::Result {
+        Self::format_at_depth_with_table_hints(main, output, indentation_mode, depth, true)
+    }
+
+    fn format_at_depth_with_table_hints(
+        main: &Block,
+        output: &'a mut W,
+        indentation_mode: IndentationMode,
+        depth: usize,
+        group_empty_tables: bool,
     ) -> fmt::Result {
         // Layout must see the same column with and without source-map output.
         let mut tracked = PositionTrackingWriter::new(output);
@@ -2234,7 +2264,7 @@ impl<'a, W: fmt::Write> Formatter<'a, W> {
             emission_map: None,
             layout_budget: None,
             compact_annotations: false,
-            output_plan: OutputPlan::count(main),
+            output_plan: OutputPlan::count_with_options(main, group_empty_tables),
             next_line: None,
         };
         formatter.format_block_no_indent(main)
