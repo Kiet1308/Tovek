@@ -36,8 +36,245 @@ pub fn cleanup_final(block: &mut Block, script_name: Option<&str>) {
 
 /// Opt-in readability pass (`--no-group-builtins`): folds exact numeric literal
 /// identities (`15 + 0`, `#t + 0`), normalizes NaN-safe `not (a == b)` /
-/// `not (a ~= b)`, and flattens trivial `repeat ... [break] until true` wrappers.
+/// `not (a ~= b)`, flattens trivial `repeat ... [break] until true` wrappers,
+/// and collapses adjacent single-use or self-reassigned immutable builtin
+/// global aliases (`local rawget2 = rawget; ...` / `local v = tonumber; v = v(...)`).
 pub fn cleanup_readability(block: &mut Block) {
+    fn is_foldable_builtin_global(name: &[u8]) -> bool {
+        matches!(
+            name,
+            b"tonumber"
+                | b"tostring"
+                | b"type"
+                | b"typeof"
+                | b"pcall"
+                | b"xpcall"
+                | b"pairs"
+                | b"ipairs"
+                | b"next"
+                | b"select"
+                | b"rawget"
+                | b"rawset"
+                | b"rawequal"
+                | b"getmetatable"
+                | b"setmetatable"
+                | b"assert"
+                | b"error"
+                | b"unpack"
+                | b"tick"
+                | b"wait"
+                | b"spawn"
+                | b"delay"
+                | b"require"
+                | b"print"
+                | b"warn"
+                | b"table"
+                | b"string"
+                | b"math"
+                | b"bit32"
+                | b"os"
+                | b"task"
+                | b"coroutine"
+                | b"Vector3"
+                | b"CFrame"
+                | b"Color3"
+                | b"UDim"
+                | b"UDim2"
+                | b"Rect"
+                | b"Region3"
+                | b"Enum"
+                | b"Instance"
+                | b"game"
+                | b"workspace"
+        )
+    }
+
+    fn count_local_in_rvalue(value: &RValue, target: &RcLocal) -> usize {
+        match value {
+            RValue::Local(local) => usize::from(local == target),
+            RValue::Unary(unary) => count_local_in_rvalue(&unary.value, target),
+            RValue::Binary(binary) => {
+                count_local_in_rvalue(&binary.left, target)
+                    + count_local_in_rvalue(&binary.right, target)
+            }
+            RValue::Table(table) => table
+                .0
+                .iter()
+                .map(|(k, v)| {
+                    k.as_ref().map_or(0, |k| count_local_in_rvalue(k, target))
+                        + count_local_in_rvalue(v, target)
+                })
+                .sum(),
+            RValue::Index(index) => {
+                count_local_in_rvalue(&index.left, target)
+                    + count_local_in_rvalue(&index.right, target)
+            }
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+                count_local_in_rvalue(&call.value, target)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|a| count_local_in_rvalue(a, target))
+                        .sum::<usize>()
+            }
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                count_local_in_rvalue(&call.value, target)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|a| count_local_in_rvalue(a, target))
+                        .sum::<usize>()
+            }
+            RValue::IfExpression(expr) => {
+                count_local_in_rvalue(&expr.condition, target)
+                    + count_local_in_rvalue(&expr.then_value, target)
+                    + count_local_in_rvalue(&expr.else_value, target)
+            }
+            _ => 0,
+        }
+    }
+
+    fn replace_local_in_rvalue(value: &mut RValue, target: &RcLocal, repl: &RValue) -> usize {
+        match value {
+            RValue::Local(local) if local == target => {
+                *value = repl.clone();
+                1
+            }
+            RValue::Unary(unary) => replace_local_in_rvalue(&mut unary.value, target, repl),
+            RValue::Binary(binary) => {
+                replace_local_in_rvalue(&mut binary.left, target, repl)
+                    + replace_local_in_rvalue(&mut binary.right, target, repl)
+            }
+            RValue::Table(table) => table
+                .0
+                .iter_mut()
+                .map(|(k, v)| {
+                    k.as_mut()
+                        .map_or(0, |k| replace_local_in_rvalue(k, target, repl))
+                        + replace_local_in_rvalue(v, target, repl)
+                })
+                .sum(),
+            RValue::Index(index) => {
+                replace_local_in_rvalue(&mut index.left, target, repl)
+                    + replace_local_in_rvalue(&mut index.right, target, repl)
+            }
+            RValue::Call(call) | RValue::Select(Select::Call(call)) => {
+                replace_local_in_rvalue(&mut call.value, target, repl)
+                    + call
+                        .arguments
+                        .iter_mut()
+                        .map(|a| replace_local_in_rvalue(a, target, repl))
+                        .sum::<usize>()
+            }
+            RValue::MethodCall(call) | RValue::Select(Select::MethodCall(call)) => {
+                replace_local_in_rvalue(&mut call.value, target, repl)
+                    + call
+                        .arguments
+                        .iter_mut()
+                        .map(|a| replace_local_in_rvalue(a, target, repl))
+                        .sum::<usize>()
+            }
+            RValue::IfExpression(expr) => {
+                replace_local_in_rvalue(&mut expr.condition, target, repl)
+                    + replace_local_in_rvalue(&mut expr.then_value, target, repl)
+                    + replace_local_in_rvalue(&mut expr.else_value, target, repl)
+            }
+            _ => 0,
+        }
+    }
+
+    fn count_direct_reads_in_stmt(stmt: &Statement, target: &RcLocal) -> usize {
+        match stmt {
+            Statement::Assign(assign) => {
+                assign
+                    .left
+                    .iter()
+                    .map(|l| match l {
+                        LValue::Index(idx) => {
+                            count_local_in_rvalue(&idx.left, target)
+                                + count_local_in_rvalue(&idx.right, target)
+                        }
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    + assign
+                        .right
+                        .iter()
+                        .map(|r| count_local_in_rvalue(r, target))
+                        .sum::<usize>()
+            }
+            Statement::Call(call) => {
+                count_local_in_rvalue(&call.value, target)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|a| count_local_in_rvalue(a, target))
+                        .sum::<usize>()
+            }
+            Statement::MethodCall(call) => {
+                count_local_in_rvalue(&call.value, target)
+                    + call
+                        .arguments
+                        .iter()
+                        .map(|a| count_local_in_rvalue(a, target))
+                        .sum::<usize>()
+            }
+            Statement::Return(ret) => ret
+                .values
+                .iter()
+                .map(|v| count_local_in_rvalue(v, target))
+                .sum(),
+            Statement::If(branch) => count_local_in_rvalue(&branch.condition, target),
+            _ => 0,
+        }
+    }
+
+    fn replace_direct_reads_in_stmt(stmt: &mut Statement, target: &RcLocal, repl: &RValue) -> usize {
+        match stmt {
+            Statement::Assign(assign) => {
+                assign
+                    .left
+                    .iter_mut()
+                    .map(|l| match l {
+                        LValue::Index(idx) => {
+                            replace_local_in_rvalue(&mut idx.left, target, repl)
+                                + replace_local_in_rvalue(&mut idx.right, target, repl)
+                        }
+                        _ => 0,
+                    })
+                    .sum::<usize>()
+                    + assign
+                        .right
+                        .iter_mut()
+                        .map(|r| replace_local_in_rvalue(r, target, repl))
+                        .sum::<usize>()
+            }
+            Statement::Call(call) => {
+                replace_local_in_rvalue(&mut call.value, target, repl)
+                    + call
+                        .arguments
+                        .iter_mut()
+                        .map(|a| replace_local_in_rvalue(a, target, repl))
+                        .sum::<usize>()
+            }
+            Statement::MethodCall(call) => {
+                replace_local_in_rvalue(&mut call.value, target, repl)
+                    + call
+                        .arguments
+                        .iter_mut()
+                        .map(|a| replace_local_in_rvalue(a, target, repl))
+                        .sum::<usize>()
+            }
+            Statement::Return(ret) => ret
+                .values
+                .iter_mut()
+                .map(|v| replace_local_in_rvalue(v, target, repl))
+                .sum(),
+            Statement::If(branch) => replace_local_in_rvalue(&mut branch.condition, target, repl),
+            _ => 0,
+        }
+    }
+
     fn simplify_rvalue(value: &mut RValue) {
         use crate::{BinaryOperation as BinOp, UnaryOperation as UnOp};
         match value {
@@ -157,10 +394,17 @@ pub fn cleanup_readability(block: &mut Block) {
         false
     }
 
-    fn rewrite_block(block: &mut Block) {
+    fn rewrite_block(
+        block: &mut Block,
+        usage: &crate::inline_temps::Usages,
+        captured: &FxHashSet<u64>,
+        written_globals: &FxHashSet<Vec<u8>>,
+    ) {
         let mut i = 0;
         while i < block.0.len() {
-            crate::functions::child_blocks(&block.0[i], &mut |child| rewrite_block(child));
+            crate::functions::child_blocks(&block.0[i], &mut |child| {
+                rewrite_block(child, usage, captured, written_globals)
+            });
             block.0[i].traverse_rvalues(&mut simplify_rvalue);
             let mut spliced: Option<Vec<Statement>> = None;
             if let Statement::Repeat(rep) = &block.0[i]
@@ -190,9 +434,88 @@ pub fn cleanup_readability(block: &mut Block) {
                 i += 1;
             }
         }
+
+        // Collapse adjacent single-use or self-reassigned immutable builtin global aliases:
+        //   1. `local rawget2 = rawget; <stmt reading rawget2 once>` -> `<stmt with rawget>`
+        //   2. `local v = tonumber; v = v(...)` -> `local v = tonumber(...)`
+        let mut i = 0;
+        while i + 1 < block.0.len() {
+            let fold_info = match &block.0[i] {
+                Statement::Assign(assign)
+                    if assign.prefix && !assign.compound && !assign.parallel =>
+                {
+                    match (assign.left.as_slice(), assign.right.as_slice()) {
+                        ([LValue::Local(alias)], [RValue::Global(global)])
+                            if !alias.has_source_binding()
+                                && !alias.preserve_binding()
+                                && !captured.contains(&alias.stable_id())
+                                && is_foldable_builtin_global(&global.0)
+                                && !written_globals.contains(&global.0) =>
+                        {
+                            Some((alias.clone(), global.clone()))
+                        }
+                        _ => None,
+                    }
+                }
+                _ => None,
+            };
+            let mut folded = false;
+            if let Some((alias, global)) = fold_info {
+                let repl = RValue::Global(global);
+                let u = usage.get(&alias);
+                if u.is_some_and(|u| u.writes == 1 && u.reads == 1)
+                    && count_direct_reads_in_stmt(&block.0[i + 1], &alias) == 1
+                {
+                    replace_direct_reads_in_stmt(&mut block.0[i + 1], &alias, &repl);
+                    folded = true;
+                } else if let Statement::Assign(next) = &mut block.0[i + 1]
+                    && !next.prefix
+                    && !next.compound
+                    && !next.parallel
+                    && next.left.as_slice() == [LValue::Local(alias.clone())]
+                    && next.right.len() == 1
+                    && count_local_in_rvalue(&next.right[0], &alias) >= 1
+                {
+                    replace_local_in_rvalue(&mut next.right[0], &alias, &repl);
+                    next.prefix = true;
+                    folded = true;
+                }
+            }
+            if folded {
+                block.0.remove(i);
+                i = i.saturating_sub(1);
+            } else {
+                i += 1;
+            }
+        }
     }
 
-    crate::functions::each(block, |body, _| rewrite_block(body));
+    let mut written_globals: FxHashSet<Vec<u8>> = FxHashSet::default();
+    let mut captured: FxHashSet<u64> = FxHashSet::default();
+    crate::functions::each_ref(block, |body| {
+        body.any_statement(&mut |stmt| {
+            crate::functions::closures(stmt, &mut |closure| {
+                for uv in &closure.upvalues {
+                    let local = match uv {
+                        crate::Upvalue::Ref(l) | crate::Upvalue::Copy(l) => l,
+                    };
+                    captured.insert(local.stable_id());
+                }
+            });
+            if let Statement::Assign(assign) = stmt {
+                for lv in &assign.left {
+                    if let LValue::Global(g) = lv {
+                        written_globals.insert(g.0.clone());
+                    }
+                }
+            }
+            false
+        });
+    });
+    let usage = crate::inline_temps::collect_usage(block);
+    crate::functions::each(block, |body, _| {
+        rewrite_block(body, &usage, &captured, &written_globals)
+    });
 }
 
 /// `f(x)` for `local _ = f(x)`, and `local a = f(x)` for `local a, _ = f(x)`:
@@ -1788,5 +2111,33 @@ mod tests {
         let mut block = Block(vec![rep.into()]);
         super::cleanup_readability(&mut block);
         assert_eq!(block.to_string().trim(), "return 15, #t, a ~= b");
+    }
+
+    #[test]
+    fn readability_collapses_adjacent_builtin_global_aliases() {
+        let rg = local("rawget2");
+        let ws = local("workspace2");
+        let num = local("v87");
+        let x = local("x");
+        let mut block = Block(vec![
+            declare(&rg, vec![global("rawget")]),
+            declare(&ws, vec![global("workspace")]),
+            declare(
+                &x,
+                vec![Call::new(RValue::Local(rg), vec![RValue::Local(ws), string("k")]).into()],
+            ),
+            declare(&num, vec![global("tonumber")]),
+            Assign::new(
+                vec![num.clone().into()],
+                vec![Call::new(RValue::Local(num.clone()), vec![RValue::Local(x)]).into()],
+            )
+            .into(),
+            Return::new(vec![RValue::Local(num)]).into(),
+        ]);
+        super::cleanup_readability(&mut block);
+        assert_eq!(
+            block.to_string().trim(),
+            "local x = rawget(workspace, \"k\")\nlocal v87 = tonumber(x)\nreturn v87"
+        );
     }
 }
